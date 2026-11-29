@@ -1,6 +1,6 @@
 # 0089 所有者前台渠道共用主助理
 
-- 状态：Accepted
+- 状态：Implemented
 - 日期：2026-11-29
 - 领域：Assistant、Personal、Hub、Web、Capture、授权
 - 任务：`task_01M8KV5F3Z71KP83R3PJBRDJHA`

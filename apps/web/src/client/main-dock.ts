@@ -14,6 +14,7 @@ import type { Navigate, Section } from "./navigation.ts";
 import { hydrateResourceCards } from "./resource-card.ts";
 import { openResource } from "./resources.ts";
 import { renderMarkdown } from "./utils/markdown.ts";
+import { AnswerChoices, questionChoices } from "./answer-choices.ts";
 import { toolCallView } from "./tool-call-view.ts";
 import { MAX_TASK_NODES, taskGraph } from "./graph/data.ts";
 import { dependencyGraph } from "./graph/view.ts";
@@ -53,6 +54,7 @@ export class MainDock {
   private personalChip = h("div", { class: "dock-focus", hidden: true });
   private personalContext?: PersonalChatContext;
   private text = autosize(h("textarea", { name: "dock-message", rows: "1", placeholder: t("Ask about what you're looking at…"), "aria-label": t("Message") }));
+  private choices = new AnswerChoices(this.text, true);
   private send = h("button", { type: "submit", class: "btn btn-primary btn-small", "aria-label": t("Send") }, icon("send"));
   private stop = h("button", { type: "button", class: "btn btn-small", hidden: true, onclick: () => this.controller?.abort() }, icon("stop"), t("Stop"));
   private conversation?: string;
@@ -73,7 +75,7 @@ export class MainDock {
   constructor(private client: Client, private host: DockHost) {
     const collapse = h("button", { type: "button", class: "icon-btn", title: t("Hide the assistant"), "aria-label": t("Hide the assistant"), onclick: () => this.setOpen(false) }, icon("close"));
     const composer = h("form", { class: "dock-composer", onsubmit: (event: Event) => { event.preventDefault(); void this.submit(); } },
-      this.chip, this.personalChip, h("div", { class: "dock-input" }, this.text, this.stop, this.send));
+      this.chip, this.personalChip, this.choices.element, h("div", { class: "dock-input" }, this.text, this.stop, this.send));
     this.text.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void this.submit(); }
     });
@@ -186,6 +188,8 @@ export class MainDock {
   }
 
   private renderHistory(messages: AssistantMessagePage["messages"], earlier?: HTMLButtonElement): void {
+    const latest = messages.at(-1);
+    this.choices.show(questionChoices(latest?.role === "assistant" ? latest.content : undefined));
     clear(this.messages, ...(messages.length ? this.historyBubbles(messages)
       : [h("p", { class: "dock-empty muted" }, t("Ask about what you're looking at…"))]));
     if (earlier) this.messages.prepend(earlier);
@@ -316,6 +320,7 @@ export class MainDock {
     const controller = this.controller = new AbortController();
     this.setBusy(true);
     let streamed = "", started = false, noticesChanged = false;
+    let reply = "";
     const tools = new Map<string, HTMLElement>();
     try {
       for await (const event of this.client.assistantEvents(request, controller.signal)) {
@@ -349,8 +354,10 @@ export class MainDock {
         else if (event.type === "ui") this.act(event.action, extras, origin);
         else if (event.type === "result") {
           // 以保存的最终回复为准：模型没有逐字输出（或只在工具调用后才回复）时也能显示出来。
-          const final = event.messages.filter(message => message.role === "assistant" && message.content.trim()).map(message => message.content).join("\n\n");
+          const replies = event.messages.filter(message => message.role === "assistant" && message.content.trim());
+          const final = replies.map(message => message.content).join("\n\n");
           if (final && final !== streamed) { streamed = final; content.innerHTML = renderMarkdown(final); }
+          reply = replies.at(-1)?.content ?? "";
         }
         else if (event.type === "error") clear(this.notice, failure(event.error));
         if (this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 160) this.scroller.scrollTop = this.scroller.scrollHeight;
@@ -365,12 +372,14 @@ export class MainDock {
       content.classList.remove("streaming");
       if (!streamed && !content.childElementCount) content.remove();
       this.controller = undefined; this.setBusy(false);
+      if (started && !this.disposed) this.choices.show(questionChoices(reply));
       if (noticesChanged && !this.disposed) this.host.refreshNotices();
     }
   }
 
   private setBusy(busy: boolean): void {
     this.send.hidden = busy; this.stop.hidden = !busy; this.text.disabled = false;
+    this.choices.element.inert = busy;
   }
 
   /** 话题切换的分隔线（ADR 0059 第 1 节）；名称没有带标签时补读标题。 */

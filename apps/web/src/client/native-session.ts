@@ -1,9 +1,10 @@
-import type { NativeSession, NativeAction, NativeEventRecord } from "@lumio/schema";
+import type { NativeSession, NativeAction, NativeApproval, NativeEventRecord } from "@lumio/schema";
 import type { Client } from "./api.ts";
 import { errorText } from "./api.ts";
 import { h, clear, failure, toast } from "./dom.ts";
 import { t } from "./i18n.ts";
 import { effortLabel } from "./labels.ts";
+import { AnswerChoices } from "./answer-choices.ts";
 const LABEL: Record<string, string> = { starting: "Starting Codex", login_required: "Sign in to Codex", ready: "Ready", running: "Working", awaiting_approval: "Waiting for your approval", recovering: "Restoring session", unknown: "Execution outcome needs review", failed: "Session unavailable", closed: "Session closed", offline: "Runtime disconnected" };
 export class NativeSessionPanel {
     readonly element = h("div", { class: "native-panel", hidden: true });
@@ -97,7 +98,7 @@ export class NativeSessionPanel {
         const label = t(LABEL[s.view.state] ?? "Session unavailable");
         if (this.status.textContent !== label) this.status.textContent = label;
         this.status.dataset.state = s.view.state;
-        this.status.hidden = s.view.state === "ready" || s.view.state === "running";
+        this.status.hidden = s.view.state === "ready" || s.view.state === "running" || s.view.approval?.method === "input";
         const selected = [this.desiredModel, s.profile.model, s.view.model, s.view.default_model]
             .find(value => s.view.models.some(model => model.id === value));
         const optionsKey = JSON.stringify([s.view.models, selected]);
@@ -133,12 +134,7 @@ export class NativeSessionPanel {
         if (s.view.error)
             this.approvals.append(h("p", { class: "notice" }, t(({ "native.connection_sign_in": "Sign in to this Codex connection in AI settings.", "native.login_required": "Sign in to this Codex connection in AI settings.", "native.account_changed": "This chat belongs to a different Codex account.", "native.rebuild_required": "This chat’s connection changed. Start a new chat.", "native.context_expired": "Saved context changed. Start a new chat." } as Record<string, string>)[s.view.error] ?? "The session could not continue safely. Review the saved history before starting another operation.")));
         const approval = s.view.approval;
-        if (approval) {
-            const answers: Record<string, string[]> = {};
-            const fields = (approval.questions ?? []).map(q => { const answer = h("input", { placeholder: q.options?.map(o => o.label).join(" / ") ?? t("Your answer…") }); answer.addEventListener("input", () => answers[q.id] = [answer.value]); return h("label", { class: "field" }, q.question, answer); });
-            const title = approval.method === "input" ? "The assistant has a question" : ({ command: "Approve command", file: "Approve file change", mcp: "Approve tool use" } as const)[approval.method];
-            this.approvals.append(h("article", { class: "native-approval", "aria-label": t(title) }, h("strong", {}, t(title)), h("pre", {}, approval.description), ...fields, h("div", { class: "button-row" }, h("button", { class: "btn btn-primary btn-small", disabled: this.busy, onclick: () => void this.action({ action: "approval", approval: approval.id, instance: approval.instance, accept: true, ...(fields.length ? { answers } : {}) }) }, t(approval.method === "input" ? "Answer and continue" : "Allow once")), h("button", { class: "btn btn-small", disabled: this.busy, onclick: () => void this.action({ action: "approval", approval: approval.id, instance: approval.instance, accept: false }) }, t("Reject")))));
-        }
+        if (approval) this.approvals.append(this.approvalCard(approval));
         if (s.quarantined) {
             const note = h("textarea", { placeholder: t("Describe what you checked and the outcome."), rows: 2 });
             const resolution = h("select", {}, h("option", { value: "verified-complete" }, t("Verified completed")), h("option", { value: "verified-not-executed" }, t("Verified not executed")), h("option", { value: "retry-at-own-risk" }, t("Outcome still unknown; accept duplicate risk")));
@@ -151,11 +147,45 @@ export class NativeSessionPanel {
             this.approvals.append(h("p", {}, t("Nothing is retried automatically. Check tool results and stopped processes first. A new thread does not undo side effects.")), h("label", { class: "check-field" }, checked, t("I checked that this session’s processes are stopped.")), resolution, note, review);
         }
     }
+    private approvalCard(approval: NativeApproval): HTMLElement {
+        const reply = { action: "approval" as const, approval: approval.id, instance: approval.instance };
+        const reject = h("button", { type: "button", class: "btn btn-small",
+            onclick: () => void this.action({ ...reply, accept: false }) }, t("Reject"));
+        if (approval.method !== "input") {
+            const title = t({ command: "Approve command", file: "Approve file change", mcp: "Approve tool use" }[approval.method]);
+            const allow = h("button", { type: "button", class: "btn btn-primary btn-small",
+                onclick: () => void this.action({ ...reply, accept: true }) }, t("Allow once"));
+            return h("article", { class: "native-approval", "aria-label": title },
+                h("strong", {}, title), h("pre", {}, approval.description), h("div", { class: "button-row" }, allow, reject));
+        }
+        const title = t("The assistant has a question");
+        const fields = (approval.questions ?? []).map(question => {
+            const input = h("input", { type: "text", "aria-label": question.question, placeholder: t("Your answer…"), required: true });
+            const choices = new AnswerChoices(input);
+            choices.show(question.options ?? []);
+            const field = h("fieldset", { class: "native-question" }, h("legend", {}, question.question), choices.element, input);
+            return { id: question.id, input, field };
+        });
+        const send = h("button", { type: "submit", class: "btn btn-primary btn-small", disabled: fields.length > 0 }, t("Send"));
+        const complete = () => fields.every(({ input }) => Boolean(input.value.trim()));
+        const form = h("form", { class: "native-questions" }, ...fields.map(({ field }) => field),
+            h("div", { class: "button-row" }, send, reject));
+        form.addEventListener("input", () => { send.disabled = !complete(); });
+        form.addEventListener("submit", event => {
+            event.preventDefault();
+            if (send.disabled || !complete()) return;
+            const answers = Object.fromEntries(fields.map(({ id, input }) => [id, [input.value.trim()]]));
+            void this.action({ ...reply, accept: true, ...(fields.length ? { answers } : {}) });
+        });
+        return h("article", { class: "native-approval", "aria-label": title }, h("strong", {}, title),
+            (!fields.length || approval.description !== "Native tool request") && approval.description ? h("pre", {}, approval.description) : null, form);
+    }
     private async action(input: NativeAction, silent = false) {
         if (!this.id || this.busy) return;
         const generation = this.generation;
-        const controls = input.action === "approval" ? [...this.approvals.querySelectorAll("button")] : [];
-        for (const button of controls) button.disabled = true;
+        const controls = input.action === "approval"
+            ? [...this.approvals.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button:enabled, input:enabled")] : [];
+        for (const control of controls) control.disabled = true;
         this.busy = true;
         try {
             await this.client.nativeAction(this.id, input);
@@ -164,7 +194,7 @@ export class NativeSessionPanel {
             if (generation === this.generation) {
                 this.approvals.querySelector(".state-error")?.remove();
                 this.approvals.append(failure(errorText(error)));
-                for (const button of controls) button.disabled = false;
+                for (const control of controls) control.disabled = false;
             }
         } finally {
             if (generation === this.generation) this.busy = false;

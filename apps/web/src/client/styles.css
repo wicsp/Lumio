@@ -507,7 +507,7 @@ select:where(:not([multiple], [size])) {
 .detail-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .detail-head { margin: 8px 0 16px; }
 .detail-sub { margin-top: 4px; color: var(--ink-3); font-size: var(--fs-sm); }
-.object-detail { display: grid; align-content: start; gap: 24px; }
+.object-detail { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 24px; overflow-wrap: anywhere; }
 .object-header { display: grid; gap: 12px; }
 .object-title { display: flex; align-items: flex-start; gap: 8px; }
 .object-title .reader-title { flex: 1; min-width: 0; }
@@ -653,7 +653,6 @@ div.note-rich-preview { padding:4px 0; }
 
 /* 知识正文保留舒适的行长与行距。 */
 .reader { max-width: 760px; margin: 0 auto; padding: 36px 40px 80px; }
-.reader.object-detail { grid-template-columns: minmax(0, 1fr); }
 .reader-title { font-size: var(--fs-xl); line-height: 1.4; font-weight: 600; overflow-wrap: anywhere; }
 .reader-properties { display: grid; gap: 8px; }
 .reader-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--ink-3); font-size: var(--fs-sm); overflow-wrap: anywhere; }
@@ -662,8 +661,8 @@ div.note-rich-preview { padding:4px 0; }
 .reader .markdown { font-size: var(--fs-lg); line-height: 1.8; max-width: 68ch; }
 .reader .markdown h1, .reader .markdown h2, .reader .markdown h3 { font-family: var(--sans); }
 .reader .markdown pre, .reader .markdown code { font-size: 13px; }
-.reader .markdown-table { white-space: normal; word-break: normal; overflow-wrap: normal; }
-.reader :is(.math-inline, span.note-rich-preview:has(math, lumio-math)) {
+.object-detail .markdown-table { white-space: normal; word-break: normal; overflow-wrap: normal; }
+.object-detail .math-inline, .reader span.note-rich-preview:has(math, lumio-math) {
   display: inline-block; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; vertical-align: middle;
 }
 .backlinks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; }
@@ -831,7 +830,7 @@ button.today-row:hover { background: var(--hover); }
 @media (hover: hover) and (pointer: fine) {
   .task-action-row:not(:hover, :focus-within) .quick-delegate-group:not(.is-busy) { opacity: 0; pointer-events: none; }
 }
-.prop-text { display: inline-flex; align-items: center; min-height: 30px; color: var(--ink); font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prop-text { display: flex; align-items: center; min-height: 30px; color: var(--ink); font-size: var(--fs-md); }
 .prop-text.placeholder-value { color: var(--ink-4); }
 @media (max-width: 640px) { .quick-delegate-label { display: none; } }
 .today-empty { padding: 8px 0; color: var(--ink-3); font-size: var(--fs-sm); }
@@ -1678,6 +1677,24 @@ button.set-row:hover, a.set-row:hover { background: var(--hover); text-decoratio
 .native-approval { display: flex; flex-direction: column; gap: 8px; max-height: 36vh; overflow: auto; padding: 12px 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--ochre-wash); }
 .native-approval > strong { color: var(--ochre); }
 .native-approval > pre { max-height: 14vh; overflow: auto; }
+.native-questions, .native-question { display: grid; gap: 8px; min-width: 0; }
+.native-question { border: 0; padding: 0; margin: 0; }
+.native-question > legend { padding: 0; margin-bottom: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.answer-choices:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; }
+.composer > .answer-choices { padding: 12px 12px 0; }
+.attn-bar > .answer-choices { flex-basis: 100%; }
+.answer-choice.btn {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-height: 36px;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.answer-choice.btn[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-wash); }
+.answer-choice-description { color: var(--ink-3); font-weight: 400; }
 .native-history { max-width: 704px; margin: 0 auto 16px; padding: 0 12px; color: var(--ink-3); font-size: var(--fs-sm); }
 .native-history summary { cursor: pointer; padding: 4px 0; overflow-wrap: anywhere; }
 .native-history summary:hover { color: var(--ink); }

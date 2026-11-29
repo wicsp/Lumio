@@ -146,7 +146,7 @@ export class WorkEditor {
       const show = (item: WorkAttention | undefined) => {
         if (!item || !this.active) return;
         const bar = h("div", { class: "attn-bar", role: "group", "aria-label": t("Needs you") });
-        const docked = this.reply ? { bar, reply: this.reply } : undefined;
+        const docked = this.reply ? { bar, input: this.commentDraft, reply: this.reply } : undefined;
         attention.append(attentionCard(item, { client, hub, navigate: hooks.navigate, changed: () => { hooks.changed(); hooks.reload(); }, docked }, "task"));
         if (item.kind === "review") {
           const files = h("div", {});
