@@ -29,11 +29,13 @@ test("hooks run in order, receive context and a redacted report, and can prevent
   const temp = await mkdtemp(join(tmpdir(), "lumio-stage-hooks-"));
   const synthetic = 'synthetic-"fixture"-value', task = "task_00000000000000000000000001";
   const runtimeEnv = { PATH: process.env.PATH, LUMIO_SECRET_fixture: synthetic, LUMIO_SECRET_other: "another-synthetic-fixture" };
-  const permissionEnv = stageSecrets({ secrets: ["fixture"] }, runtimeEnv);
-  expect(stageSecrets({ secrets: ["absent"] }, runtimeEnv)).toBeUndefined();
-  expect(stageSecrets(undefined, runtimeEnv)).toEqual({});
+  const permission = stageSecrets({ secrets: ["fixture"] }, runtimeEnv);
+  if (!("values" in permission)) throw new Error("Expected the synthetic secret to be configured");
+  const permissionEnv = permission.values;
+  expect(stageSecrets({ secrets: ["absent"] }, runtimeEnv)).toEqual({ missing: "absent" });
+  expect(stageSecrets(undefined, runtimeEnv)).toEqual({ values: {} });
   expect(stageSecrets({ secrets: ["github-merge"] }, { LUMIO_SECRET_githubHmerge: synthetic, LUMIO_SECRET_github_merge: "ungranted" }))
-    .toEqual({ LUMIO_SECRET_githubHmerge: synthetic });
+    .toEqual({ values: { LUMIO_SECRET_githubHmerge: synthetic } });
   expect(permissionEnv).toEqual({ LUMIO_SECRET_fixture: synthetic });
   const completion = join(temp, "completion.json"), hookReportFile = join(temp, "report.txt");
   const invoke = async (before: string) => {

@@ -4,6 +4,12 @@ import type { JobSpec, JobResult } from "@lumio/schema";
 import { privateFile } from "./service.ts";
 
 type Worktree = NonNullable<JobSpec["worktree"]>;
+export class ProjectWorktreeBranchError extends Error {
+  constructor(readonly expected: string, readonly current?: string) {
+    super("Project workspace checkout changed");
+  }
+}
+
 interface Binding {
   repository: string;
   base: string;
@@ -59,12 +65,13 @@ export async function prepareProjectWorktree(stateDir: string, workdir: string, 
     if (binding.ready) throw new Error("Project workspace is missing");
     await execute(repository, "worktree", "add", "-b", branch, "--", path, binding.commit);
   }
-  if (await realpath(path) !== path || await realpath(await execute(path, "rev-parse", "--show-toplevel")) !== path
-    || await execute(path, "symbolic-ref", "HEAD") !== `refs/heads/${branch}`) {
+  if (await realpath(path) !== path || await realpath(await execute(path, "rev-parse", "--show-toplevel")) !== path) {
     throw new Error("Project workspace checkout changed");
   }
   const common = async (cwd: string) => realpath(resolve(cwd, await execute(cwd, "rev-parse", "--git-common-dir")));
   if (await common(path) !== await common(repository) || dirname(path) !== root) throw new Error("Workspace belongs to a different repository");
+  const ref = await execute(path, "rev-parse", "--symbolic-full-name", "HEAD");
+  if (ref !== `refs/heads/${branch}`) throw new ProjectWorktreeBranchError(branch, ref === "HEAD" ? undefined : ref.replace(/^refs\/heads\//, ""));
   if (!binding.ready) await privateFile(record, JSON.stringify({ ...binding, ready: true }));
   return { path, branch, base_commit: binding.commit };
 }

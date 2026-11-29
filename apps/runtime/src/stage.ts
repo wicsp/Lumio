@@ -39,15 +39,16 @@ export function codexGitOptions(paths: readonly string[], readOnly: boolean, net
 }
 
 /** Stage secrets are named local Runtime variables and never enter the job specification. */
-export function stageSecrets(permissions: StagePermissions | undefined, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined {
+export function stageSecrets(permissions: StagePermissions | undefined, env: NodeJS.ProcessEnv):
+  { values: NodeJS.ProcessEnv } | { missing: string } {
   const values: NodeJS.ProcessEnv = {};
   for (const name of permissions?.secrets ?? []) {
     // Uppercase H is not a valid character in a SecretName; this encoding is reversible.
     const key = `LUMIO_SECRET_${name.replaceAll("-", "H")}`, value = env[key];
-    if (!value) return;
+    if (!value) return { missing: name };
     values[key] = value;
   }
-  return values;
+  return { values };
 }
 
 export function stageId(prompt: string): string | undefined {

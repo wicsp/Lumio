@@ -1,4 +1,4 @@
-import { prepareProjectWorktree } from "./project-worktree.ts";
+import { prepareProjectWorktree, ProjectWorktreeBranchError } from "./project-worktree.ts";
 import { createHash } from "node:crypto";
 import type { CodexJobCredential, ConnectionAuth } from "./native/connection-auth.ts";
 import { splitPermissionRequest } from "./permission-request.ts";
@@ -43,6 +43,11 @@ export function gitState(workdir: string, env: NodeJS.ProcessEnv): GitState | un
   const branch = run("rev-parse", "--abbrev-ref", "HEAD");
   const status = run("status", "--porcelain");
   return { ...(branch && branch !== "HEAD" ? { branch } : {}), commit, dirty: Boolean(status) };
+}
+
+function workspaceBranchMessage(expected: string, current?: string): string {
+  return current ? msg("executor.project_worktree_branch", expected, current)
+    : msg("executor.project_worktree_detached", expected);
 }
 
 export function groupExists(pid: number): boolean {
@@ -160,8 +165,9 @@ export class Executor {
     let workdir = spec.workdir === "~" ? homedir() : spec.workdir.startsWith("~/") ? join(homedir(), spec.workdir.slice(2)) : spec.workdir;
     const run = spec.run;
     let argv: string[];
-    const injected = stageSecrets(run.kind === "agent" ? run.permissions : undefined, this.env);
-    if (!injected) { await fail(msg("executor.stage_secret_unavailable")); return; }
+    const stage = stageSecrets(run.kind === "agent" ? run.permissions : undefined, this.env);
+    if ("missing" in stage) { await fail(msg("executor.stage_secret_unavailable", stage.missing)); return; }
+    const injected = stage.values;
     secrets.push(...Object.values(injected).filter((value): value is string => !!value));
     secrets.sort((a, b) => b.length - a.length);
     let gitPaths: string[] | undefined;
@@ -189,7 +195,12 @@ export class Executor {
         const preparation = this.repositoryPreparation.then(() => prepareProjectWorktree(this.config.stateDir, workdir, spec.worktree!, this.env));
         this.repositoryPreparation = preparation.catch(() => {});
         try { managedWorkspace = await preparation; workdir = managedWorkspace.path; }
-        catch { await fail(msg("executor.project_worktree_unavailable")); return; }
+        catch (cause) {
+          await fail(cause instanceof ProjectWorktreeBranchError
+            ? workspaceBranchMessage(cause.expected, cause.current)
+            : msg("executor.project_worktree_unavailable"));
+          return;
+        }
         if (interactive?.roots.length) interactive = { ...interactive, roots: [workdir] };
       }
       if (run.engine === "codex" && run.permissions?.git && run.permissions.access !== "full") {
@@ -384,14 +395,20 @@ export class Executor {
       const parsed = agent.adapter.parse(stdoutAll, lastMessage === undefined ? undefined : redact(lastMessage), run as Extract<typeof run, { kind: "agent" }>);
       const finalReport = parser?.report === undefined ? parsed.report ?? report : redact(parser.report);
       const sessionId = parser?.sessionId ?? parsed.sessionId;
+      const after = gitState(workdir, this.env);
+      const workspaceIssue = ok && managedWorkspace && after?.branch !== managedWorkspace.branch
+        ? after ? workspaceBranchMessage(managedWorkspace.branch, after.branch) : msg("executor.project_worktree_unverified")
+        : undefined;
+      const canHandOff = ok && !workspaceIssue;
       const requested = ok && spec.source?.task ? splitPermissionRequest(finalReport) : { report: finalReport, permission: undefined };
       const split = splitQuestion(requested.report);
-      const after = gitState(workdir, this.env);
+      const handoffReport = workspaceIssue ? [workspaceIssue, split.report].filter(Boolean).join("\n\n") : split.report;
       await finish({ job: spec.id, lease: spec.lease, started, finished: new Date().toISOString(), ...exit, log,
-        report: split.report.slice(0, MAX_REPORT),
-        ...(split.question && ok ? { question: split.question } : {}),
-        ...(requested.permission ? { permission: requested.permission } : {}),
-        status: stopped ?? (ok ? (split.question || requested.permission ? "waiting_for_human" : "done") : "failed"),
+        report: handoffReport.slice(0, MAX_REPORT),
+        ...(split.question && canHandOff ? { question: split.question } : {}),
+        ...(requested.permission && canHandOff ? { permission: requested.permission } : {}),
+        status: stopped ?? (canHandOff ? (split.question || requested.permission ? "waiting_for_human" : "done") : "failed"),
+        ...(workspaceIssue ? { error: workspaceIssue } : {}),
         engine: { name: agent.adapter.engine, version: agent.version, sandbox: interactive ? "os" : run.kind === "agent" && run.permissions?.access === "full" ? "none" : agent.adapter.sandbox },
         ...(sessionId ? { session_id: sessionId } : {}),
         ...(agent.before || after ? { git: { ...(agent.before ? { before: agent.before } : {}), ...(after ? { after } : {}) } } : {}),
