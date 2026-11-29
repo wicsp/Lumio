@@ -24,7 +24,8 @@ describe("permission requests (ADR 0049, H1-9)", () => {
   test("items are labelled in both languages", () => {
     setLang("zh", false);
     expect(permissionItemLabel("secret:github-merge")).toBe("使用密钥「github-merge」");
+    expect(permissionItemLabel("git")).toBe("允许写仓库 Git 元数据");
     setLang("en", false);
-    expect(permissionItemLabel("git")).toBe("Write Git (fetch, commit, push)");
+    expect(permissionItemLabel("git")).toBe("Write repository Git metadata");
   });
 });

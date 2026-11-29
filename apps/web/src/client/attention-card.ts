@@ -11,7 +11,7 @@ import { observeAction } from "./usage-observations.ts";
  */
 import type { Job, WorkAttention, WorkTask } from "@lumio/schema";
 import { errorText, isConflict, type Client, type HubExtras } from "./api.ts";
-import { answerCommand, engineTargets, formatTime, grantCommand, itemsPermission, newRequestId, permissionItemLabel, permissionItems, type PermissionItem } from "./commands.ts";
+import { answerCommand, engineTargets, formatTime, grantCommand, itemsPermission, newRequestId, permissionItemLabel, permissionItems } from "./commands.ts";
 import type { StagePermissions } from "@lumio/schema";
 import { helperMissingNotice } from "./privileged-helper.ts";
 import { agentStages, checkpointCommand, type CheckpointAction } from "./plan.ts";
@@ -25,6 +25,7 @@ import { t } from "./i18n.ts";
 import type { Navigate } from "./navigation.ts";
 import { renderMarkdown } from "./utils/markdown.ts";
 import { AnswerChoices, questionChoices } from "./answer-choices.ts";
+import { permissionFact, roundPermissionBase, roundPermissionPreview, roundPermissionsText } from "./round-permissions.ts";
 
 export interface AttentionContext {
   client: Client;
@@ -237,30 +238,46 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
   }
 
   /** 权限申请：理由取自汇报（agent 在申请前写明为什么需要）。 */
-  function permissionRequest(requested: StagePermissions, reason?: string): HTMLElement {
+  function permissionRequest(requested: StagePermissions, before: StagePermissions, task: WorkTask | undefined, reason?: string, sandbox?: string): HTMLElement {
     const items = permissionItems(requested);
     const boxes = items.map(value => ({ value, box: h("input", { type: "checkbox", checked: true, name: `grant-${value}` }) }));
     const scope = select("grant-scope", [["next_round", t("Only the next round")], ["task", planned ? t("This step, from now on") : t("This task, from now on")]], "next_round");
-    const approve = h("button", { type: "submit", class: "btn btn-primary btn-small", "data-pad-action": "primary", "data-pad-hold": requested.access === "full" }, icon("check"), t("Approve and continue"));
-    for (const { box } of boxes) box.addEventListener("change", () => {
-      approve.toggleAttribute("data-pad-hold", boxes.some(({ value, box }) => value === "full" && box.checked));
-    });
+    const approve = h("button", { type: "submit", class: "btn btn-primary btn-small", "data-pad-action": "primary" }, icon("check"), t("Approve and continue"));
     const refuse = h("button", { type: "button", class: "btn btn-small", "data-pad-action": "reject" }, icon("close"), t("Refuse…"));
+    const preview = h("dl", { class: "permission-facts", "aria-live": "polite",
+      title: t("Preview based on the task settings and this selection.") });
+    const base = task && roundPermissionBase(task, item.stage);
+    const chosenItems = () => boxes.filter(({ box }) => box.checked).map(({ value }) => value);
+    const refreshPreview = () => {
+      const chosen = chosenItems();
+      approve.toggleAttribute("data-pad-hold", chosen.includes("full"));
+      const after = base && roundPermissionPreview(base.permissions, before, itemsPermission(chosen));
+      clear(preview,
+        permissionFact(t("Permissions in round {0}", item.round), roundPermissionsText(before, sandbox)),
+        ...(base && after ? [
+          permissionFact(t("Continuing authorization"), base.source),
+          permissionFact(t("Permissions after approval"), roundPermissionsText(after.next, sandbox)),
+          ...(after.expires.length ? [permissionFact(t("Ends with round {0}", item.round), after.expires.map(permissionItemLabel).join(t(" · ")))] : []),
+        ] : [permissionFact(t("Permissions after approval"), t("Could not load task permissions"))]));
+    };
+    for (const { box } of boxes) box.addEventListener("change", refreshPreview);
+    refreshPreview();
     const form = h("form", { class: "attn-composer attn-grant" },
-      h("p", { class: "attn-grant-title" }, t("{0} is asking for:", item.agent ?? t("The agent"))),
       h("ul", { class: "attn-grant-items" }, ...boxes.map(({ value, box }) => h("li", {}, h("label", { class: "check-field" }, box, h("span", {}, permissionItemLabel(value)))))),
       h("label", { class: "attn-back" }, t("For"), scope),
+      preview,
       h("div", { class: "attn-composer-foot" }, refuse, approve));
     let requestId = newRequestId(), previous = "";
     form.addEventListener("submit", event => {
       event.preventDefault();
-      const chosen = boxes.filter(({ box }) => box.checked).map(({ value }) => value) as PermissionItem[];
+      const chosen = chosenItems();
       if (!chosen.length) { clear(error, failure(t("Choose at least one permission, or refuse."))); return; }
-      const key = `${chosen.join(",")}|${scope.value}`;
+      const grantScope = scope.value === "task" ? "task" : "next_round";
+      const key = `${chosen.join(",")}|${grantScope}`;
       if (previous && previous !== key) requestId = newRequestId();
       previous = key;
       void run(async () => {
-        await ctx.client.workCommand(grantCommand(await currentTask(), itemsPermission(chosen), scope.value as "next_round" | "task", requestId));
+        await ctx.client.workCommand(grantCommand(task ?? await currentTask(), itemsPermission(chosen), grantScope, requestId));
         toast(t("Permission approved"));
         return t("Approved. {0} is continuing with the new permission.", item.agent ?? t("the agent"));
       });
@@ -269,11 +286,13 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
       const next = composer(t("Refuse and continue"), true, t("Why not, and what should it do instead?"));
       form.replaceWith(next.form); next.focus();
     });
-    return h("div", { class: "attn-body" }, reason ? question(reason) : null, form);
+    return h("div", { class: "attn-body" },
+      h("div", { class: "attn-grant-reason" }, h("p", { class: "attn-grant-title" }, t("Reason given by the agent")),
+        question(reason?.trim() || t("The agent did not provide a reason."))), form);
   }
 
   // 读这一轮的结果：带权限申请时换成批准表单；机器没装管理员助手时附上安装提示（读取失败时保持原样）。
-  void job.then(job => {
+  void job.then(async job => {
     const missing = job.result?.privileged_unavailable;
     if (missing) {
       const notice = helperMissingNotice(item.agent, missing.program);
@@ -281,13 +300,18 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
       else if (card.contains(actions)) actions.before(notice);
     }
     const requested = item.kind === "question" && job.status === "waiting_for_human" ? job.result?.permission : undefined;
-    if (!requested || !body || !card.contains(body)) return;
-    const next = permissionRequest(requested, job.result?.report);
+    const run = job.spec?.run;
+    if (!requested || run?.kind !== "agent" || !body || !card.contains(body)) return;
+    const [task, runtimes] = await Promise.all([currentTask().catch(() => undefined), ctx.client.runtimes().catch(() => [])]);
+    if (!body || !card.contains(body)) return;
+    const sandbox = run.interaction ? "os" : runtimes.find(runtime => runtime.actor === job.spec.runtime)?.registration.engines
+      .find(engine => engine.name === run.engine)?.sandbox;
+    const next = permissionRequest(requested, run.permissions ?? {}, task, job.result?.report, sandbox);
     body.replaceWith(next); body = next;
     label.textContent = t("Asking for permission");
     // 批准表单在卡片里；底部栏只留一句指引。
     if (docked) clear(docked.bar, h("p", { class: "attn-bar-hint" }, t("Approve or refuse the request above.")));
-  }, () => undefined);
+  }).catch(() => undefined);
 
   const meta = [t("Round {0}", item.round), item.agent, ago(item.since)].filter(Boolean).join(t(" · "));
   const label = h("p", { class: "attn-kind" }, item.kind === "review" && item.prompt ? t("Checkpoint") : item.kind === "review" && item.stage === "end" ? t("Plan finished · ready for your review") : t(kind.label));

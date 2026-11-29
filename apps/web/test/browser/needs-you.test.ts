@@ -21,10 +21,12 @@ class ElementStub extends EventTarget {
   value = "";
   hidden = false;
   disabled = false;
+  checked = false;
   constructor(readonly tag: string) { super(); }
   setAttribute(key: string, value: string): void {
     this.attrs[key] = value;
     if (key === "disabled") this.disabled = true;
+    if (key === "checked") this.checked = true;
   }
   hasAttribute(key: string): boolean { return key in this.attrs; }
   toggleAttribute(key: string, on: boolean): void { if (on) this.attrs[key] = ""; else delete this.attrs[key]; }
@@ -189,6 +191,36 @@ test("Today chooses an answer without dispatching, keeps notes, and sends once o
   await settle();
   expect(commands).toHaveLength(1);
   expect(WorkCommandRequest.parse(commands[0]).operation).toMatchObject({ op: "work.task.dispatch", args: { comment: "A. Yes\nKeep the formatting." } });
+});
+
+test("a Git authorization names the scope, previews permissions, and shows expiring grants", async () => {
+  const record = { ...task, grants: { secrets: ["checks"] }, turn: { ...task.turn, reason: "answer" } };
+  const { ctx, commands } = context({}, record);
+  ctx.client.job = async () => ({
+    spec: { run: { kind: "agent", engine: "codex", permissions: { access: "full", git: true } } },
+    status: "waiting_for_human", result: { permission: { git: true }, report: "Commit my changes." },
+  }) as Awaited<ReturnType<typeof ctx.client.job>>;
+  ctx.client.runtimes = async () => [];
+  const card = attentionCard(item({ kind: "question" }), ctx) as unknown as ElementStub;
+  await settle();
+  expect(card.textContent).toContain("Reason given by the agent");
+  expect(card.find(node => node.innerHTML.includes("Commit my changes."))).toBeDefined();
+  expect(card.textContent).toContain("Continuing authorizationTask authorization");
+  expect(card.textContent).toContain("Permissions after approvalEdit the working directory · Write repository Git metadata · Use the secret “checks”");
+  expect(card.textContent).toContain("Ends with round 2Full access without a sandbox");
+  const git = card.find(node => node.attrs.name === "grant-git")!;
+  git.checked = false;
+  git.dispatchEvent(new Event("change"));
+  expect(card.textContent).toContain("Permissions after approvalEdit the working directory · Git writes not granted");
+  git.checked = true;
+  git.dispatchEvent(new Event("change"));
+  const scope = card.find(node => node.attrs.name === "grant-scope")!;
+  scope.value = "task";
+  card.find(node => node.tag === "form")!.dispatchEvent(new Event("submit"));
+  await settle();
+  expect(commands.map(command => WorkCommandRequest.parse(command).operation)).toEqual([{
+    op: "work.task.grant", args: { task: task.id, expected_revision: task.revision, permissions: { git: true }, scope: "task" },
+  }]);
 });
 
 test("Today shows the opening of a long report and expands the full report in place, keeping the actions below it", async () => {

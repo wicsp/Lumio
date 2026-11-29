@@ -15,6 +15,7 @@ import { jobActivityBadge } from "../job-activity.ts";
 import { jobInteractionChoice, jobInteractionStatus } from "../job-interaction-settings.ts";
 import { answerCommand, commentCommand, dispatchCommand, engineTargets, formatTime, newRequestId, workPatchCommand } from "../commands.ts";
 import { dispatchToast, nextTargetText, quickDelegateActions } from "../delegate.ts";
+import { permissionFact, roundPermissionBase, roundPermissionsText } from "../round-permissions.ts";
 import { autosize, clear, confirmDialog, failure, field, h, icon, openDialog, openMenu, promptDialog, select, statusIcon, toast, type MenuItem } from "../dom.ts";
 import { speechButton } from "../speech-input.ts";
 import { ago, dateInputValue, dueLabel, isoFromDateInput } from "../format.ts";
@@ -776,6 +777,8 @@ export class WorkEditor {
       let choices: ReadonlyArray<{ id: string; name: string }> = [];
       const selectedConnection = () => !interactive.checked ? undefined : choices.length === 1 ? choices[0]?.id : connection.value || undefined;
       const interactionHint = h("p", { class: "muted" });
+      const permissions = h("dl", { class: "permission-facts", "aria-live": "polite" });
+      const roundPolicy = roundPermissionBase(task);
       const interactionSettings = h("button", { type: "button", class: "btn btn-quiet btn-small", hidden: true }, t("View task execution in AI settings"));
       const updateConnectionField = () => {
         connectionField.hidden = !interactive.checked || choices.length < 2;
@@ -793,7 +796,7 @@ export class WorkEditor {
         clear(connection, h("option", { value: "" }, t("Choose an existing Codex connection")),
           ...choices.map(choice => h("option", { value: choice.id }, choice.name)));
         connection.value = choices.some(choice => choice.id === selected) ? selected : "";
-        const fullAccess = stage?.kind === "agent" && stage.access === "full";
+        const fullAccess = roundPolicy.permissions.access === "full";
         const state = runtime && registered ? jobInteractionStatus(runtime.online && (reported?.online ?? true), cap, choices.length) : undefined;
         const choice = jobInteractionChoice({ available: state === "Live questions and approvals enabled", required: fixedInteractive,
           fullAccess, workdir: workdir.path, preferInteractive });
@@ -809,6 +812,14 @@ export class WorkEditor {
           : t(state ?? "Runtime has not reported interaction support");
         updateConnectionField();
         interactionSettings.hidden = !target.value || choice.selectable || fullAccess || choice.needsProjectDirectory;
+        const policy = roundPolicy.permissions;
+        const unsupported = runtime && !runtime.registration.features?.includes("stage_permissions")
+          && (policy.access === "read" || policy.access === "full" || policy.git || policy.secrets?.length);
+        clear(permissions, ...(target.value ? [
+          permissionFact(t("Round permissions"), unsupported ? t("This runtime does not support the configured permissions")
+            : roundPermissionsText(policy, interactive.checked ? cap?.sandbox : registered?.sandbox)),
+          permissionFact(t("Authorization source"), roundPolicy.source),
+        ] : []));
       };
       target.addEventListener("change", refreshInteraction);
       interactive.addEventListener("change", () => { preferInteractive = interactive.checked; refreshInteraction(); });
@@ -818,7 +829,7 @@ export class WorkEditor {
         h("p", {}, ...tParts("“{0}” will be handed to the runtime as currently saved.", h("strong", {}, task.title))),
         field(t("Target"), target, fixed ? t("Set by the plan step “{0}”.", stage!.id) : undefined),
         h("label", { class: "check-field" }, interactive, t("Allow questions and approvals during this round")),
-        interactionHint, connectionField, interactionSettings,
+        interactionHint, connectionField, interactionSettings, permissions,
         h("dl", { class: "meta-grid" }, h("div", {}, h("dt", {}, t("Working directory")), h("dd", {}, workdir.inherited ? t("{0} (from project)", workdir.path) : workdir.path)), h("div", {}, h("dt", {}, t("Time limit")), h("dd", {}, t("{0} min", task.timeout_minutes ?? 120)))),
         !targets.length && !fixed && h("div", { class: "notice" }, icon("alert"), h("span", {}, t("No device with a registered engine yet. Run lumio runtime add in a terminal to connect one."))),
         error);
