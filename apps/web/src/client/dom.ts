@@ -307,10 +307,11 @@ export function autosize(area: HTMLTextAreaElement): HTMLTextAreaElement {
 let toastHost: HTMLElement | undefined;
 /** 短暂提示：成功操作的确认。失败信息仍留在原处，便于对照处理。 */
 /** 底部提示；带 action 时多一个按钮（如「撤销」），停留更久，点过一次即关闭。 */
-export function toast(text: string, kind: "ok" | "error" = "ok", action?: { label: string; run: () => void }): void {
+export function toast(text: string, kind: "ok" | "error" = "ok", action?: { label: string; run: () => void }, options: { singleLine?: boolean } = {}): void {
   if (!toastHost?.isConnected) { toastHost = h("div", { class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(toastHost); }
   const leave = () => { item.classList.add("leaving"); setTimeout(() => item.remove(), 200); };
-  const item = h("div", { class: `toast toast-${kind}${action ? " toast-action" : ""}` }, icon(kind === "ok" ? "check" : "alert"), h("span", {}, text),
+  const item = h("div", { class: `toast toast-${kind}${action ? " toast-action" : ""}${options.singleLine ? " toast-single-line" : ""}` },
+    icon(kind === "ok" ? "check" : "alert"), h("span", { title: options.singleLine ? text : undefined }, text),
     action && h("button", { type: "button", class: "toast-btn", onclick: () => { leave(); action.run(); } }, action.label));
   toastHost.append(item);
   setTimeout(leave, action ? 8000 : kind === "ok" ? 2400 : 5000);

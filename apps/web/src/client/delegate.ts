@@ -32,6 +32,10 @@ export function nextTargetText(next: NextTarget): string {
   return t("{0} ({1})", next.target, targetSourceLabel(next.source));
 }
 
+export function dispatchToast(target: string, viewRun?: () => void): void {
+  toast(t("Dispatched to {0}", target), "ok", viewRun ? { label: t("View run"), run: viewRun } : undefined, { singleLine: true });
+}
+
 /** 一键委派（ADR 0044）：按 Hub 推导的目标派出；小箭头换人，之后这个任务一直交给新的 agent。 */
 export function quickDelegateActions(client: Client, task: WorkTask, navigate: Navigate,
   refresh: (changed: boolean) => Promise<void>): HTMLElement | undefined {
@@ -54,9 +58,7 @@ export function quickDelegateActions(client: Client, task: WorkTask, navigate: N
       changed = true;
       const who = result.kind === "job" ? result.target ?? to ?? next.target : to ?? next.target;
       if (result.kind === "proposal") toast(t("Waiting for your approval"));
-      else if (result.kind === "job") toast(t("Dispatched to {0}", who), "ok", {
-        label: t("View run"), run: () => navigate("execution", result.job.spec.id, "from-dispatch-toast"),
-      });
+      else if (result.kind === "job") dispatchToast(who, () => navigate("execution", result.job.spec.id, "from-dispatch-toast"));
     } catch (cause) {
       toast(errorText(cause), "error");
     }

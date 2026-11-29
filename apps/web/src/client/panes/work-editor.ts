@@ -14,7 +14,7 @@ import { attentionCard, attentionFor } from "../attention-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
 import { jobInteractionChoice, jobInteractionStatus } from "../job-interaction-settings.ts";
 import { answerCommand, commentCommand, dispatchCommand, engineTargets, formatTime, newRequestId, workPatchCommand } from "../commands.ts";
-import { nextTargetText, quickDelegateActions } from "../delegate.ts";
+import { dispatchToast, nextTargetText, quickDelegateActions } from "../delegate.ts";
 import { autosize, clear, confirmDialog, failure, field, h, icon, openDialog, openMenu, promptDialog, select, statusIcon, toast, type MenuItem } from "../dom.ts";
 import { speechButton } from "../speech-input.ts";
 import { ago, dateInputValue, dueLabel, isoFromDateInput } from "../format.ts";
@@ -836,9 +836,8 @@ export class WorkEditor {
         try {
           const result = await this.client.workCommand(dispatchCommand(task, target.value, requestId, interactive.checked, selected));
           dialog.close();
-          toast(t("Dispatched to {0}", target.value), "ok", result.kind === "job" ? {
-            label: t("View run"), run: () => this.hooks.navigate("execution", result.job.spec.id, "from-dispatch-toast"),
-          } : undefined);
+          dispatchToast(target.value, result.kind === "job"
+            ? () => this.hooks.navigate("execution", result.job.spec.id, "from-dispatch-toast") : undefined);
           if (this.active) { this.hooks.changed(); this.hooks.reload(); }
         } catch (cause) {
           clear(error, failure(t("{0} Check the runs to see whether it was dispatched.", errorText(cause))));
@@ -961,7 +960,7 @@ export class WorkEditor {
         await this.client.workCommand(answerCommand(this.record, undefined, text.value, requestId));
         if (attentionKind) observeAction(form, `decision-${attentionKind}`, "succeeded");
         text.value = ""; captureComment(); this.commentDraft = undefined;
-        toast(t("Dispatched to {0}", next!));
+        dispatchToast(next!);
         this.hooks.changed(); this.hooks.reload();
       } catch (cause) {
         clear(error, failure(t("{0} Your input is kept; refresh to check whether it was posted.", errorText(cause))));
