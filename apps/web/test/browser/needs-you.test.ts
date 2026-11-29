@@ -79,7 +79,7 @@ const longSummary = "Synthetic summary line.\n\n## Details\n\nMore synthetic det
 const item = (patch: Record<string, unknown> = {}) => WorkAttention.parse({ task: task.id, job: `job_${suffix}`, title: "Synthetic task",
   kind: "review", round: 2, since: "2026-11-17T00:00:00Z", agent: "codex@fixture", summary: longSummary, ...patch });
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
-const button = (root: ElementStub, text: string) => root.find(node => node.tag === "button" && node.textContent === text);
+const button = (root: ElementStub, name: string) => root.find(node => node.tag === "button" && (node.attrs["aria-label"] ?? node.textContent) === name);
 
 test("loading older dock history prepends messages once and preserves the latest bubbles and reading position", async () => {
   const messages = new ElementStub("div"), latest = new ElementStub("div");
@@ -148,9 +148,12 @@ test("in task detail the full report is in the card and the decisions are in the
   await settle();
   expect(card.find(node => node.innerHTML.includes("SYNTHETIC FULL REPORT"))).toBeDefined();
   expect(button(card, "Accept and complete task")).toBeUndefined();
-  expect(button(bar, "Accept and complete task")).toBeDefined();
+  expect(button(bar, "Accept and complete task")?.find(node => node.className === "compact-label")?.textContent).toBe("Complete task");
   expect(bar.textContent).toContain("Ready for your review");
-  button(bar, "Add feedback and continue")!.click();
+  const feedback = button(bar, "Add feedback and continue")!;
+  expect(feedback.find(node => node.className === "compact-label")?.textContent).toBe("Add feedback");
+  expect(button(bar, "I'll handle it")).toBeDefined();
+  feedback.click();
   expect(replies).toEqual(["review"]);
 });
 
