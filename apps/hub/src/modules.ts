@@ -192,13 +192,9 @@ export class BusinessModules {
     this.ai.store.installConversationPurge();
     if (config.personal) {
       const personal = config.personal;
-      this.personal = new Personal(store.db, personal, requested => {
-        if (requested) return this.ai.model(personal.owner, requested);
-        if (options.assistantModel) return { model: options.assistantModel };
-        const profile = this.ai.defaultAssistantProfile(personal.owner); // ADR 0083：与主对话用同一个默认
-        if (profile) return this.ai.model(personal.owner, profile);
-        if (config.assistantModel) return { model: configuredModel(config.assistantModel) };
-      }, id => !!this.workStore.task(id), now, this.signal);
+      this.personal = new Personal(store.db, personal,
+        () => !!(options.assistantModel || this.ai.defaultAssistantProfile(personal.owner) || config.assistantModel),
+        id => !!this.workStore.task(id), now, this.signal);
     }
     this.decisionGate = new DecisionGate(this.ai.decisionGate, {
       signal: this.signal,
@@ -234,6 +230,8 @@ export class BusinessModules {
       // 注入的模型只用于测试，与个人对话一致，优先于账号默认。
       ...(options.assistantModel ? {} : { defaultProfile: (owner: string) => this.ai.defaultAssistantProfile(owner) }),
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
+      toolsForTurn: (input, scope) =>
+        this.assistantMain.isMain(scope.owner, scope.conversation) ? this.personal?.tools(input, scope) ?? [] : [],
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
         run: this.native.run,

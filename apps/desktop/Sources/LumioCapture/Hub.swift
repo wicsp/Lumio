@@ -160,20 +160,20 @@ struct Hub {
         return try JSONDecoder().decode(Glance.self, from: data)
     }
 
-    func save(_ glance: Glance, waitForPage: Bool = false) async throws -> (title: String, ready: Bool) {
+    func save(_ glance: Glance, waitForPage: Bool = false) async throws -> (title: String, ready: Bool, id: String) {
         let body = try JSONEncoder().encode(CaptureRequest(glance: glance.id))
         let data = try await send(request("v2/inbox/captures", method: "POST", body: body))
         var capture = try JSONDecoder().decode(CaptureResult.self, from: data).capture
-        guard waitForPage else { return (capture.title ?? "所见", true) }
+        guard waitForPage else { return (capture.title ?? "所见", true, capture.id) }
         for _ in 0..<12 {
-            if capture.state == "ready" { return (capture.title ?? "所见", true) }
+            if capture.state == "ready" { return (capture.title ?? "所见", true, capture.id) }
             if capture.state == "failed" { throw CaptureFailure(capture.error?.message ?? "正文入库失败") }
             try await Task.sleep(for: .milliseconds(250))
             let status = try await send(request("v2/inbox/captures/\(capture.id)", method: "GET"))
             capture = try JSONDecoder().decode(CaptureResult.Capture.self, from: status)
         }
         if capture.state == "failed" { throw CaptureFailure(capture.error?.message ?? "正文入库失败") }
-        return (capture.title ?? "所见", capture.state == "ready")
+        return (capture.title ?? "所见", capture.state == "ready", capture.id)
     }
 
     func mainConversation() async throws -> String {
@@ -186,6 +186,7 @@ struct Hub {
     @MainActor func chat(_ input: ChatRequest, update: (AssistantStream) -> Void) async throws {
         var query = request("v2/assistant/chat", method: "POST", body: try JSONEncoder().encode(input))
         query.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        query.setValue("1", forHTTPHeaderField: "X-Lumio-Personal-Receipts")
         query.timeoutInterval = 130
         let (bytes, response) = try await Self.session.bytes(for: query)
         guard let response = response as? HTTPURLResponse else { throw CaptureFailure("Hub 响应无效") }

@@ -56,6 +56,7 @@ enum Connection: Equatable {
     private var activeHub: Hub?
     private var permissionObserver: NSObjectProtocol?
     private var sound: Bool { !settings.bool(forKey: "mute") }
+    private var processSavedCapture: Bool { settings.bool(forKey: "processSavedCapture") }
 
     private var hub: Hub? {
         guard let raw = settings.string(forKey: "origin"), let origin = try? Hub.origin(from: raw), let token = CredentialStore.read() else { return nil }
@@ -126,6 +127,7 @@ enum Connection: Equatable {
         add("触发键：\(hotKey.trigger.display)…", #selector(changeTrigger))
         add("排除的 App…", #selector(editExclusions))
         add("提示音", #selector(toggleSound), on: sound)
+        add("收藏后交给助理处理", #selector(toggleProcessSavedCapture), on: processSavedCapture)
         if Bundle.main.bundleIdentifier == "io.lumio.capture" {
             switch SMAppService.mainApp.status {
             case .enabled: add("登录时启动", #selector(toggleLogin), on: true)
@@ -229,6 +231,7 @@ enum Connection: Equatable {
             defer { browserPage?.cancel(); submission = nil }
             var uploaded: Hub.Glance?
             var savedIdea: String?
+            var savedCaptureTitle: String?
             do {
                 let screen = try await capture.value
                 try Task.checkCancellation()
@@ -249,9 +252,22 @@ enum Connection: Equatable {
                 try Task.checkCancellation()
                 if transcript.isEmpty {
                     let saved = try await hub.save(glance, waitForPage: page != nil)
+                    savedCaptureTitle = saved.title
                     let note = speechFailure.map { "\n语音不可用 · \($0)" } ?? ""
                     let status = saved.ready ? "已收藏" : "正在入库"
                     panel.show("\(status) · \(saved.title)\(attachmentNote)\(note)", sound: sound && saved.ready ? "Glass" : nil)
+                    if !held && processSavedCapture {
+                        let conversation = try await hub.mainConversation()
+                        let url = hub.conversationURL(conversation)
+                        let question = "处理这条已收藏的通知。如果通知有明确的日程或待办，请处理这些事项。"
+                        panel.show("已收藏 · 助理正在处理…", seconds: nil, url: url)
+                        try await hub.chat(ChatRequest(conversation: conversation, message: question, glance: glance.id,
+                            requestID: "capture-\(saved.id)", capture: saved.id)) { state in
+                            let content = ([state.reply] + state.personalUpdates).filter { !$0.isEmpty }.joined(separator: "\n\n")
+                            panel.show(content.isEmpty ? "已收藏 · 助理正在处理…" : content,
+                                seconds: state.finished ? 25 : nil, url: url, expandable: !content.isEmpty)
+                        }
+                    }
                 } else {
                     let conversation = try await hub.mainConversation()
                     let url = hub.conversationURL(conversation)
@@ -259,7 +275,7 @@ enum Connection: Equatable {
                     try await hub.chat(ChatRequest(conversation: conversation, message: transcript, glance: glance.id, recordIdea: true)) { state in
                         savedIdea = state.idea ?? savedIdea
                         let status = (savedIdea == nil ? "正在保存想法…" : "已记下想法") + attachmentNote
-                        let reply = state.reply.isEmpty ? status : "\(status)\n\n\(state.reply)"
+                        let reply = ([status, state.reply] + state.personalUpdates).filter { !$0.isEmpty }.joined(separator: "\n\n")
                         let target = state.reply.isEmpty ? savedIdea.map(hub.noteURL) ?? url : url
                         panel.show(reply, seconds: state.finished ? 25 : nil, url: target, expandable: !state.reply.isEmpty)
                     }
@@ -269,6 +285,8 @@ enum Connection: Equatable {
                 if !Task.isCancelled {
                     if let savedIdea {
                         panel.show("已记下想法\n\n助手回复中断：\(error.localizedDescription)", seconds: 25, url: hub.noteURL(savedIdea))
+                    } else if let savedCaptureTitle {
+                        panel.show("已收藏 · \(savedCaptureTitle)\n\n助手处理未完成：\(error.localizedDescription)", seconds: 25)
                     } else {
                         panel.show(error.localizedDescription, sound: sound ? "Basso" : nil)
                     }
@@ -473,6 +491,7 @@ enum Connection: Equatable {
     @objc private func toggleLogin() { changeLogin(start: SMAppService.mainApp.status != .enabled) }
     @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
     @objc private func toggleSound() { settings.set(sound, forKey: "mute") }
+    @objc private func toggleProcessSavedCapture() { settings.set(!processSavedCapture, forKey: "processSavedCapture") }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 

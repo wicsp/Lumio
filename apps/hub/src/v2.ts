@@ -2,7 +2,7 @@ import type { Language } from "@lumio/platform";
 import { ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec } from "@lumio/schema";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
-import { AssistantConversation, AssistantMain, AssistantMainEnsure, AssistantMessagePageQuery } from "@lumio/schema";
+import { AssistantConversation, AssistantMain, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
@@ -23,6 +23,9 @@ import { updateRuntime } from "./runtime-updates.ts";
 export const V2_ROUTES = [
   ...INBOX_ROUTES,
   { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal$/, path: "/v2/personal" },
+  { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal\/settings$/, path: "/v2/personal/settings" },
+  { operation: "personal.command", method: "PUT", pattern: /^\/v2\/personal\/settings$/, path: "/v2/personal/settings" },
+  { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal\/receipts$/, path: "/v2/personal/receipts" },
   { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/chat$/, path: "/v2/personal/chat" },
   { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/decisions$/, path: "/v2/personal/decisions" },
   { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/todo-status$/, path: "/v2/personal/todo-status" },
@@ -103,6 +106,18 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     includePrivate: ["resource.read", "execution.read", "knowledge.graph"].includes(route.operation) && new URL(request.url).searchParams.get("include_private") === "true" });
   let execution = "applied";
   let audited = false;
+  const ensureMain = () => store.db.transaction(() => {
+    const owner = identity.actor.id;
+    const existing = modules.assistantMain.mainConversation(owner);
+    if (existing) return AssistantMain.parse({ conversation: existing, created: false });
+    const conversation = newId("conv", now, randomBytes);
+    const time = now.toISOString();
+    modules.assistantStore.putConversation(AssistantConversation.parse({
+      id: conversation, owner, title: msg("assistant.main.title"), revision: 1, created: time, updated: time,
+    }));
+    modules.assistantMain.bindMain(owner, conversation);
+    return AssistantMain.parse({ conversation, created: true });
+  }).immediate();
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
     if (route.operation === "personal.read" || route.operation === "personal.command") {
@@ -112,10 +127,28 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       }
       const response = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
       if (route.path === "/v2/personal") return response(personal.view());
+      if (route.path === "/v2/personal/receipts") return response(personal.recentAutomaticReceipts());
+      if (route.path === "/v2/personal/settings" && request.method === "GET") return response(personal.settings());
       const body = await json(request);
+      if (route.path === "/v2/personal/settings") return response(personal.setSettings(body));
       if (route.path === "/v2/personal/chat") {
+        const input = PersonalChatRequest.parse(body);
+        const previous = personal.legacyReceipt(input);
+        if (previous) return response(previous);
         server.timeout(request, 130);
-        return response(await personal.chat(body, AbortSignal.any([request.signal, AbortSignal.timeout(120_000)])));
+        const { request_id, message, journal_range, profile } = input;
+        const signal = AbortSignal.any([request.signal, modules.signal, AbortSignal.timeout(120_000)]);
+        await modules.assistantConfig.refresh();
+        if (profile) {
+          const selected = modules.ai.get(identity.actor.id, profile);
+          if (selected.profile.engine !== "lumio" || !selected.connection.base_url)
+            throw new HubError("INVALID", { key: "ai.api_profile_required", args: [] });
+        }
+        const result = await modules.assistant.chat({ request_id, message, journal_range, profile, conversation: ensureMain().conversation },
+          identity.actor.id, { signal });
+        if (result.turn.status !== "done") throw new HubError("INTERNAL", { key: "personal.model_unavailable", args: [] });
+        return response(PersonalChatResult.parse({ reply: result.messages.findLast(message => message.role === "assistant")?.content ?? "",
+          proposals: personal.proposalsForTurn(result.turn.id) }));
       }
       if (route.path === "/v2/personal/decisions") return response(personal.decide(body));
       if (route.path === "/v2/personal/journal") return response(personal.journalCommand(body));
@@ -364,19 +397,10 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
       if (!AssistantMainEnsure.safeParse(await json(request)).success)
         throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
-      const owner = identity.actor.id;
       const main = store.db.transaction(() => {
-        const existing = modules.assistantMain.mainConversation(owner);
-        const conversation = existing ?? newId("conv", now, randomBytes);
-        if (!existing) {
-          const time = now.toISOString();
-          modules.assistantStore.putConversation(AssistantConversation.parse({
-            id: conversation, owner, title: msg("assistant.main.title"), revision: 1, created: time, updated: time,
-          }));
-          modules.assistantMain.bindMain(owner, conversation);
-        }
+        const main = ensureMain();
         store.audit(identity, route.operation, decision.result, undefined, "applied");
-        return AssistantMain.parse({ conversation, created: !existing });
+        return main;
       }).immediate();
       audited = true;
       return Response.json(main, { headers: { "Cache-Control": "no-store" } });
@@ -387,12 +411,19 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     const conversation = parsed.data.conversation && modules.assistant.detail(parsed.data.conversation, owner).conversation;
     const native = conversation ? conversation.native_session : undefined;
     const main = !!conversation && !native && modules.assistantMain.isMain(owner, conversation.id);
-    if ((parsed.data.focus || parsed.data.glance) && !main) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+    if ((parsed.data.focus || parsed.data.glance || parsed.data.journal_range || parsed.data.personal_edit) && !main)
+      throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+    const personal = main && modules.personal?.owner === owner ? modules.personal : undefined;
+    if ((parsed.data.journal_range || parsed.data.personal_edit) && !personal)
+      throw new HubError("NOT_FOUND", { key: "personal.unavailable", args: [] });
     if (parsed.data.record_idea && decide(identity.actor, { operation: "knowledge.create" }).result !== "allow") {
       throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
     }
     if (parsed.data.glance) {
       const glance = modules.glances.get(parsed.data.glance, owner);
+      if (parsed.data.capture && (glance.used_by.capture !== parsed.data.capture ||
+          !modules.inbox?.ownsSavedGlance(owner, parsed.data.capture, glance.id)))
+        throw new HubError("NOT_FOUND", { key: "glance.not_found", args: [] });
       const receipt = modules.assistantStore.receipt(owner, parsed.data.request_id);
       const replay = conversation && receipt && modules.assistantStore.userMessage(conversation.id, receipt.turn);
       if (glance.used_by.message && glance.used_by.message !== (replay ? replay.id : undefined)) {
@@ -409,6 +440,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     server.timeout(request, 0);
     await modules.assistantConfig.refresh();
     const signal = AbortSignal.any([...(native ? [] : [request.signal]), modules.signal, AbortSignal.timeout(native ? 1800000 : 120000)]);
+    const includePersonal = request.headers.get("X-Lumio-Personal-Receipts") === "1";
     const chat = (event?: (value: AssistantEvent) => void) => {
       const run = () => modules.assistant.chat(parsed.data, owner, { signal, event });
       return main ? modules.notices.duringChat(run) : run();
@@ -436,6 +468,9 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
               if (!signal.aborted) modules.notices.announce(owner, notice =>
                 send(AssistantEvent.parse({ type: "notice", turn: result.turn.id, notice })));
             }
+            if (includePersonal && personal && !signal.aborted) {
+              for (const receipt of personal.receipts(result.turn.id)) send({ type: "personal", turn: result.turn.id, receipt });
+            }
             if (!terminal) send(final ?? (result.turn.status === "done" ? { type: "result", turn: result.turn.id, messages: result.messages }
               : { type: "error", turn: result.turn.id, error: result.turn.error ?? msg("v2.this_round_is_running_or_its_outcome_is_unknown_inspect_the_conversa") }));
           })
@@ -449,7 +484,13 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     }
     const result = await chat();
     if (main) void modules.notices.drain().catch(() => {});
-    return Response.json(result);
+    const receipts = includePersonal && personal?.receipts(result.turn.id);
+    const personalSummary = receipts && receipts.map(({ operation, result }) => {
+      const title = "title" in operation.args ? operation.args.title : undefined;
+      return [title, msg(`personal.receipt.${result.status}`)].filter(Boolean).join(" · ");
+    }).join("\n");
+    return Response.json(personalSummary ? { ...result, personal: receipts, personal_summary: personalSummary } : result,
+      personal ? { headers: { "Cache-Control": "no-store" } } : undefined);
   } catch (cause) {
     const error = moduleError(cause);
     execution = error?.code ?? (cause instanceof HubError ? cause.code : "INTERNAL");

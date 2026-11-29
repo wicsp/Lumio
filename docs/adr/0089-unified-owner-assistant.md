@@ -1,6 +1,6 @@
 # 0089 所有者前台渠道共用主助理
 
-- 状态：Proposed
+- 状态：Accepted
 - 日期：2026-11-29
 - 领域：Assistant、Personal、Hub、Web、Capture、授权
 - 任务：`task_01M8KV5F3Z71KP83R3PJBRDJHA`
@@ -27,3 +27,7 @@
 
 - 批准后先更新 `packages/schema`。复用 `AssistantChatRequest` 和 `PersonalCommandResult`，为统一聊天定义经校验的来源、当轮日志范围和回执呈现契约，并定义所有者的自动写入设置及其读写。统一使用既有 JSON / NDJSON 路径。保留 `focus` 与 `glance` 的互斥约束和旧请求的兼容，现行设计与生效代码一并更新。
 - 用同一份合成通知分别从工作台和 Capture 提交，核对主对话 ID 相同、业务工具相同、各自所见能进入当前轮、组会和交稿分别显示为日程和待办。验证默认需要批准，启用后两端均能显示自动同步回执，撤销后恢复审批。分别验证仅收藏、重复提交、同步冲突、跨所有者访问、外部 Agent、伪造授权文本、旧客户端和个人数据隔离。最后在测试 CalDAV 账户里核对日历与提醒事项。
+
+## 批准记录
+
+- 2026-11-29，任务所有者在 Lumio 讨论 `wmsg_01M8KXB3EY6YJ127W7MWZ3RWTC` 回复「好的」，批准实施 PR #343 中的方案。

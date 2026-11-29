@@ -65,7 +65,7 @@ import { PrivilegedApproval, PrivilegedReport, PrivilegedStatus } from "./privil
 import { CliConfig, ClientInvite, ClientInviteRequest, ClientJoin, ClientJoinRequest, IPhoneShortcutPairing, HubSigningKey, RuntimeInvite, RuntimeInviteRequest, RuntimeJoin, RuntimeJoinRequest } from "./setup.ts";
 import { ApprovalSummaryRequest, ApprovalSummaryResult, Proposal } from "./proposal.ts";
 import {
-  PersonalCommand, PersonalCommandProposal, PersonalCommandResult, PersonalEvent, PersonalJournalEntry,
+  PersonalAssistantReceipts, PersonalCommand, PersonalCommandProposal, PersonalCommandResult, PersonalEvent, PersonalJournalEntry, PersonalSettings,
   PersonalTodo, PersonalTodoStatusCommand, PersonalProposal, PersonalProposalDecision, PersonalChatRequest, PersonalChatResult, PersonalView, PersonalJournalCommand,
 } from "./personal.ts";
 import { CheckResult, LinksResult, NoteDetail, ResourceSummary, SearchResult } from "./query.ts";
@@ -179,6 +179,8 @@ export const CONTRACTS = {
   "personal-command": PersonalCommand,
   "personal-command-proposal": PersonalCommandProposal,
   "personal-command-result": PersonalCommandResult,
+  "personal-assistant-receipts": PersonalAssistantReceipts,
+  "personal-settings": PersonalSettings,
   "personal-todo-status-command": PersonalTodoStatusCommand,
   "personal-proposal": PersonalProposal,
   "personal-proposal-decision": PersonalProposalDecision,

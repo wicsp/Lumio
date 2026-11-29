@@ -19,6 +19,7 @@ import { MAX_TASK_NODES, taskGraph } from "./graph/data.ts";
 import { dependencyGraph } from "./graph/view.ts";
 import { turnGroup, turnText } from "./turn.ts";
 import { anchorLabels, buildFocus, navigateRoute, noticePreview, noticeTitle, refOf, type FocusInput } from "./workbench-assist.ts";
+import { personalReceiptLabel, type PersonalChatContext } from "./panes/personal.ts";
 
 const OPEN_KEY = "lumio.web.dock-open";
 /** 已在面板里出现过的提醒（本标签页内），避免刷新时重复插入。 */
@@ -49,6 +50,8 @@ export class MainDock {
   private panel = h("section", { class: "dock-panel", hidden: true, "aria-label": t("Shown by the assistant") });
   private notice = h("div", { role: "status" });
   private chip = h("div", { class: "dock-focus" });
+  private personalChip = h("div", { class: "dock-focus", hidden: true });
+  private personalContext?: PersonalChatContext;
   private text = autosize(h("textarea", { name: "dock-message", rows: "1", placeholder: t("Ask about what you're looking at…"), "aria-label": t("Message") }));
   private send = h("button", { type: "submit", class: "btn btn-primary btn-small", "aria-label": t("Send") }, icon("send"));
   private stop = h("button", { type: "button", class: "btn btn-small", hidden: true, onclick: () => this.controller?.abort() }, icon("stop"), t("Stop"));
@@ -70,7 +73,7 @@ export class MainDock {
   constructor(private client: Client, private host: DockHost) {
     const collapse = h("button", { type: "button", class: "icon-btn", title: t("Hide the assistant"), "aria-label": t("Hide the assistant"), onclick: () => this.setOpen(false) }, icon("close"));
     const composer = h("form", { class: "dock-composer", onsubmit: (event: Event) => { event.preventDefault(); void this.submit(); } },
-      this.chip, h("div", { class: "dock-input" }, this.text, this.stop, this.send));
+      this.chip, this.personalChip, h("div", { class: "dock-input" }, this.text, this.stop, this.send));
     this.text.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void this.submit(); }
     });
@@ -84,6 +87,15 @@ export class MainDock {
     try { const saved = localStorage.getItem(OPEN_KEY); if (saved !== null) open = saved === "1"; } catch { /* 用默认值 */ }
     try { this.shown = new Set(JSON.parse(sessionStorage.getItem(SHOWN_KEY) ?? "[]") as string[]); } catch { this.shown = new Set(); }
     this.setOpen(open, false);
+  }
+
+  openPersonal(context?: PersonalChatContext, label = ""): void {
+    this.personalContext = context;
+    this.personalChip.hidden = !context;
+    clear(this.personalChip, context ? h("button", { type: "button", class: "btn btn-small",
+      "aria-label": t("Clear personal chat context"), onclick: () => this.openPersonal() }, label, icon("close")) : null);
+    this.setOpen(true);
+    this.text.focus();
   }
 
   private remember(id: string): void {
@@ -283,10 +295,16 @@ export class MainDock {
     const origin = { requestedAt: Date.now(), page: this.host.focus() };
     const input = this.focusInput();
     const focus = input && buildFocus({ ...input, ...(input.id ? { label: input.label ?? this.titles.get(input.id) } : {}) });
+    const personal = this.personalContext;
     await this.start();
     if (!this.conversation) return;
     const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message,
-      ...(focus ? { focus } : {}) };
+      ...(focus ? { focus } : {}), ...personal };
+    if (personal && personal === this.personalContext) {
+      this.personalContext = undefined;
+      this.personalChip.hidden = true;
+      clear(this.personalChip);
+    }
     this.text.value = ""; this.text.dispatchEvent(new Event("input"));
     clear(this.notice);
     this.messages.querySelector(".dock-empty")?.remove();
@@ -305,6 +323,7 @@ export class MainDock {
         started = true;
         if (event.type === "token") { streamed += event.delta; content.innerHTML = renderMarkdown(streamed); }
         else if (event.type === "tool") {
+          if (event.tool.name.startsWith("personal_")) continue;
           // 展示动作的效果就在页面上，不再列成工具调用；失败时说一句（ADR 0060 第 2 节）。
           if (WORKBENCH_TOOL_NAMES.has(event.tool.name)) {
             if (event.tool.status === "failed" && !tools.has(event.tool.id)) {
@@ -317,6 +336,10 @@ export class MainDock {
           const previous = tools.get(event.tool.id);
           if (previous) previous.replaceWith(view); else extras.append(view);
           tools.set(event.tool.id, view);
+        }
+        else if (event.type === "personal") {
+          extras.append(h("p", {}, h("button", { type: "button", class: "btn btn-small", onclick: () => void this.host.navigate("personal") },
+            personalReceiptLabel(event.receipt))));
         }
         else if (event.type === "topic") void this.topic(event.anchors, block);
         else if (event.type === "notice") {
