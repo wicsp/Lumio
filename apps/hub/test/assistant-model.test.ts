@@ -209,6 +209,46 @@ test("native DeepSeek search streams all visible thinking, holds the last step f
   expect(await fallback.complete(request, { token() {} })).toEqual({ content, tool_calls: [] });
 });
 
+test("official DeepSeek distinguishes an upstream error frame from an incomplete stream without exposing provider data", async () => {
+  const modelConfig = { baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" };
+  const failure = { error: { code: "api_error", message: "synthetic-private-provider-data" }, choices: [], usage: {} };
+  const thinking = chunk({ reasoning_content: "Synthetic thought" });
+  for (const [response, key] of [
+    [() => streamed(thinking + `data: ${JSON.stringify(failure)}\n\n`), "generation"],
+    [() => Response.json(failure), "generation"],
+    [() => streamed(thinking), "truncated"],
+    [() => streamed(chunk({}, "length") + "data: [DONE]\n\n"), "length"],
+    [() => streamed(chunk({}, "content_filter") + "data: [DONE]\n\n"), "filtered"],
+  ] as const) {
+    const reason: string[] = [];
+    const model = new ChatCompletionsModel(modelConfig, fake(response));
+    await expect(model.complete({ ...input, thinking: "on" }, { token() {}, reasoning: value => reason.push(value) }))
+      .rejects.toMatchObject({ params: { key: `assistant-model.deepseek.${key}`, args: [] } });
+    if (key === "truncated") expect(reason).toEqual(["Synthetic thought"]);
+  }
+});
+
+test("native search failures are surfaced in both formats and a completed search remains usable", async () => {
+  const modelConfig = { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", credential: () => "synthetic-key" };
+  const request = { ...input, tools: [{ name: WEB_SEARCH_TOOL, description: "Synthetic search", input_schema: {} }] };
+  const failed = { type: "deepseek_web_search", action: { type: "search" }, status: "failed", error: { code: "synthetic-private-provider-data" } };
+  const successful = { type: "deepseek_web_search", action: { type: "search" }, status: "completed" };
+  const payload = { content: "Synthetic reply", server_tool_calls: [{ calls: [failed] }] };
+  const responses = [
+    () => streamed(chunk(payload, "stop") + "data: [DONE]\n\n"),
+    () => Response.json({ choices: [{ message: { role: "assistant", ...payload }, finish_reason: "stop" }] }),
+  ];
+  for (const response of responses) {
+    const model = new ChatCompletionsModel(modelConfig, fake(response));
+    await expect(model.complete(request, { token() {} }))
+      .rejects.toMatchObject({ params: { key: "assistant-model.deepseek.search", args: [] } });
+  }
+  const model = new ChatCompletionsModel(modelConfig, fake(() => streamed(chunk({
+    ...payload, server_tool_calls: [{ calls: [failed, successful] }],
+  }, "stop") + "data: [DONE]\n\n")));
+  expect(await model.complete(request, { token() {} })).toEqual({ content: "Synthetic reply", tool_calls: [] });
+});
+
 test("native DeepSeek does not execute a standalone search function omitted from its request", async () => {
   const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" }, fake(() =>
     Response.json({ choices: [{ message: { role: "assistant", tool_calls: [

@@ -1,6 +1,6 @@
 import { AssistantError, type AssistantModel } from "@lumio/assistant";
 import { AssistantModelRequest, AssistantModelResponse } from "@lumio/schema";
-import { DEEPSEEK_ORIGIN, WEB_SEARCH_TOOL, deepSeekCitationLinks, deepSeekWebSearchInstructions, searchDeepSeekWeb } from "./assistant-web-search.ts";
+import { DEEPSEEK_ORIGIN, WEB_SEARCH_TOOL, deepSeekCitationLinks, deepSeekSearchFailed, deepSeekWebSearchInstructions, searchDeepSeekWeb } from "./assistant-web-search.ts";
 
 export interface ModelConfiguration {
   baseUrl: string;
@@ -22,6 +22,15 @@ export function modelConfiguration(env: NodeJS.ProcessEnv): ModelConfiguration |
 }
 
 const invalid = () => new AssistantError("INVALID", { key: "assistant-model.model_returned_an_incomplete_or_unsupported_response_check_api_compa", args: [] });
+function deepSeekResponseProblem(kind: "generation" | "search" | "truncated" | "length" | "filtered"): AssistantError {
+  return new AssistantError("INVALID", { key: `assistant-model.deepseek.${kind}`, args: [] });
+}
+
+function checkDeepSeekFinish(finish: unknown) {
+  if (finish === "length") throw deepSeekResponseProblem("length");
+  if (finish === "content_filter") throw deepSeekResponseProblem("filtered");
+}
+
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
   return value as Record<string, unknown>;
@@ -115,10 +124,10 @@ export class ChatCompletionsModel implements AssistantModel {
         if (!response.headers.get("content-type")?.includes("text/event-stream")) {
           let text = "", part: string | undefined;
           while ((part = await read()) !== undefined) text += part;
-          return this.json(JSON.parse(text), allowedCalls, options.token, nativeSearch);
+          return this.json(JSON.parse(text), allowedCalls, options.token, officialDeepSeek, nativeSearch);
         }
         let buffer = "", data: string[] = [], content = "", finish: string | undefined, done = false;
-        let annotations: unknown;
+        let annotations: unknown, serverToolCalls: unknown;
         const calls = new Map<number, Call>();
         const continuation:NonNullable<AssistantModelResponse["continuation"]>={};
         const event = () => {
@@ -127,6 +136,7 @@ export class ChatCompletionsModel implements AssistantModel {
           if (done) throw invalid();
           if (payload === "[DONE]") { if (!finish) throw invalid(); done = true; return; }
           const chunk = object(JSON.parse(payload));
+          if (officialDeepSeek && chunk.error != null) throw deepSeekResponseProblem("generation");
           if (!Array.isArray(chunk.choices)) throw invalid();
           if (!chunk.choices.length) return;
           if (chunk.choices.length !== 1) throw invalid();
@@ -146,6 +156,7 @@ export class ChatCompletionsModel implements AssistantModel {
             const progress = choice.server_tool_event as { type?: string } | undefined;
             if (showReasoning && progress?.type === "step_reasoning_done") continuation.reasoning_content = "";
             if (delta.annotations !== undefined) annotations = delta.annotations;
+            if (delta.server_tool_calls !== undefined) serverToolCalls = delta.server_tool_calls;
           }
           if (delta.content !== undefined && delta.content !== null) {
             if (typeof delta.content !== "string") throw invalid();
@@ -180,7 +191,10 @@ export class ChatCompletionsModel implements AssistantModel {
             if (!line) event(); else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
           }
         }
+        if (!done && officialDeepSeek) throw deepSeekResponseProblem("truncated");
         if (buffer.trim() || data.length || !done) throw invalid();
+        if (officialDeepSeek) checkDeepSeekFinish(finish);
+        if (nativeSearch && deepSeekSearchFailed(serverToolCalls)) throw deepSeekResponseProblem("search");
         const sources = content.trim() ? deepSeekCitationLinks(annotations) : "";
         const result = this.result(content + sources, [...calls.entries()].sort(([a], [b]) => a - b).map(([, value]) => value), finish, allowedCalls);
         if (sources) options.token(sources);
@@ -192,10 +206,13 @@ export class ChatCompletionsModel implements AssistantModel {
       throw new AssistantError("INTERNAL", { key: "assistant-model.could_not_connect_to_the_model_service_or_parse_its_response_check_c", args: [] });
     } finally { if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {}); }
   }
-  private json(raw: unknown, allowedCalls: ReadonlySet<string>, token: (text: string) => void, nativeSearch: boolean): AssistantModelResponse {
+  private json(raw: unknown, allowedCalls: ReadonlySet<string>, token: (text: string) => void, officialDeepSeek: boolean, nativeSearch: boolean): AssistantModelResponse {
     const body = object(raw);
+    if (officialDeepSeek && body.error != null) throw deepSeekResponseProblem("generation");
     if (!Array.isArray(body.choices) || body.choices.length !== 1) throw invalid();
     const choice = object(body.choices[0]), message = object(choice.message);
+    if (officialDeepSeek) checkDeepSeekFinish(choice.finish_reason);
+    if (nativeSearch && deepSeekSearchFailed(message.server_tool_calls)) throw deepSeekResponseProblem("search");
     if (message.role !== "assistant" || message.refusal) throw invalid();
     const content = message.content ?? "";
     if (typeof content !== "string") throw invalid();
