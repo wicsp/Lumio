@@ -50,6 +50,14 @@ function webUrl(value: unknown): URL | undefined {
   if (url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password && url.href.length <= 2048) return url;
 }
 
+/** A failed fetch within a successful search does not invalidate the search. */
+export function deepSeekSearchFailed(steps: unknown): boolean {
+  if (!Array.isArray(steps)) return false;
+  const searches = steps.flatMap(step => Array.isArray(step?.calls) ? step.calls : [])
+    .filter(call => call?.type === "deepseek_web_search" && (call.action?.type === "search" || call.action === undefined));
+  return searches.some(call => call.status === "failed") && !searches.some(call => call.status === "completed");
+}
+
 export function deepSeekCitationLinks(annotations: unknown): string {
   if (!Array.isArray(annotations)) return "";
   const links = new Map<string, string>();
