@@ -67,7 +67,7 @@ test("only the main chat receives workbench tools and an in-flight retry receive
   const f = await fixture({ async complete(input) {
     const names = input.tools.map(spec => spec.name);
     if (input.messages.at(-1)?.content === "Ordinary") {
-      expect(names).toEqual(CAPABILITIES.map(capability => toolName(capability.name)));
+      expect(names).toEqual([...CAPABILITIES.map(capability => toolName(capability.name)), "web__search"]);
       return call(tool("ui.clear"));
     }
     if (input.messages.at(-1)?.role === "tool") return done;
