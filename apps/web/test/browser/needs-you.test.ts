@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { ExecutionOverview, Notice, Proposal, WorkAttention } from "@lumio/schema";
+import { ExecutionOverview, JobAttention, Notice, Proposal, WorkAttention, WorkTask } from "@lumio/schema";
 import { attentionCard, type AttentionContext } from "../../src/client/attention-card.ts";
 import { LiveData } from "../../src/client/live-data.ts";
 import { setLang } from "../../src/client/i18n.ts";
-import { OverviewPane } from "../../src/client/panes/overview.ts";
+import { needsYouCount, OverviewPane } from "../../src/client/panes/overview.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
 
@@ -304,6 +304,66 @@ test("Today renders independent sections without waiting for slow requests or re
   inbox.resolve({ notices: [] }); calendar.resolve(undefined);
   await sidebar;
   expect(workReads).toBe(1); expect(overviewReads).toBe(1);
+  pane.dispose();
+});
+
+test("Today and its badge exclude task decisions until the prerequisites are resolved", async () => {
+  const round = item({ title: "Synthetic review" });
+  const otherTaskId = "task_01JABCDEFGHJKMNPQRSTVWXYZ1";
+  const prerequisite = "task_01JABCDEFGHJKMNPQRSTVWXYZ2";
+  const blockedTask = WorkTask.parse({ ...task, schema_version: 3, type: "task", title: round.title, description: "",
+    created_by: `act_${suffix}`, updated_by: `act_${suffix}`, created: round.since, updated: round.since,
+    tags: [], references: [], dependencies: [prerequisite], blocked_by: [prerequisite] });
+  const blockedRequest = WorkTask.parse({ ...blockedTask, id: otherTaskId, title: "Synthetic live question",
+    turn: { holder: "codex@fixture", reason: "working", since: round.since } });
+  const requests = JobAttention.parse([
+    { task: otherTaskId, job: "job_01JABCDEFGHJKMNPQRSTVWXYZ1", kind: "question", expires: round.since },
+    { task: null, job: "job_01JABCDEFGHJKMNPQRSTVWXYZ2", kind: "approval", expires: round.since },
+  ]);
+  const proposal = Proposal.parse({ id: `prop_${suffix}`, status: "pending", author: blockedTask.created_by,
+    created: round.since, reason: "Synthetic dispatch proposal",
+    operation: { op: "work.command", args: { request_id: "synthetic-proposal", operation: { op: "work.task.dispatch",
+      args: { task: blockedTask.id, to: "codex@fixture", expected_revision: blockedTask.revision } } } } });
+  let tasks = [blockedTask, blockedRequest];
+  let taskError: Error | undefined;
+  const taskRead = Promise.withResolvers<WorkTask[]>();
+  const client = {
+    job: context().ctx.client.job,
+    actors: async () => [],
+    workTask: async () => ({ task: blockedTask }),
+    workTasks: () => taskError ? Promise.reject(taskError) : taskRead.promise.then(() => tasks),
+    workProjects: async () => [],
+    executionOverview: emptyOverview, proposals: async () => [proposal], notices: async () => ({ notices: [] }),
+    jobAttention: async () => requests,
+  };
+  const hub = { attention: async () => [round] };
+  const live = new LiveData(client as never, hub);
+  const owner = new ElementStub("div");
+  const pane = new OverviewPane(owner as unknown as HTMLElement, client as never, hub as never, () => {}, "Synthetic", () => {}, live);
+  await settle();
+  expect(owner.textContent).not.toContain(round.title);
+  taskRead.resolve(tasks);
+  expect(needsYouCount(await live.get())).toBe(1);
+  expect(owner.textContent).not.toContain(round.title);
+  expect(owner.textContent).not.toContain(blockedRequest.title);
+  expect(button(owner, "Approve")).toBeUndefined();
+  expect(owner.textContent).toContain("Waiting for your approval");
+
+  tasks = tasks.map(task => ({ ...task, blocked_by: [] }));
+  live.invalidate();
+  pane.liveRefresh();
+  expect(needsYouCount(await live.get())).toBe(4);
+  expect(owner.textContent).toContain(round.title);
+  expect(owner.textContent).toContain(blockedRequest.title);
+  expect(button(owner, "Approve")).toBeDefined();
+
+  taskError = new Error("Synthetic task read failed");
+  live.invalidate();
+  pane.liveRefresh();
+  expect(needsYouCount(await live.get())).toBe(1);
+  expect(owner.textContent).not.toContain(round.title);
+  expect(owner.textContent).not.toContain(blockedRequest.title);
+  expect(owner.textContent).toContain("Waiting for your approval");
   pane.dispose();
 });
 

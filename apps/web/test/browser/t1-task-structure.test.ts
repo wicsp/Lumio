@@ -12,14 +12,17 @@ const task = (n: number, extra: Partial<WorkTask> = {}): WorkTask => ({
 });
 
 describe("T1-4 blocked group (ADR 0039)", () => {
-  test("a human to-do with open prerequisites is waiting on prerequisites; other turns are unchanged", () => {
+  test("a human turn with open prerequisites is waiting on prerequisites", () => {
     const blocked = task(1, { dependencies: [id(2)], blocked_by: [id(2)] });
     expect(isBlocked(blocked)).toBe(true);
     expect(turnGroup(blocked)).toBe("blocked");
     expect(turnGroup(task(1, { dependencies: [id(2)], blocked_by: [] }))).toBe("todo");
     expect(turnGroup(task(1, { dependencies: [id(2)] }))).toBe("todo");
-    // Needs-you still wins: a question or review must not hide behind prerequisites.
-    expect(turnGroup(task(1, { blocked_by: [id(2)], turn: { holder: "human", reason: "review", since: at } }))).toBe("needs");
+    for (const reason of ["answer", "review", "failed"] as const) {
+      const turn = { holder: "human", reason, since: at } as const;
+      expect(turnGroup(task(1, { blocked_by: [id(2)], turn }))).toBe("blocked");
+      expect(turnGroup(task(1, { blocked_by: [], turn }))).toBe("needs");
+    }
     expect(turnGroup(task(1, { blocked_by: [id(2)], turn: { holder: "external", reason: "waiting", since: at, note: "CI" } }))).toBe("external");
     expect(isBlocked(task(1, { blocked_by: [id(2)], outcome: "done", turn: { holder: "nobody", reason: "on_hold", since: at } }))).toBe(false);
   });
