@@ -16,6 +16,7 @@ import type { StagePermissions } from "@lumio/schema";
 import { helperMissingNotice } from "./privileged-helper.ts";
 import { agentStages, checkpointCommand, type CheckpointAction } from "./plan.ts";
 import { finishCommand, handCommand } from "./turn.ts";
+import { dispatchToast } from "./delegate.ts";
 import { autosize, clear, failure, h, icon, openMenu, select, toast } from "./dom.ts";
 import { speechButton } from "./speech-input.ts";
 import { ago } from "./format.ts";
@@ -118,7 +119,7 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
           : { request_id: requestId, operation: { op: "work.task.dispatch", args: { task: task.id, ...(target ? { to: target } : {}), expected_revision: task.revision } } });
         text.value = ""; capture();
         const who = target ?? item.agent ?? t("the agent");
-        toast(t("Dispatched to {0}", who));
+        dispatchToast(who);
         return t("Sent. {0} is continuing.", who);
       });
     });
@@ -209,7 +210,7 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
         const task = await currentTask();
         await ctx.client.workCommand({ request_id: newRequestId(), operation: { op: "work.task.dispatch", args: { task: task.id, ...(item.agent ? { to: item.agent } : {}), expected_revision: task.revision } } });
         const who = item.agent ?? t("the agent");
-        toast(t("Dispatched to {0}", who));
+        dispatchToast(who);
         return t("Sent. {0} is continuing.", who);
       }));
       const change = h("button", { type: "button", class: "btn btn-small", "data-pad-action": "reject" }, icon("edit"), t("Retry with changes…"));
