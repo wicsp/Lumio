@@ -3,7 +3,14 @@ import { t } from "./i18n.ts";
 
 interface Choice { label: string; description?: string }
 
-/** A text reply can end with a question followed by two to five consecutive lettered options. */
+function binaryQuestion(line: string): boolean {
+  if (/[?？].+[?？]/.test(line) || /还是|或是|或者|\bor\b/i.test(line)) return false;
+  return /^.{1,239}吗[?？]$/.test(line)
+    || /^(?:请问)?(?:你|您)?(?:是否|要不要|能不能|可不可以|同不同意|愿不愿意).{1,220}[?？]$/.test(line)
+    || /^(?:do|does|did|is|are|was|were|have|has|had|can|could|would|will|should|shall|may)\b.{1,233}\?$/i.test(line);
+}
+
+/** Read a closing yes/no question or its explicit lettered options. */
 export function questionChoices(source = ""): Choice[] {
   const lines = source.trimEnd().split(/\r\n?|\n/);
   const choices: Choice[] = [];
@@ -18,8 +25,8 @@ export function questionChoices(source = ""): Choice[] {
     choices.unshift({ label: `${match[2]}. ${label}` });
     do { line = lines.pop(); } while (line !== undefined && !line.trim());
   }
-  if (choices.length < 2 || /^(?: {4}|\t| *>)/.test(line ?? "") || !/[^\s?？][?？](?:\*\*)?\s*$/.test(line ?? "")) return [];
-  if (!choices.every((choice, index) => choice.label[0] === "ABCDE"[index])) return [];
+  if (!line || /^(?: {4}|\t| *>)/.test(line) || !/[^\s?？][?？](?:\*\*)?\s*$/.test(line)) return [];
+  if (choices.length && (choices.length < 2 || !choices.every((choice, index) => choice.label[0] === "ABCDE"[index]))) return [];
   let fence = "";
   for (const prefix of lines) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(prefix);
@@ -28,7 +35,9 @@ export function questionChoices(source = ""): Choice[] {
     else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
   }
   if (fence) return [];
-  return choices;
+  if (choices.length) return choices;
+  const question = line.trim().replace(/^\*\*(.*)\*\*$/, "$1");
+  return binaryQuestion(question) ? [{ label: t("Yes") }, { label: t("No") }] : [];
 }
 
 /** Selecting a choice only edits the existing answer. Any notes in a multiline draft are kept. */

@@ -31,6 +31,7 @@ export interface Session {
 
 export interface HubExtras {
   ai?: Client;
+  health?: Session["health"];
   /** 需要你处理（ADR 0030）。旧 Hub 没有这个接口时返回 undefined，界面退回按 Job 显示。 */
   attention(): Promise<WorkAttention[] | undefined>;
   assistantConfig(): Promise<AssistantConfigView>;
@@ -91,6 +92,7 @@ export function createSession(token: string | undefined, onUnauthorized: () => v
   const missing = (cause: unknown) => cause instanceof ApiClientError && cause.code === "NOT_FOUND";
   const hub: HubExtras = {
     ai:client,
+    health,
     personalView: () => jsonRequest("/v2/personal").then(PersonalView.parse).catch(cause => {
       if (missing(cause)) return undefined;
       throw cause;

@@ -194,7 +194,8 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
     }
   } else {
     const report = reportView(item, job, where === "today" ? ctx.expanded ?? new Set() : undefined);
-    body = report || item.prompt ? h("div", { class: "attn-body" }, report, item.prompt ? question(item.prompt) : null) : null;
+    const evidence = item.kind === "review" && where === "task" ? reviewEvidence(job, ctx.hub.health) : null;
+    body = report || item.prompt || evidence ? h("div", { class: "attn-body" }, evidence, report, item.prompt ? question(item.prompt) : null) : null;
     if (item.kind === "review" && (item.prompt || item.stage === "end")) checkpoint(item.stage!);
     else if (item.kind === "review") {
       actions.classList.add("attn-review-actions");
@@ -332,6 +333,41 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
       where !== "job" ? h("button", { type: "button", class: "text-btn attn-report", "data-pad-action": "detail", onclick: () => ctx.navigate("execution", item.job) }, t("View run")) : null),
     ...[body as Node | null, docked || item.kind === "question" && !reply ? null : actions, status, docked ? null : error].filter((node): node is Node => node !== null));
   return card;
+}
+
+/** Review facts come from the instance and the run; report sections remain agent-supplied. */
+function reviewEvidence(job: Promise<Job>, health?: HubExtras["health"]): HTMLElement {
+  const facts = h("dl", { class: "permission-facts" });
+  const evidence = h("details", { class: "attn-review-evidence", hidden: true },
+    h("summary", {}, t("Verification evidence")), facts);
+  const showFact = (label: string, value: string) => {
+    facts.append(permissionFact(label, value));
+    evidence.hidden = false;
+  };
+  void health?.().then(value => {
+    if (value.ok && value.version) showFact(t("Current Hub version"), value.version);
+  }, () => undefined);
+  void job.then(value => {
+    const head = value.result?.git?.after?.commit;
+    if (head) showFact(t("Task worktree commit"), head);
+    const report = value.result?.report;
+    if (!report) return;
+    const sections = [...report.matchAll(/^#{2,4} +([^\r\n]+)\r?$/gm)];
+    const headings = new Map([
+      ["validation", "Agent-reported validation"], ["verification", "Agent-reported validation"], ["验证", "Agent-reported validation"],
+      ["remaining checks", "Still needs review"], ["待验收", "Still needs review"], ["待确认", "Still needs review"],
+    ]);
+    sections.forEach((section, index) => {
+      const label = headings.get(section[1]!.trim().toLowerCase());
+      const content = report.slice(section.index + section[0].length, sections[index + 1]?.index).trim();
+      if (!label || !content) return;
+      const markdown = h("div", { class: "markdown" });
+      markdown.innerHTML = renderMarkdown(content);
+      evidence.append(h("section", {}, h("h4", {}, t(label)), markdown));
+      evidence.hidden = false;
+    });
+  }, () => undefined);
+  return evidence;
 }
 
 /** Hub 给的摘要最多 500 个字符；到了这个长度说明后面还有。 */

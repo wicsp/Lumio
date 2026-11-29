@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { ExecutionOverview, JobAttention, NativeAction, NativeApproval, Notice, Proposal, WorkAttention, WorkCommandRequest, WorkTask } from "@lumio/schema";
+import { ExecutionOverview, type Job, JobAttention, NativeAction, NativeApproval, Notice, Proposal, WorkAttention, WorkCommandRequest, WorkTask } from "@lumio/schema";
 import { attentionCard, type AttentionContext } from "../../src/client/attention-card.ts";
 import { questionChoices } from "../../src/client/answer-choices.ts";
 import { LiveData } from "../../src/client/live-data.ts";
@@ -95,13 +95,20 @@ const item = (patch: Record<string, unknown> = {}) => WorkAttention.parse({ task
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const button = (root: ElementStub, name: string) => root.find(node => node.tag === "button" && (node.attrs["aria-label"] ?? node.textContent) === name);
 
-test("only a closing question with a complete A/B list yields text choices", () => {
+test("closing yes/no questions and explicit A/B lists yield choices", () => {
   expect(questionChoices("选择哪个方案？\r\n\r\n- **A.** 是\r\n- B、否")).toEqual([{ label: "A. 是" }, { label: "B. 否" }]);
   expect(questionChoices("Which one?\n- **A. First**\n- B. **Second**")).toEqual([{ label: "A. First" }, { label: "B. Second" }]);
   expect(questionChoices("A. First\nB. Second\n\nWhat would you choose?")).toEqual([]);
   expect(questionChoices("Which one?\nA. First\nC. Third")).toEqual([]);
   expect(questionChoices("~~~md\nWhich one?\nA. First\nB. Second")).toEqual([]);
   expect(questionChoices("Pick a plan?")).toEqual([]);
+  expect(questionChoices("Would you prefer A or B?")).toEqual([]);
+  expect(questionChoices("要在这里还是在 Mio 部署吗？")).toEqual([]);
+  expect(questionChoices("Would you like to continue?")).toEqual([{ label: "Yes" }, { label: "No" }]);
+  expect(questionChoices("You can choose.\n```\nWould you like to continue?")).toEqual([]);
+  setLang("zh", false);
+  expect(questionChoices("你同意部署吗？")).toEqual([{ label: "是" }, { label: "否" }]);
+  expect(questionChoices("你是否同意部署？")).toEqual([{ label: "是" }, { label: "否" }]);
 });
 
 test("native choices are editable drafts until Send, and a failed send keeps the draft", async () => {
@@ -177,6 +184,25 @@ function context(extra: Partial<AttentionContext> = {}, record = task) {
   } as unknown as AttentionContext;
   return { ctx, commands, changed: () => changed };
 }
+
+test("task review distinguishes the currently running Hub from the worktree and reported validation", async () => {
+  const { ctx } = context();
+  ctx.hub.health = async () => ({ ok: true, version: "fixture-mio.e2e1234" });
+  ctx.client.job = async () => ({
+    status: "done", result: {
+      git: { after: { commit: "a".repeat(40), dirty: false } },
+      report: "Ready for review.\n\n## Validation\n\nSynthetic browser check.\n\n### 待验收\n\nSynthetic device check.",
+    },
+  }) as Job;
+  const card = attentionCard(item(), ctx, "task") as unknown as ElementStub;
+  await settle();
+  const evidence = card.find(node => node.tag === "details" && node.textContent.includes("Verification evidence"))!;
+  expect(evidence.hidden).toBe(false);
+  expect(evidence.textContent).toContain("Current Hub versionfixture-mio.e2e1234");
+  expect(evidence.textContent).toContain("Task worktree commit" + "a".repeat(40));
+  expect(evidence.textContent).toContain("Agent-reported validation");
+  expect(evidence.textContent).toContain("Still needs review");
+});
 
 test("Today chooses an answer without dispatching, keeps notes, and sends once on submit", async () => {
   const { ctx, commands } = context({}, { ...task, turn: { ...task.turn, reason: "answer" } });
