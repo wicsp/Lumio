@@ -95,7 +95,7 @@ export function itemsPermission(items: readonly PermissionItem[]): StagePermissi
     ...(items.includes("git") ? { git: true } : {}), ...(secrets.length ? { secrets } : {}) };
 }
 export function permissionItemLabel(item: PermissionItem): string {
-  if (item === "git") return t("Write Git (fetch, commit, push)");
+  if (item === "git") return t("Write repository Git metadata");
   if (item === "write") return t("Edit the working directory");
   if (item === "full") return t("Full access without a sandbox");
   return t("Use the secret “{0}”", item.slice(7));

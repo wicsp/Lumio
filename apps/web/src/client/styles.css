@@ -1742,9 +1742,16 @@ button.set-row:hover, a.set-row:hover { background: var(--hover); text-decoratio
 .proposal-warn .icon { width: 14px; height: 14px; flex: none; }
 
 /* H1-9：权限申请卡片 */
-.attn-grant { display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 0; }
+.attn-grant { display: flex; flex-direction: column; gap: 8px; padding: 0 12px; border: 0; background: transparent; }
 .attn-grant-title { font-weight: 600; font-size: var(--fs-sm); }
+.attn-grant-reason { display: grid; gap: 4px; padding: 0 12px; }
+.permission-facts { display: grid; gap: 8px; margin: 0; }
+.permission-facts:empty { display: none; }
+.permission-facts div { display: grid; grid-template-columns: minmax(88px, 1fr) minmax(0, 2fr); gap: 8px; }
+.permission-facts dt { color: var(--ink-3); font-size: var(--fs-sm); }
+.permission-facts dd { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .attn-grant .attn-back { white-space: nowrap; }
+:is(.attn-grant select, select[name="dispatch-target"]) { appearance: auto; background-image: none; padding-inline-end: 12px; }
 .attn-grant .attn-composer-foot { justify-content: flex-end; padding: 4px 0 8px; }
 .attn-grant .attn-composer-foot .btn { margin-left: 0; }
 .attn-grant-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

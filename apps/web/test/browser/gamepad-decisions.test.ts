@@ -293,10 +293,15 @@ test("the permanent-delete confirmation uses the same hold guard as privileged a
 test("full permission grants require holding, and deselecting full removes that requirement", async () => {
   const item = WorkAttention.parse({ task: taskId, job: jobId, title: "Synthetic permission request", kind: "question",
     round: 1, since: created, agent: "codex@fixture", question: "Need more access" });
-  const ctx = { client: { job: async () => ({ status: "waiting_for_human", result: { permission: { access: "full", git: true }, report: "Synthetic reason" } }) },
+  const ctx = { client: {
+    job: async () => ({ status: "waiting_for_human", spec: { runtime: runtimeId, run: { kind: "agent", engine: "codex" } },
+      result: { permission: { access: "full", git: true }, report: "Synthetic reason" } }),
+    workTask: async () => ({ task: { id: taskId, outcome: "open", turn: { holder: "human", reason: "answer", job: jobId, round: 1, since: created } } }),
+    runtimes: async () => [],
+  },
     hub: {}, navigate() {}, changed() {} } as unknown as AttentionContext;
   const card = attentionCard(item, ctx) as unknown as ElementStub;
-  await Promise.resolve(); await Promise.resolve();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
   const primary = card.find(node => node.textContent === "Approve and continue" && node.tag === "button")!;
   expect(primary.hasAttribute("data-pad-hold")).toBe(true);
   expect(card.find(node => node.attrs["data-pad-action"] === "reject")?.textContent).toBe("Refuse…");
