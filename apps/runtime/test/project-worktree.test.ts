@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobWorktree } from "@lumio/schema";
-import { prepareProjectWorktree } from "../src/project-worktree.ts";
+import { prepareProjectWorktree, ProjectWorktreeBranchError } from "../src/project-worktree.ts";
 
 test("managed worktrees isolate committed baselines and reopen the same branch with uncommitted work", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "lumio-project-worktree-"));
@@ -37,6 +37,16 @@ test("managed worktrees isolate committed baselines and reopen the same branch w
     expect(reopened).toEqual(left);
     expect(await readFile(join(reopened.path, "fixture.txt"), "utf8")).toBe("work in progress");
     await expect(prepareProjectWorktree(state, repository, { ...first, base: "HEAD" }, env)).rejects.toThrow("binding changed");
+    command(left.path, "switch", "-c", "fixture-review");
+    const reuse = { ...first, reuse: true as const };
+    const wrongBranch = prepareProjectWorktree(state, repository, reuse, env);
+    await expect(wrongBranch).rejects.toBeInstanceOf(ProjectWorktreeBranchError);
+    await expect(wrongBranch).rejects.toMatchObject({ expected: left.branch, current: "fixture-review" });
+    command(left.path, "switch", "--detach");
+    await expect(prepareProjectWorktree(state, repository, reuse, env)).rejects.toMatchObject({ expected: left.branch, current: undefined });
+    command(left.path, "switch", left.branch);
+    expect(await prepareProjectWorktree(state, repository, reuse, env)).toEqual(left);
+    expect(await readFile(join(left.path, "fixture.txt"), "utf8")).toBe("work in progress");
     await rm(left.path, { recursive: true, force: true });
     await expect(prepareProjectWorktree(state, repository, { ...first, reuse: true }, env)).rejects.toThrow("workspace is missing");
   } finally { await rm(root, { recursive: true, force: true }); }
