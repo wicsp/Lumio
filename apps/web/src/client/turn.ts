@@ -24,7 +24,7 @@ export const isBlocked = (task: WorkTask) => task.outcome === "open" && (task.bl
 
 export function turnGroup(task: WorkTask): TurnGroup {
   if (task.outcome !== "open") return task.outcome;
-  if (task.turn.holder === "human") return needsYou(task) ? "needs" : isBlocked(task) ? "blocked" : "todo";
+  if (task.turn.holder === "human") return isBlocked(task) ? "blocked" : needsYou(task) ? "needs" : "todo";
   if (task.turn.holder === "external") return "external";
   if (task.turn.holder === "nobody") return "hold";
   return "agents";

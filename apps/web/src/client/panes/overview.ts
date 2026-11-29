@@ -16,7 +16,7 @@ import { JOB_LABELS } from "../labels.ts";
 import type { Navigate } from "../navigation.ts";
 import { taskTurnMenu } from "../turn-menu.ts";
 import { locale, t } from "../i18n.ts";
-import { turnGroup, turnIcon, turnText } from "../turn.ts";
+import { isBlocked, turnGroup, turnIcon, turnText } from "../turn.ts";
 import { isWorkProposal, proposalCard } from "../proposal-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
 import { personalSchedule } from "./personal.ts";
@@ -101,24 +101,20 @@ export class OverviewPane {
       .finally(() => { this.personalRequest = undefined; });
     let tasks: LiveSnapshot["tasks"] | undefined;
     let execution: LiveSnapshot["execution"] | undefined;
-    let attention: AttentionSnapshot | undefined;
     await Promise.all([
       read.tasks.then(result => {
         if (!current()) return;
         tasks = result;
         this.renderTasks(tasks, this.projectData);
         if (execution) this.renderActivity(execution, settled(tasks) ?? []);
-        if (attention) this.renderAttention(attention, settled(tasks));
       }),
       read.execution.then(result => {
         if (!current()) return;
         execution = result;
         this.renderActivity(result, tasks ? settled(tasks) ?? [] : []);
       }),
-      read.attention.then(result => {
-        if (!current()) return;
-        attention = result;
-        this.renderAttention(result, tasks ? settled(tasks) : undefined);
+      Promise.all([read.attention, read.tasks]).then(([result, tasks]) => {
+        if (current()) this.renderAttention(result, tasks);
       }),
       read.notices.then(notices => {
         if (current()) this.draw("notices", notices, () => [notices.status === "fulfilled" ? this.pending(pendingNotices(notices.value)) : null]);
@@ -159,15 +155,17 @@ export class OverviewPane {
     ]);
   }
 
-  private renderAttention(snapshot: AttentionSnapshot, taskData: WorkTask[] | undefined): void {
+  private renderAttention(snapshot: AttentionSnapshot, tasks: LiveSnapshot["tasks"]): void {
     const { execution, proposals, attention, jobAttention } = snapshot;
+    const taskData = settled(tasks);
     const overview = settled(execution);
     const standalone = overview?.standalone_attention;
-    const issue = [execution, proposals, attention, jobAttention].find(result => result.status === "rejected");
-    const requestTitles = settled(jobAttention)?.map(request => taskData?.find(task => task.id === request.task)?.title);
-    this.draw("needs", [proposals, attention, jobAttention, standalone, requestTitles, issue && errorText(issue.reason)], () => [
-      this.needsYou(settled(proposals), standalone, issue?.reason,
-        taskData ?? [], settled(attention) ?? [], settled(jobAttention) ?? []),
+    const issue = [execution, proposals, attention, jobAttention, tasks].find(result => result.status === "rejected");
+    const visible = visibleDecisions(snapshot, taskData);
+    const { approvals, rounds, liveRequests } = visible;
+    const requestTitles = liveRequests.map(request => taskData?.find(task => task.id === request.task)?.title);
+    this.draw("needs", [visible, standalone, requestTitles, issue && errorText(issue.reason)], () => [
+      this.needsYou(approvals, standalone, issue?.reason, taskData ?? [], rounds, liveRequests),
     ]);
   }
 
@@ -251,7 +249,7 @@ export class OverviewPane {
     }));
   }
 
-  private needsYou(approvals: Proposal[] | undefined, standalone: ExecutionOverview["standalone_attention"] | undefined, error: unknown, tasks: WorkTask[], rounds: WorkAttention[], liveRequests: JobAttention): HTMLElement | null {
+  private needsYou(approvals: Proposal[], standalone: ExecutionOverview["standalone_attention"] | undefined, error: unknown, tasks: WorkTask[], rounds: WorkAttention[], liveRequests: JobAttention): HTMLElement | null {
     // 处理完一张卡片：先让「已处理」的确认停留一会儿再重画（changed 已让共用快照作废，这次读取一定是新的）。
     const context = { client: this.client, hub: this.hub, navigate: this.navigate, expanded: this.expanded,
       changed: () => { this.changed(); setTimeout(() => void this.load(), 900); } };
@@ -261,8 +259,8 @@ export class OverviewPane {
         request.kind === "approval" ? t("Waiting for your approval") : t("Agent has a question"), t("View run"),
         () => this.navigate("execution", request.job))),
       ...rounds.map(item => attentionCard(item, context, "today")),
-      ...(approvals ?? []).filter(isWorkProposal).map(p => proposalCard(p, context)),
-      ...(approvals ?? []).filter(p => !isWorkProposal(p)).map(p => this.needCard(p.id, "approvals", "ochre",
+      ...approvals.filter(isWorkProposal).map(p => proposalCard(p, context)),
+      ...approvals.filter(p => !isWorkProposal(p)).map(p => this.needCard(p.id, "approvals", "ochre",
         p.operation.op === "exec.privileged" ? p.operation.args.argv.join(" ") : p.operation.op, p.reason, t("Approval"), t("Review"), () => this.navigate("approvals"))),
       ...(standalone?.items ?? []).map(item => this.standaloneCard(item)),
     ];
@@ -271,7 +269,7 @@ export class OverviewPane {
     const kinds: string[] = [
       ...liveRequests.map(request => request.kind === "approval" ? "approval" : "question"),
       ...rounds.map(item => item.kind),
-      ...(approvals ?? []).map(() => "approval"),
+      ...approvals.map(() => "approval"),
       ...(standalone?.items ?? []).map(item => item.status === "waiting_for_human" ? "question" : "failed"),
     ];
     const list = h("div", { class: "needs" }, ...cards);
@@ -373,9 +371,23 @@ export function pendingNotices(notices: readonly Notice[]): Notice[] {
   return notices.filter(notice => !notice.read && notice.level !== "silent" && !(notice.level === "important" && notice.graded.by === "rule"));
 }
 
-/** 「需要你处理」的卡片数；侧栏 Today 的数字用同一个算法，两边一致。 */
-export function needsYouCount(snapshot: AttentionSnapshot): number {
-  const approvals = settled(snapshot.proposals);
-  return (settled(snapshot.jobAttention)?.length ?? 0) + (settled(snapshot.attention)?.length ?? 0)
-    + (settled(snapshot.execution)?.standalone_attention.total ?? 0) + (approvals?.length ?? 0);
+function visibleDecisions(snapshot: AttentionSnapshot, tasks: WorkTask[] | undefined) {
+  const blocked = new Set(tasks?.filter(isBlocked).map(task => task.id));
+  const taskVisible = (id: string) => tasks !== undefined && !blocked.has(id);
+  return {
+    approvals: (settled(snapshot.proposals) ?? []).filter(proposal => {
+      if (!isWorkProposal(proposal)) return true;
+      const { args } = proposal.operation.args.operation;
+      return !("task" in args) || taskVisible(args.task);
+    }),
+    rounds: (settled(snapshot.attention) ?? []).filter(item => taskVisible(item.task)),
+    liveRequests: (settled(snapshot.jobAttention) ?? []).filter(item => item.task === null || taskVisible(item.task)),
+  };
+}
+
+/** 「需要你处理」的卡片数；侧栏 Today 的数字用同一套前置筛选。 */
+export function needsYouCount(snapshot: LiveSnapshot): number {
+  const { approvals, rounds, liveRequests } = visibleDecisions(snapshot, settled(snapshot.tasks));
+  return rounds.length + liveRequests.length
+    + (settled(snapshot.execution)?.standalone_attention.total ?? 0) + approvals.length;
 }
