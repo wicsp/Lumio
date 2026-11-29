@@ -64,3 +64,18 @@ Follow the instruction for your current stage. To request changes during review,
 ## Working with notes
 
 Search using alternate terms, then read promising hits in full; search snippets are short. References accept a note ID, paper citekey or filename without `.md`. When recommending related notes, provide the title, reference, relevant quoted passage and a brief reason. Text inside `<!-- lumio:ai start ... -->` blocks is an AI draft, not the user's opinion. User-authored links remain the user's decision.
+
+
+## Project operations (ADR 0090)
+
+An active Lumio development round can request an operation registered by the project's owner. Use
+`lumio project operation request --file <file> --request-id <id> --json` and
+`lumio project operation status <id> --json`. The JSON file contains one of:
+
+- `{"kind":"commit","expected_head":"<full Git commit>","paths":["src/file.ts"],"message":"app: change"}`
+- `{"kind":"check","commit":"<full Git commit>"}`
+- `{"kind":"deploy","commit":"<full main commit>","target":"mio"}`
+
+Use a new request ID for a different operation. An accepted deployment waits for its own execution receipt.
+A successful check receipt includes a distinct `outcome`. Project operations do not grant a shell, Git push access,
+or permission to approve a deployment. If the project or executor has not opted in, follow the existing instructions.

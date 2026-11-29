@@ -61,6 +61,7 @@ export function jobTitle(job: Job, tasks: Array<{ id: string; title: string }> =
   const task = job.spec.source?.task;
   if (task) return tasks.find(t => t.id === task)?.title ?? t("Task round {0}", job.spec.source!.round);
   if (job.spec.source?.routine) return t("Routine");
+  if (job.spec.run.kind === "project-operation") return t("Project operation");
   return job.spec.run.kind === "agent" ? t("{0} run", job.spec.run.engine) : job.spec.run.argv.join(" ");
 }
 

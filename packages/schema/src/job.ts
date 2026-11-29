@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AGENTS, AgentTarget, Timestamp, RuntimeName, RequestId, GitWorktreeBase, idOf } from "./common.ts";
 import { NativeAccountBinding } from "./ai.ts";
 import { JobAccess } from "./access.ts";
+import { ProjectOperationCommit, ProjectOperationRegistration, ProjectOperationResult, ProjectOperationRun } from "./project-operation.ts";
 import { PlanHook, StagePermissions } from "./plan.ts";
 import { LumioVersion, RuntimeInstall, RuntimePlatform, RuntimeUpdateDirective, RuntimeUpdateReport, RuntimeUpdateView } from "./runtime-update.ts";
 
@@ -55,7 +56,8 @@ export const CommandRun = z.strictObject({
   argv: z.array(z.string().min(1)).min(1).describe("argv[0] 必须是执行器配置中登记过的程序"),
 });
 
-export const JobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun]);
+const UserJobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun]);
+export const JobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun, ProjectOperationRun]);
 
 /** 这一轮来自哪里。命令行直接提交的 command 任务可以没有来源。 */
 export const JobSource = z.strictObject({
@@ -127,7 +129,7 @@ export const JobSpec = z.strictObject({
 
 /** Human job submission. Only the Hub builds a verified Runtime account binding. */
 export const SubmitJob = JobSpec.omit({ protocol_version: true, id: true, source: true, lease: true, created: true, worktree: true }).extend({
-  runtime: RuntimeName, run: JobRun, connection: JobAccount.shape.connection.optional(),
+  runtime: RuntimeName, run: UserJobRun, connection: JobAccount.shape.connection.optional(),
   workdir: JobSpec.shape.workdir.default("~"), timeout_seconds: JobSpec.shape.timeout_seconds.default(7200),
 });
 
@@ -138,7 +140,7 @@ export const FinalJobStatus = z.enum(["done", "waiting_for_human", "failed", "un
 
 export const GitState = z.strictObject({
   branch: z.string().optional(),
-  commit: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/),
+  commit: ProjectOperationCommit,
   dirty: z.boolean().describe("是否有未提交的改动"),
 });
 
@@ -164,6 +166,7 @@ export const JobResult = z.strictObject({
   session_id: SessionId.optional().describe("下一轮接着这个会话继续"),
   git: z.strictObject({ before: GitState.optional(), after: GitState.optional() }).optional(),
   workspace: z.strictObject({ path: z.string().min(1), branch: z.string().min(1), base_commit: GitState.shape.commit }).optional(),
+  project_operation: ProjectOperationResult.optional(),
   log: z.string().optional().describe("完整日志在执行器上的路径"),
   error: z.string().optional().describe("给人看的失败原因；不含密钥"),
 });
@@ -186,7 +189,8 @@ export const Job = z.strictObject({
  * privileged_helper：已配置高权限助手（ADR 0020），人可在设置里看到哪台执行器还没装。
  * self_update：能按 Hub 的期望版本自更新（ADR 0063）；声明它时必须同时登记 version、platform、install。
  */
-export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE] as const;
+export const PROJECT_OPERATIONS_FEATURE = "project_operations";
+export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE] as const;
 
 /**
  * 执行器启动时登记自己的能力。
@@ -200,6 +204,7 @@ export const RuntimeRegistration = z.strictObject({
   max_concurrent: z.number().int().positive(),
   features: z.array(z.enum(RUNTIME_FEATURES)).optional()
     .describe("执行器支持的可选能力；Hub 只把对应字段发给声明了它的执行器（ADR 0049）。缺失表示都不支持"),
+  project_operations: z.array(ProjectOperationRegistration).max(40).optional(),
   version: LumioVersion.optional().describe("执行器程序版本（ADR 0063）；旧执行器没有"),
   platform: RuntimePlatform.optional().describe("执行器所在平台，决定下载哪个压缩包"),
   install: RuntimeInstall.optional().describe("安装方式，由执行器自己判断（ADR 0063 第 2 节）"),

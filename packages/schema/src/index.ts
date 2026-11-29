@@ -12,6 +12,8 @@ export * from "./common.ts";
 export * from "./knowledge-graph.ts";
 export * from "./entities.ts";
 export * from "./job.ts";
+export * from "./project-operation.ts";
+import { ProjectDeploymentApproval, ProjectOperationContext, ProjectOperationPolicy, ProjectOperationReceipt, ProjectOperationRequest, ProjectOperationRegistration, ProjectOperationPolicyUpdate, ProjectOperationStart, ProjectOperationSettings, ProjectDeploymentView } from "./project-operation.ts";
 export * from "./job-activity.ts";
 export * from "./execution-overview.ts";
 import { ExecutionOverview, ExecutionOverviewQuery } from "./execution-overview.ts";
@@ -115,6 +117,16 @@ export const CONTRACTS = {
   "resource-summary": ResourceSummary,
   job: Job,
   "job-spec": JobSpec,
+  "project-operation-policy": ProjectOperationPolicy,
+  "project-operation-request": ProjectOperationRequest,
+  "project-operation-context": ProjectOperationContext,
+  "project-deployment-approval": ProjectDeploymentApproval,
+  "project-operation-receipt": ProjectOperationReceipt,
+  "project-operation-registration": ProjectOperationRegistration,
+  "project-operation-policy-update": ProjectOperationPolicyUpdate,
+  "project-operation-start": ProjectOperationStart,
+  "project-operation-settings": ProjectOperationSettings,
+  "project-deployment-view": ProjectDeploymentView,
   "submit-job": SubmitJob,
   "job-result": JobResult,
   "job-activity-event": JobActivityEvent,

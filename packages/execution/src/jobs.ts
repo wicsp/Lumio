@@ -1,4 +1,4 @@
-import { JOB_PROTOCOL_VERSION, Job, JobResult, JobSpec, RuntimeSync, SubmitJob,
+import { JOB_PROTOCOL_VERSION, PROJECT_OPERATIONS_FEATURE, Job, JobResult, JobSpec, RuntimeSync, SubmitJob,
   type RoutineSpec, type RuntimeInfo, type RuntimeHeartbeat } from "@lumio/schema";
 import { ExecutionError } from "./errors.ts";
 export { ExecutionError } from "./errors.ts";
@@ -86,6 +86,16 @@ export class ExecutionJobs {
     this.store.transaction(() => {
       const job = this.owned(actor, result.job, this.context.now(), result.lease);
       if (job.spec.lease !== result.lease || !job.assigned || (job.status === "cancelled" && result.status !== "cancelled")) throw new ExecutionError("CONFLICT", { key: "jobs.job_lease_or_assignment_status_does_not_match", args: [] });
+      if (job.spec.run.kind === "project-operation") {
+        const operation = job.spec.run.request.operation, outcome = result.project_operation;
+        if ((result.status === "done") !== Boolean(outcome) || (outcome && (outcome.kind !== operation.kind
+          || (operation.kind !== "commit" && outcome.commit !== operation.commit)
+          || (operation.kind === "deploy" && (outcome.kind !== "deploy" || outcome.target !== operation.target))))) {
+          throw new ExecutionError("CONFLICT", { key: "jobs.job_lease_or_assignment_status_does_not_match", args: [] });
+        }
+      } else if (result.project_operation) {
+        throw new ExecutionError("CONFLICT", { key: "jobs.job_lease_or_assignment_status_does_not_match", args: [] });
+      }
       if (job.result) {
         if (JSON.stringify(job.result) !== JSON.stringify(result)) throw new ExecutionError("CONFLICT", { key: "jobs.job_already_has_a_different_result", args: [] });
         return;
@@ -115,6 +125,7 @@ export class ExecutionJobs {
       }
       const deliver = jobs.filter(job => {
         if (job.status !== "queued" || admission && !admission.eligible(job)) return false;
+        if (job.spec.run.kind === "project-operation" && !runtime?.registration.features?.includes(PROJECT_OPERATIONS_FEATURE)) return false;
         if (job.admitted) return true;
         if (runtime && runtimeDraining(runtime)) return false;
         const project = admission?.project(job);

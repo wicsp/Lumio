@@ -99,3 +99,45 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 ```
 
 收藏会显示处理中，关闭页面后仍会继续。已安装的插件可能仍提示只取到了简介，可到收藏夹看转写进度。完成后在资料页的「查看存档文本」里查看带时间戳的字幕。失败可在收藏夹重试或粘贴字幕。单次处理一 P，下载上限为两小时和 128 MiB。脚本退出时清理临时音频。Job 归档和资料原文包含字幕文本。已绑定资料摘要模型时，原文仍按现有摘要设置处理。
+
+## 项目操作执行器（ADR 0090）
+
+项目设置里的「项目操作」只列出 Runtime 已登记的入口。安装管理员通过执行器的私有环境设置
+`LUMIO_PROJECT_OPERATIONS_FILE`，指向管理员控制的绝对路径 JSON 文件。入口按仓库 URL 匹配。下面的路径与身份均是占位符。
+
+```json
+[
+  {
+    "kind": "commit",
+    "entry": "commit-task",
+    "repository": "https://github.com/example/project.git",
+    "checkout": "/srv/project-development",
+    "name": "Lumio project operations",
+    "email": "lumio@example.invalid"
+  }
+]
+```
+
+只给常规开发 Runtime 登记 `commit`。该 Runtime 创建的自动 worktree 和已登记仓库必须匹配，
+提交由普通写权限的 Codex 轮次发起。部署和独立检查用管理员配对的专用 Runtime，
+运行账号与开发 Agent 隔离，登记这些入口时不可登记 `commit`。验证账号仅使用用于本步骤的仓库镜像，
+没有部署、签名、工作代理或真实业务数据权限。如果要检查未合入主线的提交，镜像必须能从注册任务分支读取它。
+
+```json
+[
+  {
+    "kind": "check",
+    "entry": "full-check",
+    "repository": "https://github.com/example/project.git",
+    "checkout": "/srv/project-verification",
+    "bun": "/usr/local/bin/bun"
+  }
+]
+```
+
+专用部署 Runtime 的 `deploy` 入口具有字段 `entry`、`repository`、`checkout`、`target`、
+`command`、`health` 和 `version_files`。首批 `target` 为 `mio`。`command` 是专用账号下
+的受信可执行文件，只接收批准的完整提交。配置文件、命令及参与部署的文件使用管理员维护、开发 Agent
+无法写入的绝对路径。把部署入口依赖的脚本加入 `version_files`，运行器会核对其内容哈希。
+受信入口负责隔离构建状态和部署凭据，再调用仓库标准脚本 `bun run scripts/deploy-local.ts --mio --expected-main=<commit>`。
+`health` 是部署目标的 HTTPS 健康接口，用于复核实际运行版本。Runtime 重新登记后的新入口版本需要由所有者在项目设置中保存。

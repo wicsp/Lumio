@@ -1,3 +1,4 @@
+import { projectOperationFailure, type RuntimeProjectOperations } from "./project-operations.ts";
 import { prepareProjectWorktree, ProjectWorktreeBranchError } from "./project-worktree.ts";
 import { createHash } from "node:crypto";
 import type { CodexJobCredential, ConnectionAuth } from "./native/connection-auth.ts";
@@ -69,16 +70,17 @@ export function jobEnv(env: NodeJS.ProcessEnv, lumioExecutable?: string): NodeJS
   if (lumioExecutable) childEnv.PATH = [dirname(lumioExecutable), env.PATH].filter(Boolean).join(delimiter);
   return childEnv;
 }
-type RunningJob = { child: ChildProcess; stop?: Promise<void>; reason?: "timeout" | "cancelled"; interactive?: boolean; forced?: boolean };
+type RunningJob = { child: ChildProcess; stop?: Promise<void>; reason?: "timeout" | "cancelled"; interactive?: boolean; forced?: boolean; operation?: AbortController };
 export class Executor {
   private running = new Map<string, RunningJob>();
   private pending = new Set<Promise<void>>();
   private stopping = false;
+  private projectOperationPending = false;
   private maxConcurrent: number;
   private worktrees = new Set<string>();
   private repositoryPreparation: Promise<unknown> = Promise.resolve();
   constructor(private queue: Queue, private config: RuntimeConfig, private env: NodeJS.ProcessEnv, private wake: () => void,
-    private engines: Engines = [], private sudo?: SudoGate, private activity?: RuntimeJobActivity, private accounts?: ConnectionAuth) {
+    private engines: Engines = [], private sudo?: SudoGate, private activity?: RuntimeJobActivity, private accounts?: ConnectionAuth, private projectOperations?: RuntimeProjectOperations) {
     this.maxConcurrent = config.registration.max_concurrent;
   }
   useHubAdmission(): void { this.maxConcurrent = Infinity; }
@@ -106,6 +108,7 @@ export class Executor {
     if (!run || run.stop) return;
     this.sudo?.end(id);
     run.reason = reason;
+    run.operation?.abort();
     run.stop = (async () => {
       if (!run.child.pid) return;
       if (run.interactive && run.child.connected) {
@@ -123,6 +126,9 @@ export class Executor {
     for (const job of this.queue.jobs()) {
       if (this.pending.size >= this.maxConcurrent) break;
       if (job.state !== "queued" || !job.acked) continue;
+      const projectOperation = job.spec.run.kind === "project-operation";
+      if (projectOperation && this.projectOperationPending) continue;
+      if (projectOperation) this.projectOperationPending = true;
       const workspace = job.spec.worktree?.task;
       if (workspace && this.worktrees.has(workspace)) continue;
       if (workspace) this.worktrees.add(workspace);
@@ -134,6 +140,7 @@ export class Executor {
         this.running.delete(job.spec.id);
         this.pending.delete(pending);
         if (workspace) this.worktrees.delete(workspace);
+        if (projectOperation) this.projectOperationPending = false;
         this.wake();
       });
       this.pending.add(pending);
@@ -164,6 +171,28 @@ export class Executor {
     const fail = (error: string) => finish({ job: spec.id, lease: spec.lease, started, finished: new Date().toISOString(), status: "failed", error });
     let workdir = spec.workdir === "~" ? homedir() : spec.workdir.startsWith("~/") ? join(homedir(), spec.workdir.slice(2)) : spec.workdir;
     const run = spec.run;
+    if (run.kind === "project-operation") {
+      if (!this.projectOperations) { await fail(msg("project-operation.unavailable")); return; }
+      const controller = new AbortController();
+      placeholder.operation = controller;
+      const timer = setTimeout(() => this.stop(spec.id, "timeout"), spec.timeout_seconds * 1000);
+      const fields = { job: spec.id, lease: spec.lease, started };
+      try {
+        const outcome = await this.projectOperations.execute(spec, run, this.queue, child => {
+          placeholder.child = child;
+          if (child.pid) this.queue.pid(spec.id, child.pid);
+        }, controller.signal);
+        await finish({ ...fields, finished: new Date().toISOString(), status: "done", project_operation: outcome });
+      } catch (cause) {
+        const problem = projectOperationFailure(cause);
+        await placeholder.stop;
+        const interrupted = controller.signal.aborted;
+        const unknown = problem.unknown || (interrupted && run.request.operation.kind === "deploy");
+        await finish({ ...fields, finished: new Date().toISOString(), status: unknown ? "unknown"
+          : placeholder.reason === "cancelled" ? "cancelled" : "failed", error: interrupted ? msg("executor.timed_out") : problem.error });
+      } finally { clearTimeout(timer); }
+      return;
+    }
     let argv: string[];
     const stage = stageSecrets(run.kind === "agent" ? run.permissions : undefined, this.env);
     if ("missing" in stage) { await fail(msg("executor.stage_secret_unavailable", stage.missing)); return; }
@@ -419,7 +448,7 @@ export class Executor {
   }
   async shutdown() {
     this.stopping = true;
-    for (const id of this.running.keys()) this.sudo?.end(id);
+    for (const [id, run] of this.running) { this.sudo?.end(id); run.operation?.abort(); }
     await Promise.all([...this.running.values()].map(async (run) => { if (run.child.pid) await killGroup(run.child.pid); }));
     await Promise.all(this.pending);
   }

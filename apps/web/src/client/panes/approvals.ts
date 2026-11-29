@@ -1,3 +1,4 @@
+import { isProjectDeployment, projectDeploymentCard } from "../project-operation-controls.ts";
 /**
  * 审批（ADR 0026）：待审批与历史。决定前完整显示操作、命令参数、所属执行与理由，必须人明确接受或拒绝。
  * 管理员命令先核对所属执行仍在运行、执行器身份一致；核对不了就不允许批准。
@@ -16,6 +17,7 @@ import { actorLabel, proposalActor, proposalProject, proposalTime, unknownObject
 const STATUS: Record<Proposal["status"], string> = translated({ pending: "Pending", accepted: "Accepted", rejected: "Rejected", withdrawn: "Withdrawn" });
 function title(p: Proposal): string {
   if (p.operation.op === "exec.privileged") return p.operation.args.argv.join(" ");
+  if (p.operation.op === "project.deploy") return t("Deploy to {0}", p.operation.args.target);
   const op = p.operation.args.operation;
   if (op.op === "work.task.dispatch") return t("Delegate a task");
   if (op.op === "work.plan_template.save") return op.args.name;
@@ -105,13 +107,15 @@ export class ApprovalsPane {
     this.selected = proposal.id; markSelected(this.list, proposal.id);
     this.split.classList.add("has-detail");
     const op = proposal.operation;
-    if (isWorkProposal(proposal)) {
+    if (isWorkProposal(proposal) || isProjectDeployment(proposal)) {
       clear(this.detail, h("div", { class: "detail" },
         h("div", { class: "detail-crumbs" },
           h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Back to list"), "data-pad-back": true, onclick: () => { this.selected = undefined; markSelected(this.list, undefined); this.showPlaceholder(); } }, icon("back")),
           h("span", {}, title(proposal)),
           h("span", { class: `pill ${proposal.status === "pending" ? "pill-ochre" : proposal.status === "accepted" ? "pill-green" : ""}` }, STATUS[proposal.status])),
-        proposalCard(proposal, { client: this.client, navigate: this.navigate, changed: () => { this.changed(); void this.load(); } }, "approvals")));
+        isProjectDeployment(proposal)
+          ? projectDeploymentCard(proposal, { client: this.client, navigate: this.navigate, changed: () => { this.changed(); void this.load(); } })
+          : proposalCard(proposal, { client: this.client, navigate: this.navigate, changed: () => { this.changed(); void this.load(); } }, "approvals")));
       return;
     }
     if (op.op !== "exec.privileged") return;

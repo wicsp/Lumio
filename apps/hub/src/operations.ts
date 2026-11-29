@@ -1,4 +1,5 @@
 import { WorkError } from "@lumio/work";
+import type { ProjectOperations } from "./project-operations.ts";
 import type { WorkCommands } from "./work-commands.ts";
 import { text as msg } from "./messages.ts";
 import type { Privileged } from "./privileged.ts";
@@ -8,7 +9,7 @@ import { authorize } from "./authorize.ts";
 import type { HubConfig } from "./config.ts";
 import { HubError } from "./errors.ts";
 import type { HubStore, Identity } from "./store.ts";
-export interface OperationOptions { workCommands?: WorkCommands; privileged?: Privileged }
+export interface OperationOptions { workCommands?: WorkCommands; privileged?: Privileged; projectOperations?: ProjectOperations; now?: Date }
 
 export async function handleOperation(request: Request, kind: "operations" | "actors" | "proposals" | "proposal.accept" | "proposal.reject", proposalId: string | undefined,
   identity: Identity, store: HubStore, _config: HubConfig, decide: typeof authorize, options: OperationOptions = {}): Promise<Response> {
@@ -23,7 +24,7 @@ export async function handleOperation(request: Request, kind: "operations" | "ac
   const check = (name: Parameters<typeof authorize>[1]["operation"]) => {
     const decision = decide(identity.actor, { operation: name });
     authorization = decision.result;
-    if (decision.result === "deny") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { operation: operation?.op === "work.command" ? undefined : operation, reason: decision.reason, proposal: proposal?.id });
+    if (decision.result === "deny") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { operation: operation?.op === "exec.privileged" ? operation : undefined, reason: decision.reason, proposal: proposal?.id });
     return decision;
   };
   try {
@@ -55,9 +56,22 @@ export async function handleOperation(request: Request, kind: "operations" | "ac
     proposal = store.proposal(proposalId!);
     operation = proposal?.operation;
     // Authorize before exposing existence or status to an agent.
-    if (check(kind).result !== "allow") throw new HubError("FORBIDDEN", { key: "operations.request_requires_approval", args: [] }, { operation: operation?.op === "work.command" ? undefined : operation });
+    if (check(kind).result !== "allow") throw new HubError("FORBIDDEN", { key: "operations.request_requires_approval", args: [] }, { operation: operation?.op === "exec.privileged" ? operation : undefined });
     if (!proposal) throw new HubError("NOT_FOUND", { key: "operations.proposal_not_found", args: [] });
-    if (proposal.status !== "pending") throw new HubError("CONFLICT", { key: "operations.only_pending_proposals_can_be_decided", args: [] }, { operation: operation?.op === "work.command" ? undefined : operation, proposal: proposal.id });
+    if (proposal.status !== "pending") throw new HubError("CONFLICT", { key: "operations.only_pending_proposals_can_be_decided", args: [] }, { operation: operation?.op === "exec.privileged" ? operation : undefined, proposal: proposal.id });
+    if (operation?.op === "project.deploy") {
+      const value = store.db.transaction(() => {
+        if (kind === "proposal.accept") {
+          if (!options.projectOperations) throw new HubError("CONFLICT", { key: "project-operation.unavailable", args: [] });
+          options.projectOperations.approve(proposal!, identity, options.now ?? new Date());
+        }
+        const decided = store.decideProposal(proposal!.id, kind === "proposal.accept" ? "accepted" : "rejected", identity.actor.id);
+        store.audit(identity, kind, "allow", decided.id, decided.status);
+        return decided;
+      }).immediate();
+      audited = true;
+      return Response.json(Proposal.parse(value));
+    }
     if (operation?.op === "work.command") {
       const workOperation = operation;
       proposal = store.db.transaction(() => {
@@ -86,9 +100,9 @@ export async function handleOperation(request: Request, kind: "operations" | "ac
     if ((kind === "actors" || kind === "proposals") && authorization === "deny") store.audit(identity, kind, "deny");
     if (kind !== "actors" && kind !== "proposals" && !audited) audit(cause instanceof CoreError || cause instanceof HubError ? cause.code : "INTERNAL");
     if (cause instanceof CoreError && ["FILE_CHANGED", "WRITE_FAILED", "GIT_FAILED"].includes(cause.code)) {
-      throw new HubError("CONFLICT", { key: "operations.file_changed_or_could_not_be_written_safely_retry", args: [proposal ? msg("operations.proposal_remains_pending") : ""] }, { operation: operation?.op === "work.command" ? undefined : operation, proposal: proposal?.id });
+      throw new HubError("CONFLICT", { key: "operations.file_changed_or_could_not_be_written_safely_retry", args: [proposal ? msg("operations.proposal_remains_pending") : ""] }, { operation: operation?.op === "exec.privileged" ? operation : undefined, proposal: proposal?.id });
     }
-    if (cause instanceof HubError) throw new HubError(cause.code, cause.params, { operation: operation?.op === "work.command" ? undefined : operation, proposal: proposal?.id, ...cause.details });
+    if (cause instanceof HubError) throw new HubError(cause.code, cause.params, { operation: operation?.op === "exec.privileged" ? operation : undefined, proposal: proposal?.id, ...cause.details });
     throw cause;
   }
 }

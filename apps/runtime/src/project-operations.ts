@@ -1,0 +1,277 @@
+import { createHash } from "node:crypto";
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { ProjectOperationEntries, ProjectOperationRegistration, type ProjectOperationEntry, type JobSpec, type ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
+import { prepareProjectWorktree } from "./project-worktree.ts";
+import type { Queue } from "./queue.ts";
+import { text as msg } from "./messages.ts";
+
+type LocalEntry = ProjectOperationEntry;
+interface RegisteredEntry { local: LocalEntry; public: ProjectOperationRegistration }
+const maxFileBytes = 64 * 1024 * 1024;
+
+class ProjectOperationFailure extends Error {
+  constructor(readonly reason: "unavailable" | "changed" | "unsafe_file" | "git" | "check" | "deploy" | "unknown") {
+    super(reason);
+  }
+}
+
+function secureFile(file: string, executable = false): Buffer {
+  const original = lstatSync(file);
+  if (!original.isFile() || realpathSync(file) !== file || (original.mode & 0o022) || (executable && !(original.mode & 0o111))) {
+    throw new ProjectOperationFailure("unavailable");
+  }
+  return readFileSync(file);
+}
+
+function registration(entry: LocalEntry): ProjectOperationRegistration {
+  const { kind, repository, entry: name } = entry;
+  const hash = createHash("sha256").update(JSON.stringify(entry));
+  if (kind === "deploy") {
+    hash.update(secureFile(entry.command, true));
+    for (const file of entry.version_files) hash.update(secureFile(file));
+  } else if (kind === "check") {
+    const bun = lstatSync(entry.bun);
+    if (!bun.isFile() || !(bun.mode & 0o111)) throw new ProjectOperationFailure("unavailable");
+  }
+  return ProjectOperationRegistration.parse({
+    kind, repository, entry: name, entry_version: hash.digest("hex"), ready: true,
+    ...(kind === "deploy" ? { target: entry.target } : {}),
+  });
+}
+
+function readRegistry(file: string): RegisteredEntry[] {
+  if (!isAbsolute(file)) throw new ProjectOperationFailure("unavailable");
+  const entries = ProjectOperationEntries.parse(JSON.parse(secureFile(file).toString("utf8")));
+  const keys = new Set(entries.map(entry => entry.entry));
+  if (keys.size !== entries.length || (entries.some(entry => entry.kind === "commit") && entries.some(entry => entry.kind !== "commit"))) {
+    throw new ProjectOperationFailure("unavailable");
+  }
+  return entries.map(local => ({ local, public: registration(local) }));
+}
+
+function cloneGitEnv(home: string, env: NodeJS.ProcessEnv) {
+  return { PATH: env.PATH, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
+}
+
+function createGit(cwd: string, env: NodeJS.ProcessEnv, index?: string) {
+  const git = Bun.which("git", { PATH: env.PATH ?? "" });
+  if (!git) throw new ProjectOperationFailure("unavailable");
+  return (args: string[], stdin?: Uint8Array) => {
+    const result = Bun.spawnSync([git, "-C", cwd, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+      "-c", "commit.gpgSign=false", ...args], {
+      stdin: stdin ?? "ignore", stdout: "pipe", stderr: "ignore", env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, timeout: 20_000,
+    });
+    if (!result.success) throw new ProjectOperationFailure("git");
+    return result.stdout;
+  };
+}
+
+function remoteKey(value: string): string | undefined {
+  const scp = /^git@([a-z0-9.-]+):([^#?]+)$/i.exec(value);
+  const parsed = URL.parse(scp ? `ssh://git@${scp[1]}/${scp[2]}` : value);
+  if (!parsed || !["https:", "ssh:"].includes(parsed.protocol) || parsed.password || parsed.search || parsed.hash
+    || (parsed.username && (parsed.protocol !== "ssh:" || parsed.username !== "git"))) return;
+  const repo = parsed.pathname.endsWith("/") ? parsed.pathname.slice(0, -1) : parsed.pathname;
+  return `${parsed.host}${repo.endsWith(".git") ? repo.slice(0, -4) : repo}`;
+}
+
+function verifyCheckout(entry: LocalEntry, env: NodeJS.ProcessEnv) {
+  const root = realpathSync(entry.checkout);
+  const git = createGit(root, env);
+  const origin = remoteKey(git(["config", "--local", "--get", "remote.origin.url"]).toString().trim());
+  if (!origin || origin !== remoteKey(entry.repository) || realpathSync(git(["rev-parse", "--show-toplevel"]).toString().trim()) !== root) {
+    throw new ProjectOperationFailure("changed");
+  }
+  return root;
+}
+
+function readCandidate(workspace: string, relative: string): { mode: string; bytes: Buffer } | undefined {
+  const parts = relative.split("/");
+  let current = workspace;
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part);
+    if (!existsSync(current)) return;
+    if (!lstatSync(current).isDirectory()) throw new ProjectOperationFailure("unsafe_file");
+  }
+  const file = join(current, parts.at(-1)!);
+  if (!existsSync(file)) {
+    try { lstatSync(file); } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw cause;
+    }
+  }
+  const meta = lstatSync(file);
+  if (meta.isSymbolicLink()) return { mode: "120000", bytes: readlinkSync(file, { encoding: "buffer" }) };
+  if (!meta.isFile() || meta.size > maxFileBytes || meta.nlink !== 1) throw new ProjectOperationFailure("unsafe_file");
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const actual = fstatSync(fd);
+    if (!actual.isFile() || actual.dev !== meta.dev || actual.ino !== meta.ino || actual.nlink !== 1
+      || realpathSync(dirname(file)) !== dirname(file)) throw new ProjectOperationFailure("unsafe_file");
+    const bytes = Buffer.alloc(meta.size + 1);
+    if (actual.size !== meta.size || readSync(fd, bytes, 0, bytes.length, 0) !== meta.size) throw new ProjectOperationFailure("unsafe_file");
+    return { mode: meta.mode & 0o100 ? "100755" : "100644", bytes: bytes.subarray(0, meta.size) };
+  } finally { closeSync(fd); }
+}
+
+/** Snapshot only requested paths and preserve the caller's other staged entries. */
+export function commitProjectPaths(workspace: string, branch: string, request: Extract<ProjectOperationRun["request"]["operation"], { kind: "commit" }>,
+  env: NodeJS.ProcessEnv, identity: { name: string; email: string }): string {
+  const git = createGit(workspace, env);
+  const ref = `refs/heads/${branch}`;
+  const read = (args: string[]) => git(args).toString().trim();
+  const sameHead = () => read(["symbolic-ref", "HEAD"]) === ref && read(["rev-parse", "HEAD"]) === request.expected_head;
+  if (!sameHead()) throw new ProjectOperationFailure("changed");
+  const index = read(["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  const lockPath = index + ".lock";
+  const temporary = mkdtempSync(join(dirname(index), "lumio-operation-index-"));
+  let lock: number | undefined;
+  let ownsLock = false;
+  try {
+    lock = openSync(lockPath, "wx", 0o600);
+    ownsLock = true;
+    if (!sameHead()) throw new ProjectOperationFailure("changed");
+    const snapshot = createGit(workspace, env, join(temporary, "commit"));
+    const stagedPath = join(temporary, "staged");
+    const staged = createGit(workspace, env, stagedPath);
+    snapshot(["read-tree", request.expected_head]);
+    if (existsSync(index)) copyFileSync(index, stagedPath);
+    else staged(["read-tree", request.expected_head]);
+    let total = 0;
+    for (const relative of request.paths) {
+      const candidate = readCandidate(workspace, relative);
+      if (!candidate) {
+        const remove = ["update-index", "--force-remove", "--", relative];
+        snapshot(remove);
+        staged(remove);
+        continue;
+      }
+      total += candidate.bytes.length;
+      if (total > maxFileBytes) throw new ProjectOperationFailure("unsafe_file");
+      const hash = git(["hash-object", "-w", "--stdin", "--no-filters"], candidate.bytes).toString().trim();
+      const update = ["update-index", "--add", "--cacheinfo", `${candidate.mode},${hash},${relative}`];
+      snapshot(update);
+      staged(update);
+    }
+    const tree = snapshot(["write-tree"]).toString().trim();
+    if (tree === read(["rev-parse", `${request.expected_head}^{tree}`])) throw new ProjectOperationFailure("changed");
+    const next = git(["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`,
+      "commit-tree", tree, "-p", request.expected_head, "-F", "-"], Buffer.from(request.message + "\n")).toString().trim();
+    writeFileSync(lock, readFileSync(stagedPath));
+    fsyncSync(lock);
+    closeSync(lock);
+    lock = undefined;
+    if (!sameHead()) throw new ProjectOperationFailure("changed");
+    git(["update-ref", ref, next, request.expected_head]);
+    try {
+      renameSync(lockPath, index);
+      ownsLock = false;
+    } catch (cause) {
+      try { git(["update-ref", ref, request.expected_head, next]); }
+      catch { throw new ProjectOperationFailure("unknown"); }
+      throw cause;
+    }
+    return next;
+  } finally {
+    if (lock !== undefined) closeSync(lock);
+    if (ownsLock) rmSync(lockPath, { force: true });
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+type Launch = (child: ChildProcess) => void;
+type HealthFetch = (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
+async function runProgram(argv: string[], cwd: string, env: NodeJS.ProcessEnv, launch: Launch, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: "ignore" });
+  launch(child);
+  const code = await new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  signal.throwIfAborted();
+  return { code };
+}
+
+export class RuntimeProjectOperations {
+  private constructor(private readonly file: string, readonly entries: RegisteredEntry[],
+    private readonly env: NodeJS.ProcessEnv, private readonly stateDir: string, private readonly send: (path: string, body: unknown) => Promise<Response>, private readonly healthFetch: HealthFetch) {}
+
+  static open(file: string | undefined, env: NodeJS.ProcessEnv, state: string, send: (path: string, body: unknown) => Promise<Response>, healthFetch: HealthFetch = fetch) {
+    if (!file) return;
+    return new RuntimeProjectOperations(file, readRegistry(file), env, state, send, healthFetch);
+  }
+
+  get dedicated() { return this.entries.every(entry => entry.local.kind !== "commit"); }
+
+  async execute(spec: JobSpec, run: ProjectOperationRun, queue: Pick<Queue, "jobs">, launch: Launch, signal: AbortSignal): Promise<ProjectOperationResult> {
+    const recorded = readRegistry(this.file).find(candidate => JSON.stringify(candidate.public) === JSON.stringify(run.registration));
+    if (!recorded || recorded.local.kind !== run.request.operation.kind || recorded.local.repository !== run.context.repository
+      || run.branch !== `lumio/${run.context.task}`) throw new ProjectOperationFailure("changed");
+    const response = await this.send("/v2/runtime/project-operations/start", { job: spec.id, lease: spec.lease });
+    if (!response.ok || (await response.json() as { ready?: unknown }).ready !== true) throw new ProjectOperationFailure("unavailable");
+    signal.throwIfAborted();
+
+    const entry = recorded.local, operation = run.request.operation;
+    const gitEnv = cloneGitEnv(this.stateDir, this.env);
+    const checkout = verifyCheckout(entry, gitEnv);
+    if (entry.kind === "commit" && operation.kind === "commit") {
+      const parent = queue.jobs().find(job => job.spec.id === run.context.job && job.state === "running");
+      const worktree = parent?.spec.worktree;
+      if (parent?.spec.runtime !== spec.runtime || !worktree || worktree.task !== run.context.task || worktree.project !== run.context.project
+        || parent?.spec.run.kind !== "agent" || parent.spec.run.permissions?.access === "read"
+        || parent.spec.run.permissions?.access === "full" || parent.spec.run.permissions?.git) throw new ProjectOperationFailure("changed");
+      const bound = await prepareProjectWorktree(this.stateDir, checkout, { ...worktree, reuse: true }, gitEnv);
+      if (bound.branch !== run.branch || !queue.jobs().some(job => job.spec.id === run.context.job && job.state === "running")) throw new ProjectOperationFailure("changed");
+      return { kind: "commit", commit: commitProjectPaths(bound.path, bound.branch, operation, gitEnv, entry) };
+    }
+    if (entry.kind === "check" && operation.kind === "check") {
+      const root = mkdtempSync(join(tmpdir(), "lumio-project-check-"));
+      try {
+        const repo = createGit(checkout, gitEnv);
+        const known = [`refs/heads/${run.branch}`, "refs/remotes/origin/main"].some(ref => {
+          try { repo(["merge-base", "--is-ancestor", operation.commit, ref]); return true; }
+          catch { return false; }
+        });
+        if (!known) throw new ProjectOperationFailure("changed");
+        const source = join(root, "source"), home = join(root, "home");
+        mkdirSync(source);
+        mkdirSync(home);
+        const archive = Bun.spawnSync(["tar", "-xf", "-", "-C", source], {
+          stdin: Uint8Array.from(repo(["archive", "--format=tar", operation.commit])), stdout: "ignore", stderr: "ignore", env: gitEnv, timeout: 20_000,
+        });
+        if (!archive.success) throw new ProjectOperationFailure("check");
+        const env = { PATH: this.env.PATH, HOME: home, TMPDIR: root, XDG_CONFIG_HOME: join(home, ".config") };
+        const install = await runProgram([entry.bun, "install", "--frozen-lockfile"], source, env, launch, signal);
+        if (install.code !== 0) return { kind: "check", commit: operation.commit, outcome: "failed" };
+        const checked = await runProgram([entry.bun, "run", "check"], source, env, launch, signal);
+        return { kind: "check", commit: operation.commit, outcome: checked.code === 0 ? "passed" : "failed" };
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
+    if (entry.kind === "deploy" && operation.kind === "deploy" && run.approval && operation.target === entry.target) {
+      // The trusted wrapper owns signing and remote access and receives only the approved commit.
+      const env = Object.fromEntries(Object.entries(this.env).filter(([key]) => !["LUMIO_TOKEN", "LUMIO_HUB_URL", "LUMIO_PROJECT_OPERATIONS_FILE"].includes(key)));
+      const deployed = await runProgram([entry.command, operation.commit], checkout, env, launch, signal);
+      if (deployed.code !== 0) throw new ProjectOperationFailure("deploy");
+      try {
+        const response = await this.healthFetch(entry.health, { redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+        const body = response.ok ? await response.json() as { ok?: unknown; version?: unknown } : undefined;
+        if (body?.ok === true && typeof body.version === "string" && body.version.endsWith(`.mio.${operation.commit.slice(0, 7)}`)) {
+          return { kind: "deploy", commit: operation.commit, target: operation.target, running_version: body.version };
+        }
+      } catch { /* Report a missing confirmation without re-running the deployment. */ }
+      throw new ProjectOperationFailure("unknown");
+    }
+    throw new ProjectOperationFailure("unavailable");
+  }
+}
+
+export function projectOperationFailure(cause: unknown) {
+  const reason = cause instanceof ProjectOperationFailure ? cause.reason : "unavailable";
+  return { error: msg(`project-operation.${reason}`), unknown: reason === "unknown" };
+}

@@ -1,3 +1,4 @@
+import { RuntimeProjectOperations } from "./project-operations.ts";
 import { ConnectionAuth } from "./native/connection-auth.ts";
 import {runNativeChannel} from "./native/channel.ts";
 import { publishClaudeUsage } from "./claude-usage.ts";
@@ -6,7 +7,7 @@ import { SudoGate } from "./sudo.ts";
 import { privateFile } from "./service.ts";
 import { join } from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
-import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
+import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, PROJECT_OPERATIONS_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
 import type { RuntimeConfig } from "./config.ts";
 import { detectEngines } from "./engines.ts";
 import { Queue } from "./queue.ts";
@@ -64,8 +65,14 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
     },
     restart: () => { process.exitCode = UPDATE_EXIT_CODE; shutdown.abort(); } }) : undefined;
   await updater?.open();
-  const registration = RuntimeRegistration.parse({ ...config.registration, engines: await detectEngines(options.env),
-    ...(platform ? { version, platform, install } : {}), features: ["stage_permissions", "hooks", "permission_request", ...(helper ? ["privileged_helper" as const] : []), ...(platform ? ["self_update" as const] : [])] });
+  const env = options.env ?? process.env;
+  const projectOperations = RuntimeProjectOperations.open(env.LUMIO_PROJECT_OPERATIONS_FILE, env, config.stateDir, send, fetcher);
+  if (projectOperations?.dedicated) config = { ...config, allowedCommands: [], sudoCommand: [] };
+  const registration = RuntimeRegistration.parse({ ...config.registration, engines: projectOperations?.dedicated ? [] : await detectEngines(options.env),
+    ...(platform ? { version, platform, install } : {}),
+    ...(projectOperations ? { project_operations: projectOperations.entries.map(entry => entry.public) } : {}),
+    features: ["stage_permissions", "hooks", "permission_request", ...(helper && !projectOperations?.dedicated ? ["privileged_helper" as const] : []),
+      ...(platform ? ["self_update" as const] : []), ...(projectOperations ? [PROJECT_OPERATIONS_FEATURE] : [])] });
   const queue = new Queue(config.stateDir);
   const plans = new RoutinePlans(queue);
   const activity = new RuntimeJobActivity(queue, send);
@@ -74,9 +81,8 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   const now = options.now ?? (() => new Date());
   let actor: string | undefined;
   const sudo = new SudoGate(config, queue, () => actor, fetcher, signal, log);
-  const env = options.env ?? process.env;
-  const accounts = env.LUMIO_NATIVE_SESSIONS === "1" ? new ConnectionAuth(config.stateDir, { codex: env.LUMIO_NATIVE_CODEX }) : undefined;
-  const executor = new Executor(queue, config, options.env ?? process.env, () => { events.notify(); deliveries.notify(); archiveWake.notify(); }, registration.engines, sudo, activity, accounts);
+  const accounts = !projectOperations?.dedicated && env.LUMIO_NATIVE_SESSIONS === "1" ? new ConnectionAuth(config.stateDir, { codex: env.LUMIO_NATIVE_CODEX }) : undefined;
+  const executor = new Executor(queue, config, options.env ?? process.env, () => { events.notify(); deliveries.notify(); archiveWake.notify(); }, registration.engines, sudo, activity, accounts, projectOperations);
   let registered = false, disconnected = false, activityNegotiated = false, accountNegotiated = false;
   let nextActivityRegistration = 0;
   let concurrency: { override: number | null; effective: number } | undefined;
@@ -86,6 +92,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   if (savedConcurrency.success) concurrency = { override: savedConcurrency.data, effective: executor.setConcurrency(savedConcurrency.data) };
   let managedAdmission = true;
   const projectFeatures = `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
+    + (projectOperations ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
     + (Bun.which("git", { PATH: env.PATH ?? "" }) ? `, ${PROJECT_WORKTREE_FEATURE}` : "");
   let backoff = Math.min(config.pollSeconds, 60);
   async function send(path: string, body: unknown) {
@@ -153,7 +160,12 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
       try {
         if (!registered) {
           updater?.resetNegotiation();
-          const response = await send("/v1/runtime/register", registration);
+          let response = await send("/v1/runtime/register", registration);
+          if (projectOperations && response.status === 400) {
+            await response.body?.cancel();
+            const { project_operations: _entries, ...legacy } = registration;
+            response = await send("/v1/runtime/register", { ...legacy, features: legacy.features?.filter(feature => feature !== PROJECT_OPERATIONS_FEATURE) });
+          }
           if (!response.ok) throw new Error(msg("selftest.hub_request_failed"));
           const info = RuntimeRegistered.parse(await response.json());
           actor = info.actor;
@@ -201,7 +213,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
         await activity.register(await jobEngineCapabilities(registration.engines, env, accountNegotiated)).catch(() => {});
         activityWake.notify();
       }
-      if (!claudeUsage && Date.now() >= nextClaudeUsage) {
+      if (!projectOperations?.dedicated && !claudeUsage && Date.now() >= nextClaudeUsage) {
           nextClaudeUsage = Date.now() + 15_000;
           claudeUsage = publishClaudeUsage(config, fetcher, signal, claudeSentAt).catch(() => {}).finally(() => { claudeUsage = undefined; });
         }

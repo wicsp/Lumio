@@ -265,7 +265,7 @@ async function startHubInstance(config: HubConfig, options: {
           if (route.operation === "operations" || route.operation === "actors" || route.operation === "proposals" || route.operation === "proposal.accept" || route.operation === "proposal.reject") {
             const response = await vaultWatch!.exclusive(() => handleOperation(request,
               route.operation,
-              route.pattern.exec(url.pathname)?.[1], identity!, store, config, decide, { ...options.operations, privileged, workCommands: modules!.workCommands }));
+              route.pattern.exec(url.pathname)?.[1], identity!, store, config, decide, { ...options.operations, privileged, workCommands: modules!.workCommands, projectOperations: modules!.projectOperations, now: now() }));
             status = response.status;
             return response;
           }

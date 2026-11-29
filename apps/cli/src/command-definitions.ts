@@ -40,6 +40,8 @@ export const COMMANDS: CommandDefinition[] = [
   def("project new", "<title>", [...body, ...projectFields, ...write], "work.project.create", { aliases: ["project create"] }),
   def("project list", "", ["status"], "work.project.list"), def("project show", "<id>", [], "work.project.show"),
   def("project update", "<id>", ["patch", "revision", ...body, ...projectFields, "default-plan", ...write], "work.project.update"),
+  def("project operation request", "", ["file", ...write], undefined, { required: ["file"] }),
+  def("project operation status", "<request-id>"),
   def("project edit", "<id>", ["file", "revision", ...write]), def("project status", "<id> [<status>]", ["status", "revision", ...write]),
   def("plan-template list"), def("plan-template save", "<name>", ["file", "template", ...write], undefined, { required: ["file"] }), def("plan-template delete", "<id>", write),
   def("job list", "", ["status", "task", "routine", "limit"], "execution.job.list"), def("job show", "<id>", [], "execution.job.show"),
