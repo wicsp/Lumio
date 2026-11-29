@@ -43,17 +43,29 @@ BUN_BE_BUN=1 "$loader" --library-path "$libs" "$binary" -e '
 '
 LUMIO_RUNTIME_REGISTRY`;
 
-export async function deployMio(desktop: boolean) {
+export function fetchMioMain(directory: string, expected?: string): string {
+  if (expected !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(expected)) {
+    throw new Error("Expected main must be a full lowercase Git commit ID.");
+  }
+  const git = (...args: string[]) => run(["git", ...args], { cwd: directory });
+  git("fetch", "--no-write-fetch-head", "origin", "+refs/heads/main:refs/remotes/origin/main");
+  const current = git("rev-parse", "refs/remotes/origin/main");
+  if (expected !== undefined && expected !== current) {
+    throw new Error(`Mio deployment requires a new approval. Approved main: ${expected}. Current main: ${current}.`);
+  }
+  return current;
+}
+
+export async function deployMio(desktop: boolean, expectedMain?: string) {
   if (desktop && process.platform !== "darwin") throw new Error("Lumio Capture builds require macOS.");
+  const approved = expectedMain === undefined ? undefined : fetchMioMain(import.meta.dir, expectedMain);
   const ssh = mioSsh(process.env.LUMIO_MIO_SSH_HOSTNAME);
   const onlineVersion = run([...ssh, "curl -fsS --max-time 5 http://127.0.0.1:17420/health"]).trim();
   const base = /^\d+\.\d+\.\d+/.exec(JSON.parse(onlineVersion).version)?.[0];
   if (!base) throw new Error("Mio did not report a valid installed version.");
   const platforms = mioUpdatePlatforms(JSON.parse(run([...ssh, readManagedRegistrations])));
 
-  const git = (args: string[]) => run(["git", ...args], { cwd: import.meta.dir });
-  git(["fetch", "--no-write-fetch-head", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
-  const commit = git(["rev-parse", "refs/remotes/origin/main"]);
+  const commit = approved ?? fetchMioMain(import.meta.dir);
   const version = `${base}-dev.mio.${commit.slice(0, 7)}`;
   const work = mkdtempSync(join(tmpdir(), "lumio-mio-deploy."));
   const build = join(work, "source");
@@ -68,6 +80,7 @@ export async function deployMio(desktop: boolean) {
     const compile = (platform: string, outfile: string) =>
       run([process.execPath, "run", "apps/cli/src/build-binary.ts", "--target", `bun-${platform}`, "--version", version, "--outfile", outfile], { cwd: build });
     compile("linux-x64", candidate);
+    if (approved) fetchMioMain(import.meta.dir, approved);
     const signing = await buildSigningKey(join(homedir(), ".config/lumio/build-signing"));
     console.log(`Runtime build signing fingerprint: ${signing.fingerprint}`);
     await publishBuildUpdates({

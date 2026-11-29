@@ -303,10 +303,14 @@ async function deploy(desktop: boolean) {
 
 if (import.meta.main) {
   const args = Bun.argv.slice(2);
-  const usage = "Usage: bun run scripts/deploy-local.ts [--mio] [--desktop] [--allow-active]";
+  const usage = "Usage: bun run scripts/deploy-local.ts [--mio [--expected-main=<commit>]] [--desktop] [--allow-active]";
+  const pinned = args.filter(arg => arg.startsWith("--expected-main="));
+  const expectedMain = pinned[0]?.slice("--expected-main=".length);
+  const flags = args.filter(arg => !arg.startsWith("--expected-main="));
   if (args.length === 1 && args[0] === "--help") {
     console.log(usage);
-  } else if (new Set(args).size !== args.length || args.some(arg => !["--mio", "--desktop", "--allow-active"].includes(arg))) {
+  } else if (new Set(flags).size !== flags.length || flags.some(arg => !["--mio", "--desktop", "--allow-active"].includes(arg))
+    || pinned.length > 1 || (expectedMain !== undefined && !flags.includes("--mio"))) {
     console.error(usage);
     process.exitCode = 2;
   } else {
@@ -315,7 +319,7 @@ if (import.meta.main) {
       if (args.includes("--allow-active")) console.log("--allow-active is no longer needed: deployment always leaves Runtime running.");
       if (args.includes("--mio")) {
         const { deployMio } = await import("./deploy-mio.ts");
-        await deployMio(args.includes("--desktop"));
+        await deployMio(args.includes("--desktop"), expectedMain);
       } else {
         await deploy(args.includes("--desktop"));
       }
