@@ -191,12 +191,17 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
     body = report || item.prompt ? h("div", { class: "attn-body" }, report, item.prompt ? question(item.prompt) : null) : null;
     if (item.kind === "review" && (item.prompt || item.stage === "end")) checkpoint(item.stage!);
     else if (item.kind === "review") {
-      const done = h("button", { type: "button", class: "btn btn-primary btn-small", "data-pad-action": "primary" }, icon("check"), t("Accept and complete task"));
+      actions.classList.add("attn-review-actions");
+      const doneLabel = t("Accept and complete task");
+      const done = h("button", { type: "button", class: "btn btn-primary btn-small", "data-pad-action": "primary", "aria-label": doneLabel },
+        icon("check"), h("span", { class: "full-label" }, doneLabel), h("span", { class: "compact-label" }, t("Complete task")));
       done.addEventListener("click", () => void run(async () => {
         await ctx.client.workCommand(finishCommand(await currentTask(), "done"));
         return t("Task marked done.");
       }));
-      const feedback = h("button", { type: "button", class: "btn btn-small", "data-pad-action": "reject" }, icon("edit"), t("Add feedback and continue"));
+      const feedbackLabel = t("Add feedback and continue");
+      const feedback = h("button", { type: "button", class: "btn btn-small", "data-pad-action": "reject", "aria-label": feedbackLabel },
+        icon("edit"), h("span", { class: "full-label" }, feedbackLabel), h("span", { class: "compact-label" }, t("Add feedback")));
       feedback.addEventListener("click", () => {
         if (reply) { reply(); return; }
         const next = composer(t("Send and continue"), true, t("What should change in the next round?"));
