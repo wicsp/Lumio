@@ -2092,3 +2092,15 @@ body:has(.dock-launcher:not([hidden])) .pane:not([hidden]) .thread-dock:not([hid
 
 .today-section-head select[name="decision-filter"] { width: auto; max-width: 50%; margin-left: auto; }
 .needs > [hidden] { display: none; }
+
+
+.attn-review-evidence {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.attn-review-evidence > summary {
+  cursor: pointer;
+}
+.attn-review-evidence h4 {
+  margin: 0.6em 0 0.25em;
+}
