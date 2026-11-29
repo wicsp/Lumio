@@ -209,6 +209,10 @@ export const en = {
   "knowledge.uncertain": "The note may already be saved. Keep this draft and retry the same save to check its result.",
   "knowledge.commit_failed": "The note is saved; its Git commit is pending auto-save.",
 
+  "assistant.web-search.unavailable": "Web search requires an official DeepSeek API connection with an API key.",
+  "assistant.web-search.query": "Enter a public search query of 1 to 128 characters.",
+  "assistant.web-search.rejected": (status: unknown) => `DeepSeek rejected the search (HTTP ${String(status)}).`,
+  "assistant.web-search.failed": "DeepSeek search did not return a usable response.",
   "assistant-model.http.auth": (status: unknown) => `Model authentication failed (HTTP ${String(status)}); check the API key and model access permissions.`,
   "assistant-model.http.balance": (status: unknown) => `Model account has insufficient balance or credit (HTTP ${String(status)}); check billing with the provider.`,
   "assistant-model.http.endpoint": (status: unknown) => `Model API endpoint or model was not found (HTTP ${String(status)}); check the API base URL and model name.`,
@@ -1206,6 +1210,10 @@ export const zh: typeof en = {
   "knowledge.uncertain": "笔记可能已经保存。请保留草稿并重试同一次保存，核对结果。",
   "knowledge.commit_failed": "笔记已保存，Git 提交将由自动保存继续处理。",
 
+  "assistant.web-search.unavailable": "联网搜索需要配置带 API 密钥的 DeepSeek 官方连接。",
+  "assistant.web-search.query": "请提供 1 到 128 个字符的公开搜索词。",
+  "assistant.web-search.rejected": (status: unknown) => `DeepSeek 拒绝了本次搜索（HTTP ${String(status)}）。`,
+  "assistant.web-search.failed": "DeepSeek 搜索未返回可用结果。",
   "assistant-model.http.auth": (status: unknown) => `模型鉴权失败（HTTP ${String(status)}），请检查 API 密钥和模型访问权限。`,
   "assistant-model.http.balance": (status: unknown) => `模型账户余额或额度不足（HTTP ${String(status)}），请检查服务商账户账单。`,
   "assistant-model.http.endpoint": (status: unknown) => `模型接口或模型不存在（HTTP ${String(status)}），请检查 API 基础地址和模型名称。`,

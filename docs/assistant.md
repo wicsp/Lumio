@@ -55,6 +55,10 @@ lumio chat '接着讨论' --conversation conv_01J9Z3K8M2N4P6Q8R0S2T4V6W8 --strea
 同一 `--request-id` 的相同请求返回已保存结果。连接中断或结果不明时先 `chat show` 核对，勿换请求编号盲目重复副作用操作。
 响应截断、工具参数非法、未知工具、输出限制和服务错误会明确失败，不自动重试模型请求。
 
+### 联网搜索
+
+当前对话选用 `https://api.deepseek.com`（也可带 `/v1`）并配置 API 密钥时，可以直接请助手搜索公开网页，例如「联网查一下 Bun 最近一次稳定版的发布日期，附上官方链接」。Hub 用当前连接的密钥调用独立搜索端点，搜索请求只发精简查询词和条数。助手可以结合搜索结果和其他聊天工具作答，并附上来源链接。搜索按 DeepSeek 的独立 API 规则计费。 [DeepSeek 搜索说明](https://api-docs.deepseek.com/guides/search/)
+
 ## 显式记忆
 
 ```sh

@@ -9,7 +9,7 @@ import { errorMessage, withLanguage } from "../src/messages.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AssistantChatResult, AssistantConversationDetail, AssistantEvent, toolName } from "@lumio/schema";
+import { AssistantChatRequest, AssistantChatResult, AssistantConversationDetail, AssistantEvent, toolName } from "@lumio/schema";
 import { startHub } from "../src/server.ts";
 import { HubStore } from "../src/store.ts";
 import { readConfig } from "../src/config.ts";
@@ -105,6 +105,76 @@ test("configured Hub uses a local compatible model service without injected mode
     expect(result.turn.status).toBe("done"); expect(result.messages.at(-1)?.content).toBe("本地合成回答");
     expect(await chat(input)).toEqual(result); expect(requests).toBe(1);
   } finally { await hub?.stop(); await provider.stop(true); await rm(temp, { recursive: true, force: true }); }
+});
+
+test("the Hub searches via the active DeepSeek connection and returns the cited answer", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "lumio-web-search-"));
+  const source = "https://example.com/release";
+  const answer = `合成版本已发布。[发布公告](${source})`;
+  let searches = 0;
+  const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", credential: () => "synthetic-key" }, fake((url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (String(url) === "https://api.deepseek.com/v1/tools/search") {
+      searches++;
+      expect(init?.method).toBe("POST");
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-key");
+      expect(body).toEqual({ query: "synthetic release", count: 5 });
+      return Response.json({ results: [
+        { url: source, title: "Release", snippet: "Synthetic snippet", summary: "Synthetic release notes", date: "2026-11-29T00:00:00Z" },
+        { url: "javascript:example", title: "Unsafe result", snippet: "Ignore" },
+      ] });
+    }
+    expect(String(url)).toBe("https://api.deepseek.com/v1/chat/completions");
+    const last = body.messages.at(-1);
+    if (last.content === "简单点") {
+      expect(body.tools).toBeUndefined();
+    } else {
+      expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name))
+        .toEqual(expect.arrayContaining(["web__search", toolName("work.task.list")]));
+      if (last.role !== "tool") return streamed(chunk({ tool_calls: [
+        { index: 0, id: "search", type: "function", function: { name: "web__search", arguments: '{"query":" synthetic release "}' } },
+      ] }, "tool_calls") + "data: [DONE]\n\n");
+      expect(JSON.parse(last.content)).toEqual({ results: [
+        { url: source, title: "Release", excerpt: "Synthetic release notes", published_at: "2026-11-29T00:00:00Z" },
+      ] });
+    }
+    return streamed(chunk({ content: answer }, "stop") + "data: [DONE]\n\n");
+  }));
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  try {
+    hub = await startHub({ ...readConfig({ HOME: temp, LUMIO_STATE_DIR: temp }), port: 0 }, { assistantModel: model, log() {} });
+    const owner = hub.store.createActor("search-owner", "human");
+    const token = hub.store.createToken("search-owner", "search-owner");
+    const chat = async (request: AssistantChatRequest) => {
+      const response = await fetch(new URL("/v2/assistant/chat", hub!.server.url), {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(AssistantChatRequest.parse(request)),
+      });
+      expect(response.status).toBe(200);
+      const result = AssistantChatResult.parse(await response.json());
+      expect(result.turn.status).toBe("done");
+      expect(result.messages.at(-1)?.content).toBe(answer);
+      return result;
+    };
+    const first = await chat({ request_id: "fixture-search-regular", message: "联网查一下合成版本" });
+    expect(hub.modules.assistantStore.calls(first.turn.id)).toMatchObject([{ name: "web__search", status: "succeeded" }]);
+    hub.modules.assistantMain.bindMain(owner.id, first.conversation.id);
+    await chat({ request_id: "fixture-search-main", conversation: first.conversation.id, message: "再联网查一次" });
+    await chat({ request_id: "fixture-search-rewrite", conversation: first.conversation.id, message: "简单点" });
+    expect(searches).toBe(2);
+  } finally { await hub?.stop(); await rm(temp, { recursive: true, force: true }); }
+});
+
+test("DeepSeek search rejects incompatible endpoints and redacts upstream error bodies", async () => {
+  let requests = 0;
+  const fetcher = fake(() => { requests++; return new Response("synthetic-secret-response", { status: 429 }); });
+  const credential = () => "synthetic-key";
+  const incompatible = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com.example.com", model: "deepseek-flash", credential }, fetcher);
+  await expect(incompatible.searchWeb("synthetic query")).rejects.toMatchObject({ params: { key: "assistant.web-search.unavailable" } });
+  expect(requests).toBe(0);
+  const official = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential }, fetcher);
+  await expect(official.searchWeb("synthetic query")).rejects.toMatchObject({ params: { key: "assistant.web-search.rejected", args: [429] } });
+  expect(requests).toBe(1);
 });
 
 test("chat returns JSON and NDJSON after a model is silent past the server idle timeout", async () => {

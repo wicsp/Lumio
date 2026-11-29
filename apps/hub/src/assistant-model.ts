@@ -28,6 +28,7 @@ const object = (value: unknown): Record<string, unknown> => {
 interface Call { id: string; name: string; arguments: string }
 const MAX_BYTES = 4 * 1024 * 1024;
 const DEEPSEEK_IMAGE_MODELS = new Set(["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]);
+const DEEPSEEK_ORIGIN = "https://api.deepseek.com";
 
 /** Legacy requests keep their prior non-thinking default; Profiles explicitly opt in. */
 export function modelRequestOptions(baseUrl:string,input?:Pick<AssistantModelRequest,"thinking"|"reasoning_effort">):Record<string,unknown>{
@@ -48,11 +49,59 @@ function rejected(status: number): AssistantError {
   return new AssistantError("INVALID", { key: `assistant-model.http.${reason}`, args: [status] });
 }
 
-/** HTTP stays in the Hub adapter. No provider, model, tool or retries are enabled implicitly. */
+/** HTTP stays in the Hub adapter. Requests use the configured provider without automatic retries. */
 export class ChatCompletionsModel implements AssistantModel {
   constructor(private readonly config: ModelConfiguration, private readonly fetcher: typeof fetch = fetch) {}
   supportsImages(model = this.config.model): boolean {
-    return new URL(this.config.baseUrl).origin === "https://api.deepseek.com" && DEEPSEEK_IMAGE_MODELS.has(model);
+    return new URL(this.config.baseUrl).origin === DEEPSEEK_ORIGIN && DEEPSEEK_IMAGE_MODELS.has(model);
+  }
+  async searchWeb(query: string, turnSignal?: AbortSignal) {
+    if (new URL(this.config.baseUrl).origin !== DEEPSEEK_ORIGIN) {
+      throw new AssistantError("INVALID", { key: "assistant.web-search.unavailable", args: [] });
+    }
+    const key = this.config.credential();
+    if (!key) throw new AssistantError("INVALID", { key: "assistant.web-search.unavailable", args: [] });
+    const count = 5;
+    const timeout = AbortSignal.timeout(15_000);
+    const signal = turnSignal ? AbortSignal.any([turnSignal, timeout]) : timeout;
+    let response: Response | undefined;
+    try {
+      response = await this.fetcher(`${DEEPSEEK_ORIGIN}/v1/tools/search`, {
+        method: "POST", redirect: "error", signal,
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ query, count }),
+      });
+      if (!response.ok) throw new AssistantError("INVALID", { key: "assistant.web-search.rejected", args: [response.status] });
+      if (!response.body) throw invalid();
+      // Enforce a size limit even if the provider omits Content-Length.
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let bytes = 0;
+      try {
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          bytes += part.value.byteLength;
+          if (bytes > 256 * 1024) throw invalid();
+          chunks.push(part.value);
+        }
+      } finally { reader.releaseLock(); }
+      const result = object(JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")));
+      if (!Array.isArray(result.results)) throw invalid();
+      return { results: result.results.slice(0, count).flatMap((value: unknown) => {
+        const item = object(value);
+        if (typeof item.url !== "string" || typeof item.title !== "string" || typeof item.snippet !== "string") throw invalid();
+        const url = URL.parse(item.url);
+        if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.href.length > 2048) return [];
+        const excerpt = typeof item.summary === "string" && item.summary.trim() ? item.summary : item.snippet;
+        return [{ url: url.href, title: item.title.slice(0, 240), excerpt: excerpt.slice(0, 1000),
+          ...(typeof item.date === "string" ? { published_at: item.date.slice(0, 40) } : {}) }];
+      }) };
+    } catch (cause) {
+      turnSignal?.throwIfAborted();
+      if (cause instanceof AssistantError && cause.params.key === "assistant.web-search.rejected") throw cause;
+      throw new AssistantError("INVALID", { key: "assistant.web-search.failed", args: [] });
+    } finally { await response?.body?.cancel().catch(() => {}); }
   }
   async complete(raw: AssistantModelRequest, options: Parameters<AssistantModel["complete"]>[1]): Promise<AssistantModelResponse> {
     const input = AssistantModelRequest.parse(raw);
