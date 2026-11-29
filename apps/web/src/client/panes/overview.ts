@@ -1,3 +1,4 @@
+import { isProjectDeployment, projectDeploymentCard } from "../project-operation-controls.ts";
 /**
  * 今日：先是需要你处理的事（轮到你回答 / 验收 / 处理失败、待批准），再是你的待办，
  * 然后是 agent 在做的和在等外部的（ADR 0032）；旁边是 agent 动态与项目进度。
@@ -260,7 +261,8 @@ export class OverviewPane {
         () => this.navigate("execution", request.job))),
       ...rounds.map(item => attentionCard(item, context, "today")),
       ...approvals.filter(isWorkProposal).map(p => proposalCard(p, context)),
-      ...approvals.filter(p => !isWorkProposal(p)).map(p => this.needCard(p.id, "approvals", "ochre",
+      ...approvals.filter(isProjectDeployment).map(p => projectDeploymentCard(p, context)),
+      ...approvals.filter(p => !isWorkProposal(p) && !isProjectDeployment(p)).map(p => this.needCard(p.id, "approvals", "ochre",
         p.operation.op === "exec.privileged" ? p.operation.args.argv.join(" ") : p.operation.op, p.reason, t("Approval"), t("Review"), () => this.navigate("approvals"))),
       ...(standalone?.items ?? []).map(item => this.standaloneCard(item)),
     ];

@@ -159,6 +159,11 @@ test("only configured proxy can supply a valid forwarded IP", async () => {
 });
 
 test("authorization table is exhaustively checked, including private=false", () => {
+  const exclusiveV2Roles: Partial<Record<string, string>> = {
+    "execution.archive": "runtime",
+    "project-operation.start": "runtime",
+    "project-operation.request": "agent",
+  };
   expect(new Set(AUTHORIZATION_RULES.map((rule) => `${rule.role}/${rule.operation}/${rule.includePrivate}`)).size).toBe(AUTHORIZATION_RULES.length);
   for (const rule of AUTHORIZATION_RULES) {
     const actor = rule.role === null ? null : Actor.parse({ id: "act_00000000000000000000000001", name: "test", role: rule.role, created: "2026-01-01T00:00:00Z" });
@@ -166,7 +171,7 @@ test("authorization table is exhaustively checked, including private=false", () 
     expect(decision).toEqual(rule.decision);
     const expected = (PAIRING_OPERATIONS as readonly string[]).includes(rule.operation)
       ? ((rule.operation.endsWith(".join") ? rule.role === null : rule.operation === "runtime.signing-key" ? rule.role === "runtime" : rule.role === "human") ? "allow" : "deny")
-      : (V2_OPERATIONS as readonly string[]).includes(rule.operation) ? ((rule.operation === "execution.archive" ? rule.role === "runtime" : rule.role === "human" || (rule.role === "agent" && !rule.includePrivate && ["resource.read", "knowledge.ai-note", "work.read", "work.command", "execution.read"].includes(rule.operation))) ? "allow" : "deny")
+      : (V2_OPERATIONS as readonly string[]).includes(rule.operation) ? ((exclusiveV2Roles[rule.operation] ? rule.role === exclusiveV2Roles[rule.operation] : rule.role === "human" || (rule.role === "agent" && !rule.includePrivate && ["resource.read", "knowledge.ai-note", "work.read", "work.command", "execution.read"].includes(rule.operation))) ? "allow" : "deny")
       : rule.operation === "exec.privileged" && rule.role === "runtime" && !rule.includePrivate ? "needs_approval" : (RUNTIME_OPERATIONS as readonly string[]).includes(rule.operation)
       ? ((rule.operation === "runtimes" ? rule.role === "human" : rule.role === "runtime") ? "allow" : "deny")
       : (JOB_OPERATIONS as readonly string[]).includes(rule.operation) ? (rule.role === "human" || (rule.role === "agent" && ["jobs", "job.show"].includes(rule.operation)) ? "allow" : "deny")

@@ -1,3 +1,4 @@
+import { runProjectOperation } from "./project-operations.ts";
 import { runAiNote } from "./ai-notes.ts";
 import { printHelp } from "./help.ts";
 import { errorMessage, text as msg } from "./messages.ts";
@@ -115,6 +116,7 @@ async function executeCli(args: string[], options: CliOptions): Promise<number> 
     if (taskArgs[0] === "dispatch") taskArgs[0] = "continue";
     return runWork("task", taskArgs, log);
   }
+  if (args[0] === "project" && args[1] === "operation") return runProjectOperation(args.slice(2), log);
   if (args[0] === "project") return (await runWork("project", args.slice(1), log))!;
   if (args[0] === "ai-note") return runAiNote(args.slice(1), log);
   if (args[0] === "chat") return runAssistant(args.slice(1), log);

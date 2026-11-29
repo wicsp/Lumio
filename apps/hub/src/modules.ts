@@ -1,3 +1,4 @@
+import { ProjectOperations } from "./project-operations.ts";
 import { authorizeJobAccount, sameJobAccount, type JobAccountSelection } from "./job-accounts.ts";
 import { ApprovalSummaries } from "./approval-summary.ts";
 import { reviewSecurity } from "./security-review.ts";
@@ -83,6 +84,7 @@ export class BusinessModules {
   readonly workStore: SqliteWorkStore;
   readonly work: WorkService;
   readonly workCommands: WorkCommands;
+  readonly projectOperations: ProjectOperations;
   readonly assistant: WorkbenchAssistant;
   readonly assistantMain: AssistantMainConversations;
   readonly workbench: WorkbenchTools;
@@ -174,6 +176,7 @@ export class BusinessModules {
         return active[0]?.spec.id;
       },
     });
+    this.projectOperations = new ProjectOperations(store, this.work);
     this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now);
     this.resources = new Resources(this, store, config, options.authorize ?? authorize);
     this.capabilities = new Capabilities(this, store, config, options.authorize);

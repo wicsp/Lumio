@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RequestId, idOf } from "./common.ts";
+import { ProjectDeploymentApproval } from "./project-operation.ts";
 import { PlanTemplateSave, WorkTaskDispatch, WorkTaskPlanSet } from "./work.ts";
 
 /** 执行器上的高权限命令（ADR 0019 第 7 节、ADR 0020）：由执行器代一轮之内的 agent 提交，一律需要批准。 */
@@ -26,6 +27,11 @@ export const WorkCommandProposal = z.strictObject({
   }),
 });
 
+export const ProjectDeploymentProposal = z.strictObject({
+  op: z.literal("project.deploy"),
+  args: ProjectDeploymentApproval.omit({ proposal: true }),
+});
+
 export const Operation = ExecPrivileged;
 export const OPERATION_NAMES = [ExecPrivileged.shape.op.value];
 
@@ -33,6 +39,6 @@ export type Operation = z.infer<typeof Operation>;
 export type OperationName = Operation["op"];
 
 /** 提议里可以存的操作：高权限命令与 agent 的 Work 命令（ADR 0031、0032）。 */
-export const ProposalOperation = z.discriminatedUnion("op", [ExecPrivileged, WorkCommandProposal]);
+export const ProposalOperation = z.discriminatedUnion("op", [ExecPrivileged, WorkCommandProposal, ProjectDeploymentProposal]);
 export type ProposalOperation = z.infer<typeof ProposalOperation>;
 export type WorkCommandProposal = z.infer<typeof WorkCommandProposal>;

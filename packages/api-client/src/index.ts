@@ -1,3 +1,4 @@
+import { ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
@@ -221,6 +222,22 @@ export function createClient(options: { url: string; token?: string; language?: 
     undoAssistantTool(tool: string, request_id: string) { return request(`/v2/assistant/tools/${validate(idOf("tool"), tool)}/undo`, {}, WorkCommandResult, { request_id: validate(RequestId, request_id) }); },
     workAttention() { return request("/v2/work/attention", {}, WorkAttention.array()); },
     workCommand(input: WorkCommandRequest) { return request("/v2/work/commands", {}, WorkCommandResult, validate(WorkCommandRequest, input)); },
+    projectOperationSettings(project: string) {
+      return request(`/v2/work/projects/${validate(idOf("prj"), project)}/operations`, {}, ProjectOperationSettings);
+    },
+    updateProjectOperationSettings(project: string, input: ProjectOperationPolicyUpdate) {
+      return request(`/v2/work/projects/${validate(idOf("prj"), project)}/operations`, {}, ProjectOperationSettings,
+        validate(ProjectOperationPolicyUpdate, input), "PUT");
+    },
+    requestProjectOperation(input: ProjectOperationRequest) {
+      return request("/v2/work/project-operations", {}, ProjectOperationReceipt, validate(ProjectOperationRequest, input));
+    },
+    projectOperationReceipt(id: string) {
+      return request(`/v2/work/project-operations/${encodeURIComponent(validate(RequestId, id))}`, {}, ProjectOperationReceipt);
+    },
+    projectDeployment(proposal: string) {
+      return request(`/v2/work/project-deployments/${validate(idOf("prop"), proposal)}`, {}, ProjectDeploymentView);
+    },
     workPlanTemplates() { return request("/v2/work/plan-templates", {}, PlanTemplate.array()); },
     saveWorkPlanTemplate(args: Extract<WorkCommand, { op: "work.plan_template.save" }>["args"], request_id: string) {
       return request("/v2/work/commands", {}, WorkCommandResult, validate(WorkCommandRequest, { request_id, operation: { op: "work.plan_template.save", args } }));

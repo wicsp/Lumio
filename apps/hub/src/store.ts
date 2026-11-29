@@ -233,7 +233,7 @@ export class HubStore {
     return this.db.transaction(() => {
       // 内容相同的待批准提议只保留一个（按完整操作比较，与操作种类无关）。
       const duplicate = this.proposals("pending").find((p) => p.author === author && JSON.stringify(p.operation) === JSON.stringify(operation));
-      if (duplicate) throw new HubError("CONFLICT", { key: "store.an_identical_proposal_is_already_pending", args: [] }, { ...(operation.op !== "work.command" ? { operation } : {}), proposal: duplicate.id });
+      if (duplicate) throw new HubError("CONFLICT", { key: "store.an_identical_proposal_is_already_pending", args: [] }, { ...(operation.op === "exec.privileged" ? { operation } : {}), proposal: duplicate.id });
       const now = new Date();
       const proposal = Proposal.parse({ id: newId("prop", now, randomBytes), operation, reason, author, status: "pending", created: now.toISOString() });
       this.db.query("INSERT INTO proposals(id,operation,reason,author,status,created) VALUES (?, ?, ?, ?, ?, ?)")

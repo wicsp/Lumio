@@ -67,6 +67,12 @@ export const V2_ROUTES = [
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/tools$/, path: "/v2/assistant/conversations/<id>/tools" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/messages$/, path: "/v2/assistant/conversations/<id>/messages" },
   { operation: "assistant.undo", method: "POST", pattern: /^\/v2\/assistant\/tools\/(tool_[0-9A-HJKMNP-TV-Z]{26})\/undo$/, path: "/v2/assistant/tools/<id>/undo" },
+  ...(["GET", "PUT"] as const).map(method => ({ operation: "project-operation.policy" as const, method,
+    pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/operations$/, path: "/v2/work/projects/<id>/operations" })),
+  { operation: "project-operation.request", method: "POST", pattern: /^\/v2\/work\/project-operations$/, path: "/v2/work/project-operations" },
+  { operation: "project-operation.request", method: "GET", pattern: /^\/v2\/work\/project-operations\/([A-Za-z0-9._:-]{16,128})$/, path: "/v2/work/project-operations/<id>" },
+  { operation: "project-operation.policy", method: "GET", pattern: /^\/v2\/work\/project-deployments\/(prop_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/work/project-deployments/<id>" },
+  { operation: "project-operation.start", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/start$/, path: "/v2/runtime/project-operations/start" },
   { operation: "work.read", method: "GET", pattern: /^\/v2\/work\/attention$/, path: "/v2/work/attention" },
   { operation: "work.plan_templates.read", method: "GET", pattern: /^\/v2\/work\/plan-templates$/, path: "/v2/work/plan-templates" },
   { operation: "assistant.memory.read", method: "GET", pattern: /^\/v2\/assistant\/memories$/, path: "/v2/assistant/memories" },
@@ -120,6 +126,19 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   }).immediate();
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if (route.operation === "project-operation.policy") {
+      const project = route.pattern.exec(new URL(request.url).pathname)![1]!;
+      if (route.path.includes("project-deployments")) return Response.json(modules.projectOperations.deployment(project, identity, now));
+      return Response.json(route.method === "PUT" ? modules.projectOperations.savePolicy(project, await json(request), identity, now)
+        : modules.projectOperations.settings(project, identity, now));
+    }
+    if (route.operation === "project-operation.request") {
+      const id = route.pattern.exec(new URL(request.url).pathname)?.[1];
+      const result = route.method === "POST" ? modules.projectOperations.request(await json(request), identity, now)
+        : modules.projectOperations.read(id!, identity);
+      return Response.json(result);
+    }
+    if (route.operation === "project-operation.start") return Response.json(modules.projectOperations.start(await json(request), identity, now));
     if (route.operation === "personal.read" || route.operation === "personal.command") {
       const personal = modules.personal;
       if (identity.actor.role !== "human" || !personal || personal.owner !== identity.actor.id) {

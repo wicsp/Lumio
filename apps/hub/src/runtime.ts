@@ -1,3 +1,4 @@
+import { PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
 import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, JobResult, RuntimeAck, RuntimeHeartbeat, RuntimeInfo, RuntimeRegistration, RuntimeSync, type Job } from "@lumio/schema";
 import { Jobs, type RoutineHooks } from "./jobs.ts";
 import type { authorize } from "./authorize.ts";
@@ -59,6 +60,7 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const managedRoutines = runtime?.registration.features?.includes(AGENT_ADMISSION_FEATURE) === true && features.includes(AGENT_ADMISSION_FEATURE);
       const sync = jobs.sync(identity.actor.id, heartbeat, now, {
         eligible: job => (!job.spec.worktree || runtime?.registration.features?.includes(PROJECT_WORKTREE_FEATURE) === true && features.includes(PROJECT_WORKTREE_FEATURE))
+          && (job.spec.run.kind !== "project-operation" || features.includes(PROJECT_OPERATIONS_FEATURE))
           && (features.includes(JOB_ACCOUNT_FEATURE) || !store.jobActivity.account(job.spec.id)),
         project: store.projectForJob,
         limit: store.projectConcurrency,
