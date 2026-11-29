@@ -1,5 +1,6 @@
 import { AssistantError, type AssistantModel } from "@lumio/assistant";
 import { AssistantModelRequest, AssistantModelResponse } from "@lumio/schema";
+import { DEEPSEEK_ORIGIN, WEB_SEARCH_TOOL, deepSeekCitationLinks, deepSeekWebSearchInstructions, searchDeepSeekWeb } from "./assistant-web-search.ts";
 
 export interface ModelConfiguration {
   baseUrl: string;
@@ -28,7 +29,6 @@ const object = (value: unknown): Record<string, unknown> => {
 interface Call { id: string; name: string; arguments: string }
 const MAX_BYTES = 4 * 1024 * 1024;
 const DEEPSEEK_IMAGE_MODELS = new Set(["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]);
-const DEEPSEEK_ORIGIN = "https://api.deepseek.com";
 
 /** Legacy requests keep their prior non-thinking default; Profiles explicitly opt in. */
 export function modelRequestOptions(baseUrl:string,input?:Pick<AssistantModelRequest,"thinking"|"reasoning_effort">):Record<string,unknown>{
@@ -55,79 +55,50 @@ export class ChatCompletionsModel implements AssistantModel {
   supportsImages(model = this.config.model): boolean {
     return new URL(this.config.baseUrl).origin === DEEPSEEK_ORIGIN && DEEPSEEK_IMAGE_MODELS.has(model);
   }
-  async searchWeb(query: string, turnSignal?: AbortSignal) {
-    if (new URL(this.config.baseUrl).origin !== DEEPSEEK_ORIGIN) {
-      throw new AssistantError("INVALID", { key: "assistant.web-search.unavailable", args: [] });
-    }
-    const key = this.config.credential();
-    if (!key) throw new AssistantError("INVALID", { key: "assistant.web-search.unavailable", args: [] });
-    const count = 5;
-    const timeout = AbortSignal.timeout(15_000);
-    const signal = turnSignal ? AbortSignal.any([turnSignal, timeout]) : timeout;
-    let response: Response | undefined;
-    try {
-      response = await this.fetcher(`${DEEPSEEK_ORIGIN}/v1/tools/search`, {
-        method: "POST", redirect: "error", signal,
-        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ query, count }),
-      });
-      if (!response.ok) throw new AssistantError("INVALID", { key: "assistant.web-search.rejected", args: [response.status] });
-      if (!response.body) throw invalid();
-      // Enforce a size limit even if the provider omits Content-Length.
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      try {
-        for (;;) {
-          const part = await reader.read();
-          if (part.done) break;
-          bytes += part.value.byteLength;
-          if (bytes > 256 * 1024) throw invalid();
-          chunks.push(part.value);
-        }
-      } finally { reader.releaseLock(); }
-      const result = object(JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")));
-      if (!Array.isArray(result.results)) throw invalid();
-      return { results: result.results.slice(0, count).flatMap((value: unknown) => {
-        const item = object(value);
-        if (typeof item.url !== "string" || typeof item.title !== "string" || typeof item.snippet !== "string") throw invalid();
-        const url = URL.parse(item.url);
-        if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.href.length > 2048) return [];
-        const excerpt = typeof item.summary === "string" && item.summary.trim() ? item.summary : item.snippet;
-        return [{ url: url.href, title: item.title.slice(0, 240), excerpt: excerpt.slice(0, 1000),
-          ...(typeof item.date === "string" ? { published_at: item.date.slice(0, 40) } : {}) }];
-      }) };
-    } catch (cause) {
-      turnSignal?.throwIfAborted();
-      if (cause instanceof AssistantError && cause.params.key === "assistant.web-search.rejected") throw cause;
-      throw new AssistantError("INVALID", { key: "assistant.web-search.failed", args: [] });
-    } finally { await response?.body?.cancel().catch(() => {}); }
+  searchWeb(query: string, signal?: AbortSignal) {
+    const key = new URL(this.config.baseUrl).origin === DEEPSEEK_ORIGIN ? this.config.credential() : undefined;
+    return searchDeepSeekWeb(query, key, this.fetcher, signal);
   }
   async complete(raw: AssistantModelRequest, options: Parameters<AssistantModel["complete"]>[1]): Promise<AssistantModelResponse> {
     const input = AssistantModelRequest.parse(raw);
     const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(120_000)]);
     const url = new URL(this.config.baseUrl);
-    const showReasoning = url.origin === "https://api.deepseek.com" && input.thinking === "on";
+    const model = input.model ?? this.config.model;
+    const officialDeepSeek = url.origin === DEEPSEEK_ORIGIN;
+    const showReasoning = officialDeepSeek && input.thinking === "on";
+    // The foreground tool catalog controls whether this request may search at all.
+    const nativeSearch = officialDeepSeek && model === "deepseek-flash" && input.tools.some(tool => tool.name === WEB_SEARCH_TOOL);
+    const functions = nativeSearch ? input.tools.filter(tool => tool.name !== WEB_SEARCH_TOOL) : input.tools;
+    const tools = [
+      ...functions.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })),
+      ...(nativeSearch ? [{ type: "deepseek_web_search" }] : []),
+    ];
+    const allowedCalls = new Set(functions.map(tool => tool.name));
     const images = options.screenImages ?? [];
     const screenMessage = images.length && this.supportsImages(input.model)
       ? input.messages.findLastIndex(message => message.role === "user") : -1;
     let response: Response | undefined;
     try {
       const key = this.config.credential();
+      const messages = input.messages.map((message, index) => ({
+        role: message.role,
+        content: index === screenMessage ? [
+          { type: "text", text: message.content },
+          ...images.map(url => ({ type: "image_url", image_url: { url } })),
+        ] : message.content,
+        ...message.continuation,
+        ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),
+        ...(message.tool_calls?.length ? { tool_calls: message.tool_calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })) } : {}),
+      }));
+      if (nativeSearch) {
+        const system = messages[0];
+        if (system?.role === "system" && typeof system.content === "string") system.content += `\n\n${deepSeekWebSearchInstructions}`;
+        else messages.unshift({ role: "system", content: deepSeekWebSearchInstructions });
+      }
       response = await this.fetcher(`${this.config.baseUrl}/chat/completions`, { method: "POST", redirect: "error", signal,
         headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-        body: JSON.stringify({ model: input.model ?? this.config.model, stream: true, ...modelRequestOptions(this.config.baseUrl,input),
-          messages: input.messages.map((message, index) => ({
-            role: message.role,
-            content: index === screenMessage ? [
-              { type: "text", text: message.content },
-              ...images.map(url => ({ type: "image_url", image_url: { url } })),
-            ] : message.content,
-            ...message.continuation,
-            ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),
-            ...(message.tool_calls?.length ? { tool_calls: message.tool_calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })) } : {}),
-          })),
-          ...(input.tools.length ? { tools: input.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })) } : {}),
+        body: JSON.stringify({ model, stream: true, ...modelRequestOptions(this.config.baseUrl, input), messages,
+          ...(tools.length ? { tools } : {}),
         }),
       });
       if (!response.ok) throw rejected(response.status);
@@ -144,9 +115,10 @@ export class ChatCompletionsModel implements AssistantModel {
         if (!response.headers.get("content-type")?.includes("text/event-stream")) {
           let text = "", part: string | undefined;
           while ((part = await read()) !== undefined) text += part;
-          return this.json(JSON.parse(text), input, options.token);
+          return this.json(JSON.parse(text), allowedCalls, options.token, nativeSearch);
         }
         let buffer = "", data: string[] = [], content = "", finish: string | undefined, done = false;
+        let annotations: unknown;
         const calls = new Map<number, Call>();
         const continuation:NonNullable<AssistantModelResponse["continuation"]>={};
         const event = () => {
@@ -168,6 +140,12 @@ export class ChatCompletionsModel implements AssistantModel {
             if (typeof fragment !== "string") throw invalid();
             continuation[key] = (continuation[key] ?? "") + fragment;
             if (key === "reasoning_content" && fragment && showReasoning) options.reasoning?.(fragment);
+          }
+          if (nativeSearch) {
+            // The streamed thinking spans all search steps. Only the final step belongs to reasoning_content in history.
+            const progress = choice.server_tool_event as { type?: string } | undefined;
+            if (showReasoning && progress?.type === "step_reasoning_done") continuation.reasoning_content = "";
+            if (delta.annotations !== undefined) annotations = delta.annotations;
           }
           if (delta.content !== undefined && delta.content !== null) {
             if (typeof delta.content !== "string") throw invalid();
@@ -203,7 +181,10 @@ export class ChatCompletionsModel implements AssistantModel {
           }
         }
         if (buffer.trim() || data.length || !done) throw invalid();
-        return {...this.result(content, [...calls.entries()].sort(([a], [b]) => a - b).map(([, value]) => value), finish, input),...(Object.keys(continuation).length?{continuation}:{})};
+        const sources = content.trim() ? deepSeekCitationLinks(annotations) : "";
+        const result = this.result(content + sources, [...calls.entries()].sort(([a], [b]) => a - b).map(([, value]) => value), finish, allowedCalls);
+        if (sources) options.token(sources);
+        return { ...result, ...(Object.keys(continuation).length ? { continuation } : {}) };
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     } catch (cause) {
       if (cause instanceof AssistantError) throw cause;
@@ -211,7 +192,7 @@ export class ChatCompletionsModel implements AssistantModel {
       throw new AssistantError("INTERNAL", { key: "assistant-model.could_not_connect_to_the_model_service_or_parse_its_response_check_c", args: [] });
     } finally { if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {}); }
   }
-  private json(raw: unknown, input: AssistantModelRequest, token: (text: string) => void): AssistantModelResponse {
+  private json(raw: unknown, allowedCalls: ReadonlySet<string>, token: (text: string) => void, nativeSearch: boolean): AssistantModelResponse {
     const body = object(raw);
     if (!Array.isArray(body.choices) || body.choices.length !== 1) throw invalid();
     const choice = object(body.choices[0]), message = object(choice.message);
@@ -220,20 +201,21 @@ export class ChatCompletionsModel implements AssistantModel {
     if (typeof content !== "string") throw invalid();
     const rawCalls = message.tool_calls ?? [];
     if (!Array.isArray(rawCalls)) throw invalid();
-    const result = this.result(content, rawCalls.map(raw => {
+    const sources = nativeSearch && content.trim() ? deepSeekCitationLinks(message.annotations) : "";
+    const result = this.result(content + sources, rawCalls.map(raw => {
       const call = object(raw), fn = object(call.function);
       if (call.type !== "function" || typeof call.id !== "string" || typeof fn.name !== "string" || typeof fn.arguments !== "string") throw invalid();
       return { id: call.id, name: fn.name, arguments: fn.arguments };
-    }), choice.finish_reason, input);
-    if (content) token(content);
+    }), choice.finish_reason, allowedCalls);
+    if (result.content) token(result.content);
     const continuation:NonNullable<AssistantModelResponse["continuation"]>={};for(const key of ["reasoning_content","encrypted_content"] as const){if(message[key]!==undefined){if(message[key]!==null&&typeof message[key]!=="string")throw invalid();continuation[key]=message[key] as string|null;}}
     return {...result,...(Object.keys(continuation).length?{continuation}:{})};
   }
-  private result(content: string, calls: Call[], finish: unknown, input: AssistantModelRequest): AssistantModelResponse {
+  private result(content: string, calls: Call[], finish: unknown, allowedCalls: ReadonlySet<string>): AssistantModelResponse {
     if ((calls.length ? finish !== "tool_calls" : finish !== "stop") || calls.length > 16) throw invalid();
     const ids = new Set<string>();
     return AssistantModelResponse.parse({ content, tool_calls: calls.map(call => {
-      if (!call.id || ids.has(call.id) || !input.tools.some(tool => tool.name === call.name)) throw invalid();
+      if (!call.id || ids.has(call.id) || !allowedCalls.has(call.name)) throw invalid();
       ids.add(call.id); const args = object(JSON.parse(call.arguments));
       return { id: call.id, name: call.name, args };
     }) });

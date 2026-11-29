@@ -57,7 +57,9 @@ lumio chat '接着讨论' --conversation conv_01J9Z3K8M2N4P6Q8R0S2T4V6W8 --strea
 
 ### 联网搜索
 
-当前对话选用 `https://api.deepseek.com`（也可带 `/v1`）并配置 API 密钥时，可以直接请助手搜索公开网页，例如「联网查一下 Bun 最近一次稳定版的发布日期，附上官方链接」。Hub 用当前连接的密钥调用独立搜索端点，搜索请求只发精简查询词和条数。助手可以结合搜索结果和其他聊天工具作答，并附上来源链接。搜索按 DeepSeek 的独立 API 规则计费。 [DeepSeek 搜索说明](https://api-docs.deepseek.com/guides/search/)
+当前对话选用 `https://api.deepseek.com`（也可带 `/v1`）并配置 API 密钥时，可以直接请助手搜索公开网页，例如「联网查一下 Bun 最近一次稳定版的发布日期，附上官方链接」。官方 `deepseek-flash` 的主对话和普通对话默认使用内置 Web Search，返回的来源链接随回复展示。 [DeepSeek 内置联网工具](https://api-docs.deepseek.com/guides/web_tools/)
+
+官方 `deepseek-v4-pro` 的内置 `web_search` 由 Responses API 提供。Lumio 的兼容聊天走 Chat Completions，选用官方 Pro 时仍可通过 Hub 的独立搜索工具查网页。独立搜索复用当前连接密钥，按独立 API 规则计费。 [Pro 的内置搜索](https://api-docs.deepseek.com/guides/responses_api/#tools) · [独立搜索计费](https://api-docs.deepseek.com/guides/search/#billing)
 
 ## 显式记忆
 
