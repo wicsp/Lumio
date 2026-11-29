@@ -2,8 +2,8 @@
  * 浏览器会话（ADR 0026）：请求会话持有令牌；保存与恢复由 App 负责。登出或 401 时中止所有未完成请求。
  */
 import { ApiClientError, createClient } from "@lumio/api-client";
-import { ApiError, PersonalChatResult, PersonalCommandResult, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalView } from "@lumio/schema";
-import type { AssistantConfigUpdate, AssistantConfigView, AssistantToolCall, SpeechBinding, SpeechBindingUpdate, SpeechVocabulary, SpeechVocabularyUpdate, WorkAttention, PersonalChatRequest, PersonalProposalDecision, PersonalTodoStatusCommand } from "@lumio/schema";
+import { ApiError, PersonalAssistantReceipts, PersonalCommandResult, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalSettings, PersonalView } from "@lumio/schema";
+import type { AssistantConfigUpdate, AssistantConfigView, AssistantToolCall, SpeechBinding, SpeechBindingUpdate, SpeechVocabulary, SpeechVocabularyUpdate, WorkAttention, PersonalProposalDecision, PersonalTodoStatusCommand } from "@lumio/schema";
 import { acceptLanguage, t } from "./i18n.ts";
 
 /**
@@ -39,7 +39,9 @@ export interface HubExtras {
   saveAssistantConfig(update: AssistantConfigUpdate): Promise<AssistantConfigView>;
   clearAssistantConfig(): Promise<AssistantConfigView>;
   personalView?(): Promise<ReturnType<typeof PersonalView.parse> | undefined>;
-  personalChat?(request: PersonalChatRequest): Promise<PersonalChatResult>;
+  personalSettings?(): Promise<PersonalSettings | undefined>;
+  setPersonalSettings?(settings: PersonalSettings): Promise<PersonalSettings>;
+  personalReceipts?(): Promise<ReturnType<typeof PersonalAssistantReceipts.parse>>;
   personalDecide?(request: ReturnType<typeof PersonalProposalDecision.parse>): Promise<PersonalProposal>;
   personalJournal?(request: ReturnType<typeof PersonalJournalCommand.parse>): Promise<PersonalJournalEntry>;
   personalTodoStatus?(request: ReturnType<typeof PersonalTodoStatusCommand.parse>): Promise<ReturnType<typeof PersonalCommandResult.parse>>;
@@ -93,7 +95,15 @@ export function createSession(token: string | undefined, onUnauthorized: () => v
       if (missing(cause)) return undefined;
       throw cause;
     }),
-    personalChat: request => jsonRequest("/v2/personal/chat", "POST", request).then(PersonalChatResult.parse),
+    personalSettings: () => jsonRequest("/v2/personal/settings").then(PersonalSettings.parse).catch(cause => {
+      if (missing(cause)) return undefined;
+      throw cause;
+    }),
+    setPersonalSettings: settings => jsonRequest("/v2/personal/settings", "PUT", settings).then(PersonalSettings.parse),
+    personalReceipts: () => jsonRequest("/v2/personal/receipts").then(PersonalAssistantReceipts.parse).catch(cause => {
+      if (missing(cause)) return [];
+      throw cause;
+    }),
     personalDecide: request => jsonRequest("/v2/personal/decisions", "POST", request).then(PersonalProposal.parse),
     personalJournal: request => jsonRequest("/v2/personal/journal", "POST", request).then(PersonalJournalEntry.parse),
     personalTodoStatus: request => jsonRequest("/v2/personal/todo-status", "POST", request).then(PersonalCommandResult.parse),

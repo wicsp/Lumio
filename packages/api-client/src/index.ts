@@ -47,7 +47,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     if (status === undefined) { try { error.hubUrl = new URL(base).origin; } catch { /* invalid URL */ } }
     return error;
   }
-  async function request<T>(path: string, params: Record<string, string>, schema: { parse(value: unknown): T }, body?: unknown, method?: string, signal?: AbortSignal): Promise<T> {
+  async function request<T>(path: string, params: Record<string, string>, schema: { parse(value: unknown): T }, body?: unknown, method?: string, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
     let status: number | undefined;
     try {
       const url = new URL(`${base}${path}`);
@@ -55,7 +55,7 @@ export function createClient(options: { url: string; token?: string; language?: 
       const multipart = body instanceof FormData ? body : undefined;
       const response = await fetcher(url, {
         method: method ?? (body === undefined ? "GET" : "POST"),
-        headers: { ...(options.language ? { "Accept-Language": options.language } : {}), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}), ...(body === undefined || multipart ? {} : { "Content-Type": "application/json" }) },
+        headers: { ...(options.language ? { "Accept-Language": options.language } : {}), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}), ...(body === undefined || multipart ? {} : { "Content-Type": "application/json" }), ...extraHeaders },
         ...(body === undefined ? {} : { body: multipart ?? JSON.stringify(body) }), ...(signal ? { signal } : {}), redirect: "error",
       });
       status = response.status;
@@ -271,7 +271,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     explorationCommand(input: ExplorationCommand) { return request("/v2/explorations/commands", {}, Exploration, validate(ExplorationCommand, input)); },
     /** 主对话（ADR 0059，A1-3）：幂等，没有时由 Hub 创建。 */
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
-    assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input)); },
+    assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input), undefined, undefined, { "X-Lumio-Personal-Receipts": "1" }); },
     conversations() { return request("/v2/assistant/conversations", {}, AssistantConversation.array()); },
     conversation(id: string) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}`, {}, AssistantConversationDetail); },
     conversationMessages(id: string, query: AssistantMessagePageQuery = {}) {
@@ -287,7 +287,7 @@ export function createClient(options: { url: string; token?: string; language?: 
       try {
         const response = await fetcher(`${base}/v2/assistant/chat`, { method: "POST", redirect: "error", signal,
           headers: { ...(options.language ? { "Accept-Language": options.language } : {}), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
-            ...(progress ? { "X-Lumio-Assistant-Progress": "1" } : {}), "Content-Type": "application/json", Accept: "application/x-ndjson" }, body: JSON.stringify(payload) });
+            ...(progress ? { "X-Lumio-Assistant-Progress": "1" } : {}), "X-Lumio-Personal-Receipts": "1", "Content-Type": "application/json", Accept: "application/x-ndjson" }, body: JSON.stringify(payload) });
         status = response.status;
         if (!response.ok) throw new ApiClientError(ApiError.parse(await response.json()).error, response.status);
         if (!response.body) throw new Error("missing stream");

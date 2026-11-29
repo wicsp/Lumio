@@ -47,6 +47,15 @@ final class SpeechTests: XCTestCase {
         XCTAssertEqual(stream.reply, "Synthetic reply")
     }
 
+    func testPersonalReceiptsDistinguishApprovalFromCalendarSync() throws {
+        var stream = AssistantStream()
+        XCTAssertTrue(try stream.read(#"{"type":"personal","receipt":{"operation":{"args":{"title":"Slides"}},"result":{"status":"pending_sync"}}}"#))
+        XCTAssertFalse(stream.needsApproval)
+        XCTAssertTrue(try stream.read(#"{"type":"personal","receipt":{"operation":{"args":{"title":"Seminar"}},"result":{"status":"pending_approval"}}}"#))
+        XCTAssertTrue(stream.needsApproval)
+        XCTAssertEqual(stream.personalUpdates, ["Slides · 待日历同步", "Seminar · 待批准"])
+    }
+
     func testStartFixture() throws {
         let start = SpeechStartFrame(token: "synthetic-paired-desktop", requestID: "20000000-0000-4000-8000-000000000002")
         let encoder = JSONEncoder()

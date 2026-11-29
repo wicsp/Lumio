@@ -175,6 +175,11 @@ export class Inbox {
     return result;
   }
 
+  ownsSavedGlance(owner: string, capture: string, glance: string): boolean {
+    const { capture: saved } = this.state.get(capture, owner);
+    return saved.glance === glance && saved.triage !== "discard";
+  }
+
   private glanceTitle(glance: Glance): string {
     const window = glance.window_title?.trim();
     const detail = (glance.pointing.text ?? windowText(glance)).replace(/\s+/g, " ").trim().slice(0, 65);

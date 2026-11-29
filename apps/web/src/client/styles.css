@@ -2005,11 +2005,9 @@ body:has(.dock-launcher:not([hidden])) .pane:not([hidden]) .thread-dock:not([hid
 .personal-title, .personal-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .personal-title { justify-content: space-between; }
 .personal-title h2 { font-size: var(--fs-xl); }
-.personal-chat { margin-block: 16px 32px; }
-.personal-chat textarea { display: block; resize: vertical; margin-block: 8px; }
-.personal-chat details { margin-block: 12px; }
-.personal-chat input { flex: 1 1 160px; }
-.personal-chat label { font-weight: 600; }
+.personal-layout > .personal-actions { margin-block: 16px; }
+.personal-actions form { margin-block-start: 8px; }
+.personal-write-setting { margin-block-end: 16px; }
 .personal-history { white-space: pre-wrap; overflow-wrap: anywhere; }
 .personal-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 24px; }
 .personal-card { display: grid; align-content: start; gap: 12px; min-width: 0; overflow-wrap: anywhere; }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import {
-  CAPABILITIES, CONTRACTS, Operation, PERSONAL_CAPABILITIES, PersonalCommand, PersonalCommandProposal,
+  AssistantChatRequest, AssistantEvent, CAPABILITIES, CONTRACTS, Operation, PERSONAL_CAPABILITIES, PersonalCommand, PersonalCommandProposal,
   PersonalCommandResult, PersonalDateTime, PersonalEvent, PersonalEventCreateArgs, PersonalEventListArgs,
   PersonalEventListResult, PersonalEventUpdateArgs, PersonalJournalCreateArgs, PersonalJournalEntry,
   PersonalJournalListArgs, PersonalTodo, PersonalTodoCreateArgs, PersonalTodoStatusCommand, PersonalTodoUpdateArgs,
@@ -20,6 +20,20 @@ const request_id = "personal-test-001";
 const timezone = "Asia/Singapore";
 const start = "2026-11-19T18:00:00+08:00";
 const end = "2026-11-19T11:00:00Z";
+
+test("unified chat binds capture context and literal owner-selected write settings", () => {
+  const request = { request_id, conversation, message: "Handle the notice" };
+  const glance = `gln_${suffix}`, capture = `cap_${suffix}`;
+  expect(AssistantChatRequest.safeParse({ ...request, glance, capture }).success).toBe(true);
+  expect(AssistantChatRequest.safeParse({ ...request, capture }).success).toBe(false);
+  expect(AssistantChatRequest.safeParse({ ...request, focus: {}, glance, capture }).success).toBe(false);
+  expect(AssistantChatRequest.safeParse({ ...request, personal_edit: { id: event, revision: 1 } }).success).toBe(true);
+  expect(AssistantChatRequest.safeParse({ ...request, personal_edit: { id: journal, revision: 1 } }).success).toBe(false);
+  expect(CONTRACTS["personal-settings"].safeParse({ automatic_writes: "true" }).success).toBe(false);
+  expect(AssistantEvent.safeParse({ type: "personal", turn: `turn_${suffix}`, receipt: {
+    operation: { op: "personal.todo.create", args: { title: "Slides" } }, result: { status: "pending_sync", request_id },
+  } }).success).toBe(true);
+});
 const range = { start, end, timezone };
 const dateRange = { start: "2026-11-19", end: "2026-11-20", timezone };
 const occurred = { kind: "date", date: "2026-11-19" } as const;

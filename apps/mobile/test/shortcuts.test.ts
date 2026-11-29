@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AssistantChatRequest, CaptureCreate, ClientJoinRequest, IPhoneShortcutPairing, GLANCE_LIMITS, GlanceCreate, RequestId } from "@lumio/schema";
 import { toPlist } from "../src/plist.ts";
-import { askShortcut, saveShortcut, CONFIG_PATH, PAIR_SHORTCUT_NAME, SHORTCUT_REVISION } from "../src/shortcuts.ts";
+import { askShortcut, processShortcut, saveShortcut, CONFIG_PATH, PAIR_SHORTCUT_NAME, SHORTCUT_REVISION } from "../src/shortcuts.ts";
 import type { Action, Workflow } from "../src/workflow.ts";
 
 /**
@@ -24,7 +24,7 @@ const screenshot = new File(["synthetic screenshot"], "Screenshot.jpg", { type: 
 
 class Exit extends Error {}
 
-function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail?: string; input?: string; configLanguage?: string; chatMode?: "note-only" | "empty" | "reply-error" | "save-error" } = {}) {
+function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail?: string; input?: string; configLanguage?: string; personalSummary?: string; chatMode?: "note-only" | "empty" | "reply-error" | "save-error" } = {}) {
   const outputs = new Map<string, Value>();
   const variables = new Map<string, Value>();
   const requests: Request[] = [];
@@ -92,7 +92,7 @@ function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail
         : { id: IDS.turn, idea: IDS.idea, ...(options.chatMode === "reply-error" ? { error: "合成模型错误" } : {}) };
       const messages = options.chatMode === "empty" ? [] : [{ role: "user", content: "问" },
         ...(!options.chatMode ? [{ role: "assistant", content: "合成回答" }] : [])];
-      return { turn, messages };
+      return { turn, messages, personal_summary: options.personalSummary };
     }
     if (path === "/v2/setup/client/join") return { actor: "act_01ARZ3NDEKTSV4RRFFQ69G5FAV", token: env.token };
     throw new Error(`未模拟的路径 ${path}`);
@@ -195,6 +195,18 @@ function checkGlance(request: Request) {
 }
 
 describe("iPhone 快捷指令", () => {
+  test("收藏并处理：把已收藏的通知送到主对话并呈现回执", () => {
+    const { requests, shown } = run(processShortcut(), { personalSummary: "组会 · 待日历同步" });
+    expect(requests.map(request => new URL(request.url).pathname)).toEqual([
+      "/v2/glances", "/v2/inbox/captures", "/v2/assistant/main", "/v2/assistant/chat",
+    ]);
+    expect(AssistantChatRequest.parse(requests[3]!.body)).toMatchObject({
+      request_id: `capture-${IDS.capture}`, conversation: IDS.conversation, glance: IDS.glance, capture: IDS.capture,
+    });
+    expect(requests[3]!.headers["X-Lumio-Personal-Receipts"]).toBe("1");
+    expect(shown).toEqual(["合成回答\n\n组会 · 待日历同步"]);
+    expect(run(processShortcut(), { chatMode: "reply-error" }).shown).toEqual(["已收藏\n\n合成模型错误"]);
+  });
   test("收藏：上传所见后用它建捕获", () => {
     const { requests, notifications } = run(saveShortcut());
     expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/v2/glances", "/v2/inbox/captures"]);

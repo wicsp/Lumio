@@ -133,8 +133,10 @@ public struct CaptureRequest: Codable {
 public struct ChatRequest: Codable {
     public let request_id: String, conversation: String, message: String, glance: String
     public let record_idea: Bool?
-    public init(conversation: String, message: String, glance: String, requestID: String = UUID().uuidString, recordIdea: Bool? = nil) {
+    public let capture: String?
+    public init(conversation: String, message: String, glance: String, requestID: String = UUID().uuidString, recordIdea: Bool? = nil, capture: String? = nil) {
         request_id = requestID; self.conversation = conversation; self.message = message; self.glance = glance; record_idea = recordIdea
+        self.capture = capture
     }
 }
 

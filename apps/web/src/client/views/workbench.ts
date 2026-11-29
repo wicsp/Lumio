@@ -373,7 +373,7 @@ export class WorkbenchView {
     else if (section === "execution") pane = new ExecutionPane(target, client, this.session.hub, id, navigate, changed);
     else if (section === "assistant") pane = new AssistantPane(target, client, this.session.hub, navigate, id);
     else if (section === "trash") pane = new TrashPane(target, client, navigate, changed);
-    else if (section === "personal") pane = new PersonalPane(target, this.session.hub);
+    else if (section === "personal") pane = new PersonalPane(target, this.session.hub, (context, label) => this.dock.openPersonal(context, label));
     else if (section === "inbox") pane = new InboxPane(target, client, navigate, changed);
     else pane = new ApprovalsPane(target, client, changed, navigate);
     return { target, pane };

@@ -1,4 +1,5 @@
 import { NativeSessionPanel } from "../native-session.ts";
+import { personalReceiptLabel } from "./personal.ts";
 import { assistantProfiles, loadAssistantDefault, mainProfile } from "../assistant-profile.ts";
 
 /** 「默认」选项：发送时不带 Profile，由 Hub 按账号默认解析，之后改默认也跟着变（ADR 0083）。 */
@@ -496,8 +497,16 @@ export class AssistantPane {
       } finally { this.setBusy(false); }
       return;
     }
+    let conversation = this.current;
+    if (!conversation) {
+      this.setBusy(true);
+      try { conversation = (await this.client.assistantMain(newRequestId("main"))).conversation; }
+      catch (error) { if (this.active) clear(this.notice, failure(errorText(error))); return; }
+      finally { this.setBusy(false); }
+      if (!this.active || generation !== this.generation) return;
+    }
     const input: Omit<AssistantChatRequest, "request_id"> = {
-      ...(useDefault ? {} : { profile: selected.id }), conversation: this.current, message: this.text.value.trim(),
+      ...(useDefault ? {} : { profile: selected.id }), conversation, message: this.text.value.trim(),
       ...(selected.engine === "codex" ? this.native.settings() : {
         ...(this.apiModel.value && this.apiModel.value !== selected.model ? { model: this.apiModel.value } : {}),
         ...(this.apiEffort.value ? { effort: this.apiEffort.value } : {}),
@@ -553,11 +562,14 @@ export class AssistantPane {
         }
         else if (event.type === "tool") {
           progress.finish();
+          if (event.tool.name.startsWith("personal_")) continue;
           const view = toolCallView(event.tool, this.client, this.navigate);
           const previous = shown.get(event.tool.id);
           if (previous) previous.replaceWith(view); else tools.append(view);
           shown.set(event.tool.id, view);
         }
+        else if (event.type === "personal") tools.append(h("button", { type: "button", class: "btn btn-small",
+          onclick: () => void this.navigate("personal") }, personalReceiptLabel(event.receipt)));
         else if (event.type === "result") { complete = true; this.current = event.messages[0]?.conversation ?? this.current; }
         else if(event.type==="error")clear(this.notice, failure(event.error));
         const nearBottom = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 120;

@@ -35,7 +35,9 @@ export async function runAssistant(args: string[], log: (line: string) => void):
   }
   const message = positionals.join(" ").trim();
   if (!message) throw new Error(msg("assistant.usage_lumio_chat_message_conversation_id_model_model_json_stream_lum"));
-  const input = { request_id: values["request-id"] ?? randomUUID(), conversation: values.conversation, model: values.model, message };
+  const request_id = values["request-id"] ?? randomUUID();
+  const conversation = values.conversation ?? (await client.assistantMain(request_id)).conversation;
+  const input = { request_id, conversation, model: values.model, message };
   if (values.stream) {
     let successful = false;
     for await (const event of client.assistantEvents(input)) { log(JSON.stringify(event)); if (event.type === "result") successful = true; }
@@ -45,6 +47,7 @@ export async function runAssistant(args: string[], log: (line: string) => void):
   if (values.json) log(JSON.stringify(result));
   else {
     log(result.messages.filter((value) => value.role === "assistant").at(-1)?.content ?? result.turn.error ?? msg("assistant.no_reply_produced_in_this_turn"));
+    if (result.personal_summary) log(result.personal_summary);
     log(msg("assistant.conversation_turn", result.conversation.id, result.turn.id, result.turn.status));
   }
   return result.turn.status === "done" ? 0 : 1;

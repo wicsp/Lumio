@@ -6,7 +6,7 @@ import type { Lang } from "./i18n.ts";
  *
  * 安装：二维码指向仓库里签好名的快捷指令文件（所有用户共用，不含地址或令牌）。
  * 配对：二维码内容是 `shortcuts://run-shortcut?name=Lumio%20收藏&input=text&text={"hub":…,"code":…}`，
- * 相机扫码启动"Lumio 收藏"，它用配对码换取令牌并存到 iCloud 云盘，之后两个快捷指令都能用。
+ * 相机扫码启动"Lumio 收藏"，它用配对码换取令牌并存到 iCloud 云盘，供各快捷指令使用。
  * 快捷指令的名字与 apps/mobile/src/shortcuts.ts 的 PAIR_SHORTCUT_NAME 一致。
  */
 
@@ -17,6 +17,7 @@ const SIGNED_BASE = "https://raw.githubusercontent.com/wicsp/Lumio/main/apps/mob
 export const IPHONE_SHORTCUTS = [
   { name: "Lumio 收藏", use: "save" },
   { name: "Lumio 问一问", use: "ask" },
+  { name: "Lumio 收藏并处理", use: "save" },
 ] as const;
 
 export function shortcutInstallUrl(name: string): string {

@@ -22,8 +22,12 @@ export const PersonalDateTime = z.discriminatedUnion("kind", [CalendarDate, Cale
 
 const TimeRange = z.strictObject({ start: Timestamp, end: Timestamp, timezone: TimeZone })
   .refine(({ start, end }) => Date.parse(start) < Date.parse(end), { path: ["end"], message: "End must follow start" });
-const DateRange = z.strictObject({ start: DateOnly, end: DateOnly, timezone: TimeZone })
+export const PersonalDateRange = z.strictObject({ start: DateOnly, end: DateOnly, timezone: TimeZone })
   .refine(({ start, end }) => start < end, { path: ["end"], message: "Exclusive end date must follow start" });
+const DateRange = PersonalDateRange;
+
+export const PersonalSettings = z.strictObject({ automatic_writes: z.boolean() });
+export const PersonalEditTarget = z.strictObject({ id: z.union([idOf("pev"), idOf("ptd")]), revision: Revision });
 
 export const PersonalEventSchedule = z.discriminatedUnion("kind", [
   TimeRange.safeExtend({ kind: z.literal("timed") }),
@@ -192,6 +196,14 @@ export const PersonalCommandResult = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("conflict"), request_id: RequestId }),
   z.strictObject({ status: z.literal("unverified"), request_id: RequestId }),
 ]);
+
+export const PersonalAssistantReceipt = z.strictObject({
+  operation: PersonalWriteOperation,
+  result: PersonalCommandResult,
+});
+export const PersonalAssistantReceipts = z.array(PersonalAssistantReceipt);
+export type PersonalAssistantReceipt = z.infer<typeof PersonalAssistantReceipt>;
+export type PersonalSettings = z.infer<typeof PersonalSettings>;
 
 export const PersonalProposal = z.strictObject({
   id: idOf("prop"),

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { PersonalCollection, PersonalCommandStore, PersonalProjection, PersonalScope, PersonalWrite } from "@lumio/personal";
-import { PersonalChatResult, PersonalEvent, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
+import { PersonalAssistantReceipt, PersonalChatResult, PersonalEvent, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
 
 type CollectionKey = [owner: string, connection: string, collection: string, kind: PersonalCollection["kind"]];
 const key = (scope: PersonalScope, collection: PersonalCollection): CollectionKey =>
@@ -55,10 +55,48 @@ export class SqlitePersonalStore implements PersonalCommandStore {
       CREATE TABLE IF NOT EXISTS personal_journal_receipts (
         owner TEXT NOT NULL, request TEXT NOT NULL, fingerprint TEXT NOT NULL, entry TEXT NOT NULL,
         PRIMARY KEY(owner, request));
+      CREATE TABLE IF NOT EXISTS personal_assistant_settings (
+        owner TEXT NOT NULL PRIMARY KEY, automatic INTEGER NOT NULL CHECK(automatic IN (0,1)));
+      CREATE TABLE IF NOT EXISTS personal_assistant_actions (
+        owner TEXT NOT NULL, connection TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL,
+        tool TEXT NOT NULL, automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
+        receipt TEXT NOT NULL CHECK(json_valid(receipt)),
+        PRIMARY KEY(owner, connection, tool));
+      CREATE INDEX IF NOT EXISTS personal_assistant_actions_turn
+        ON personal_assistant_actions(owner, connection, turn);
     `));
   }
 
   transaction<T>(action: () => T): T { return this.db.transaction(action).immediate(); }
+
+  automaticWrites(owner: string): boolean {
+    return this.db.query<{ automatic: number }, [string]>(
+      "SELECT automatic FROM personal_assistant_settings WHERE owner=?").get(owner)?.automatic === 1;
+  }
+
+  setAutomaticWrites(owner: string, enabled: boolean): void {
+    this.db.query(`INSERT INTO personal_assistant_settings(owner, automatic) VALUES(?,?)
+      ON CONFLICT(owner) DO UPDATE SET automatic=excluded.automatic`).run(owner, +enabled);
+  }
+
+  putAssistantAction(scope: PersonalScope, conversation: string, turn: string, tool: string,
+    automatic: boolean, receipt: PersonalAssistantReceipt): void {
+    this.db.query(`INSERT INTO personal_assistant_actions(owner, connection, conversation, turn, tool, automatic, receipt)
+      VALUES(?,?,?,?,?,?,?)`).run(scope.owner, scope.connection, conversation, turn, tool, +automatic,
+      JSON.stringify(PersonalAssistantReceipt.parse(receipt)));
+  }
+
+  assistantActions(scope: PersonalScope, turn: string): PersonalAssistantReceipt[] {
+    return this.db.query<{ receipt: string }, [string, string, string]>(`SELECT receipt FROM personal_assistant_actions
+      WHERE owner=? AND connection=? AND turn=? ORDER BY rowid`).all(scope.owner, scope.connection, turn)
+      .map(row => PersonalAssistantReceipt.parse(JSON.parse(row.receipt)));
+  }
+
+  recentAutomaticActions(scope: PersonalScope): PersonalAssistantReceipt[] {
+    return this.db.query<{ receipt: string }, [string, string]>(`SELECT receipt FROM personal_assistant_actions
+      WHERE owner=? AND connection=? AND automatic=1 ORDER BY rowid DESC LIMIT 30`).all(scope.owner, scope.connection)
+      .map(row => PersonalAssistantReceipt.parse(JSON.parse(row.receipt)));
+  }
 
   token(scope: PersonalScope, collection: PersonalCollection): string | null {
     const row = this.db.query<{ token: string }, CollectionKey>(`
@@ -153,8 +191,8 @@ export class SqlitePersonalStore implements PersonalCommandStore {
   private readProposal(scope: PersonalScope, value: string): PersonalProposal {
     const proposal = PersonalProposal.parse(JSON.parse(value));
     if (proposal.status !== "approved") return proposal;
-    const write = this.write(scope, proposal.operation.args.request_id);
-    return { ...proposal, result: write?.result };
+    const write = this.write(scope, proposal.result?.request_id ?? proposal.operation.args.request_id);
+    return { ...proposal, result: write?.result ?? proposal.result };
   }
 
   putProposal(scope: PersonalScope, input: PersonalProposal): void {

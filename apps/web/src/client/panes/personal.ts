@@ -1,4 +1,4 @@
-import type { PersonalDateTime, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
+import type { AssistantChatRequest, PersonalAssistantReceipt, PersonalDateTime, PersonalSettings, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
 import type { HubExtras } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { clear, h, icon } from "../dom.ts";
@@ -6,43 +6,60 @@ import { locale, t } from "../i18n.ts";
 
 type View = NonNullable<Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>>;
 const date = (value: PersonalDateTime) => value.kind === "date" ? value.date : format(value.at, value.timezone);
-const format = (value: string, timeZone: string) => new Intl.DateTimeFormat(locale(), {
+const dateTimeFormat = (timeZone: string) => new Intl.DateTimeFormat(locale(), {
   dateStyle: "medium", timeStyle: "short", timeZone,
-}).format(new Date(value));
+});
+const format = (value: string, timeZone: string) => dateTimeFormat(timeZone).format(new Date(value));
 const day = (value: number) => new Date(value).toISOString().slice(0, 10);
 
 export function personalSchedule(value: View["events"][number]["schedule"]) {
-  if (value.kind === "timed") return `${format(value.start, value.timezone)} – ${format(value.end, value.timezone)}`;
+  if (value.kind === "timed") return dateTimeFormat(value.timezone).formatRange(new Date(value.start), new Date(value.end));
   const last = day(Date.parse(value.end) - 86_400_000);
   return value.start === last ? value.start : `${value.start} – ${last}`;
+}
+
+export type PersonalChatContext = Pick<AssistantChatRequest, "journal_range" | "personal_edit">;
+
+export function personalReceiptLabel({ operation, result }: PersonalAssistantReceipt): string {
+  const name = ("title" in operation.args && operation.args.title) ||
+    (operation.op.startsWith("personal.event.") ? t("Calendar event") :
+      operation.op.startsWith("personal.todo.") ? t("Personal to-do") : t("Journal entry"));
+  return `${name} · ${personalReceiptStatus(result.status)}`;
+}
+
+function personalReceiptStatus(status: PersonalAssistantReceipt["result"]["status"]): string {
+  switch (status) {
+    case "pending_approval": return t("Pending approval");
+    case "pending_sync": return t("Waiting for calendar sync");
+    case "confirmed": return t("Confirmed");
+    case "unverified": return t("Calendar write unverified");
+    case "conflict": return t("Calendar changed. Refresh and try again.");
+  }
 }
 
 export class PersonalPane {
   private view?: View;
   private loading = false;
-  private editing = false;
   private disposed = false;
-  private request?: { fingerprint: string; id: string };
-  private lastRequest?: string;
+  private settings?: PersonalSettings;
+  private receipts: PersonalAssistantReceipt[] = [];
   private journalEditor?: HTMLDialogElement;
   private signature?: string;
   private readonly pendingItems = new Set<string>();
   private readonly history = h("div", { class: "personal-history", role: "log", "aria-live": "polite" });
-  private readonly message = h("textarea", { rows: 3, maxlength: 12000, id: "personal-message", required: true });
   private readonly from = h("input", { type: "date", "aria-label": t("First journal date") });
   private readonly to = h("input", { type: "date", "aria-label": t("Last journal date") });
-  private readonly send = h("button", { type: "submit", class: "btn btn-primary" }, t("Send"));
   private readonly status = h("p", { role: "status", class: "personal-status muted" }, t("Loading…"));
   private readonly content = h("div");
-  private readonly chat = h("form", { class: "personal-chat", onsubmit: event => { event.preventDefault(); void this.submit(); } },
-    h("label", { for: "personal-message" }, t("Ask the personal assistant")),
-    this.message,
+  private readonly chat = h("div", { class: "personal-actions" },
+    h("button", { type: "button", class: "btn", onclick: () => this.openChat() }, t("Ask the assistant")),
     h("details", {}, h("summary", {}, t("Share journal dates for this message")),
-      h("div", { class: "personal-actions" }, this.from, this.to)),
-    this.send,
+      h("form", { class: "personal-actions", onsubmit: event => { event.preventDefault(); this.shareJournal(); } },
+        this.from, this.to, h("button", { type: "submit", class: "btn" }, t("Ask the assistant")))),
   );
 
-  constructor(private readonly root: HTMLElement, private readonly api: HubExtras) {
+  constructor(private readonly root: HTMLElement, private readonly api: HubExtras,
+    private readonly openChat: (context?: PersonalChatContext, label?: string) => void = () => {}) {
     this.root.append(
       h("header", { class: "bar" }, h("h1", { class: "bar-title" }, t("Personal")), h("span", { class: "bar-spacer" }),
         h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: () => void this.refresh() }, icon("refresh"))),
@@ -60,9 +77,12 @@ export class PersonalPane {
     this.loading = true;
     try {
       const view = await this.api.personalView?.();
+      const [settings, receipts] = view ? await Promise.all([this.api.personalSettings?.(), this.api.personalReceipts?.()]) : [];
       if (this.disposed) return;
       this.view = view;
-      const signature = JSON.stringify(view ?? null);
+      this.settings = settings;
+      this.receipts = receipts ?? [];
+      const signature = JSON.stringify([view ?? null, settings, receipts]);
       if (signature !== this.signature) this.render();
       this.signature = signature;
     } catch {
@@ -86,13 +106,22 @@ export class PersonalPane {
     const amended = new Set(view.journal.flatMap(entry =>
       entry.kind === "correction" ? [entry.corrects] : entry.kind === "retraction" ? [entry.retracts] : []));
     clear(this.content,
+      this.settings && this.api.setPersonalSettings ? h("label", { class: "personal-actions personal-write-setting" },
+        h("input", { type: "checkbox", checked: this.settings.automatic_writes, onchange: (event: Event) => {
+          const input = event.currentTarget as HTMLInputElement;
+          const enabled = input.checked;
+          void this.perform(input, () => this.api.setPersonalSettings?.({ automatic_writes: enabled })).then(result => {
+            if (!result && !this.disposed) input.checked = this.settings?.automatic_writes ?? false;
+          });
+        } }), t("Automatically write personal calendar events and to-dos")) : null,
       h("div", { class: "personal-columns" },
         list(t("Next seven days"), view.events.map(event =>
-          h("li", {}, h("strong", {}, event.title), h("div", { class: "muted" }, personalSchedule(event.schedule))))),
+          h("li", {}, h("strong", {}, event.title), h("div", { class: "muted" }, personalSchedule(event.schedule)), this.editWithAssistant(event)))),
         list(t("Personal to-dos"), view.todos.map(todo => this.todo(todo, view.timezone))),
         list(t("Journal · last seven days"), view.journal.map(entry => this.entry(entry, view.timezone, amended.has(entry.id))),
           h("button", { type: "button", class: "btn btn-small", onclick: () => this.editJournal("entry") }, t("New entry"))),
       ),
+      this.receipts.length ? list(t("Automatic calendar updates"), this.receipts.map(receipt => h("li", {}, personalReceiptLabel(receipt)))) : null,
       view.proposals.length ? list(t("Personal proposals"), view.proposals.map(proposal => this.proposal(proposal))) : null,
     );
   }
@@ -119,7 +148,8 @@ export class PersonalPane {
         todo.due && `${t("Due")} ${date(todo.due)}`,
         todo.read_only && t("Read only"),
       ].filter(Boolean).join(" · ")),
-      todo.read_only ? null : h("button", { type: "button", class: "btn btn-small", onclick: click }, completed ? t("Reopen") : t("Mark complete")));
+      todo.read_only ? null : h("button", { type: "button", class: "btn btn-small", onclick: click }, completed ? t("Reopen") : t("Mark complete")),
+      this.editWithAssistant(todo));
   }
 
   private entry(entry: PersonalJournalEntry, timezone: string, amended: boolean) {
@@ -211,16 +241,10 @@ export class PersonalPane {
   }
 
   private outcome(status: NonNullable<PersonalProposal["result"]>["status"]) {
-    switch (status) {
-      case "pending_approval": return t("Pending approval");
-      case "pending_sync": return t("Waiting for calendar sync");
-      case "confirmed": return t("Confirmed");
-      case "unverified": return t("Calendar write unverified");
-      case "conflict": return t("Calendar changed. Refresh and try again.");
-    }
+    return personalReceiptStatus(status);
   }
 
-  private async perform<T>(button: HTMLButtonElement, action: () => Promise<T> | undefined) {
+  private async perform<T>(button: HTMLButtonElement | HTMLInputElement, action: () => Promise<T> | undefined) {
     if (button.disabled || this.disposed) return;
     button.disabled = true;
     try {
@@ -233,33 +257,23 @@ export class PersonalPane {
     }
   }
 
-  private async submit() {
-    if (this.editing || !this.view || !this.api.personalChat) return;
-    const message = this.message.value.trim();
-    if (!message) return;
+  private editWithAssistant(item: { id: string; revision: number; title: string; read_only: boolean }) {
+    if (item.read_only || !this.view?.model_ready || !this.settings) return null;
+    return h("button", { type: "button", class: "btn btn-small",
+      onclick: () => this.openChat({ personal_edit: { id: item.id, revision: item.revision } }, item.title) }, t("Edit with assistant"));
+  }
+
+  private shareJournal() {
+    if (!this.view) return;
     const start = this.from.value, last = this.to.value;
-    if ((start || last) && !(start && last && start <= last && last < "9999-12-31")) {
+    if (!(start && last && start <= last && last < "9999-12-31")) {
       this.history.append(h("p", {}, t("Choose both journal dates in order.")));
       return;
     }
-    const journal_range = start && last ? {
+    this.openChat({ journal_range: {
       start, end: day(Date.parse(last) + 86_400_000), timezone: this.view.timezone,
-    } : undefined;
-    const fingerprint = JSON.stringify([message, journal_range]);
-    if (this.request?.fingerprint !== fingerprint) this.request = { fingerprint, id: newRequestId() };
-    const request = this.request;
-    this.editing = true;
-    try {
-      const result = await this.perform(this.send, () => this.api.personalChat?.({ request_id: request.id, message, journal_range, previous_request_id: this.lastRequest }));
-      if (!result || this.disposed) return;
-      this.history.append(h("p", {}, message), result.reply ? h("p", {}, result.reply) : "");
-      if (this.message.value.trim() === message) this.message.value = "";
-      this.from.value = "";
-      this.to.value = "";
-      this.lastRequest = request.id;
-      this.request = undefined;
-    } finally {
-      this.editing = false;
-    }
+    } }, `${start} – ${last}`);
+    this.from.value = "";
+    this.to.value = "";
   }
 }

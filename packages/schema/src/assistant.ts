@@ -3,6 +3,7 @@ import { z } from "zod";
 import { CapabilityChange, CapabilityName } from "./capabilities.ts";
 import { RequestId, Revision, Timestamp, idOf } from "./common.ts";
 import { ResourceRef } from "./work.ts";
+import { PersonalAssistantReceipt, PersonalAssistantReceipts, PersonalDateRange, PersonalEditTarget } from "./personal.ts";
 import { FocusSnapshot, Notice, WorkbenchAction } from "./workbench.ts";
 
 /**
@@ -183,8 +184,12 @@ export const AssistantChatRequest = z.strictObject({
   model: z.string().min(1).optional().describe("指定模型；缺省由应用决定"),
   focus: FocusSnapshot.optional().describe("人此刻在看什么；只接受主对话（ADR 0060 第 1 节）"),
   glance: idOf("gln").optional().describe("全局捕获键的所见；只接受主对话，与 focus 互斥，所见须属于发消息的人且未被使用（ADR 0066 第 4 节）"),
+  capture: idOf("cap").optional().describe("已收藏且与 glance 关联的所见（ADR 0089）"),
+  journal_range: PersonalDateRange.optional().describe("所选生活日志范围仅授权本轮"),
+  personal_edit: PersonalEditTarget.optional().describe("用户为本轮选定的个人日程或待办修改目标"),
   record_idea: z.literal(true).optional().describe("长按口述，先保存人写的 Idea，再由助手判断是否回答（ADR 0074）"),
 }).refine(v => v.focus === undefined || v.glance === undefined, { message: "focus 与 glance 不能同时出现", path: ["glance"] })
+  .refine(v => !v.capture || (!!v.glance && !v.record_idea), { message: "已收藏的所见需要相应的 glance", path: ["capture"] })
   .refine(v => !v.record_idea || (!!v.conversation && !!v.glance && v.message.length <= 50_000), {
     message: "语音想法需要主对话、所见和不超过 5 万字符的转录", path: ["record_idea"],
   });
@@ -218,6 +223,8 @@ export const AssistantChatResult = z.strictObject({
   conversation: AssistantConversation,
   turn: AssistantTurn,
   messages: z.array(AssistantMessage).describe("这一轮新增的消息"),
+  personal: PersonalAssistantReceipts.optional(),
+  personal_summary: z.string().optional().describe("本地化日程和待办回执，供只显示纯文本的客户端使用"),
 });
 
 // ───────────────────────── 模型适配器接口 ─────────────────────────
@@ -280,6 +287,7 @@ export const AssistantEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("ui"), turn: idOf("turn"), tool: idOf("tool"), action: WorkbenchAction }),
   z.strictObject({ type: z.literal("topic"), turn: idOf("turn"), anchors: z.array(ResourceRef).min(1).max(8) }),
   z.strictObject({ type: z.literal("notice"), turn: idOf("turn"), notice: Notice }),
+  z.strictObject({ type: z.literal("personal"), turn: idOf("turn"), receipt: PersonalAssistantReceipt }),
 ]);
 
 export type AssistantMemoryCommand = z.infer<typeof AssistantMemoryCommand>;
