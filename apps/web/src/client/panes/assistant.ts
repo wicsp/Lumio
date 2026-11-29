@@ -16,6 +16,7 @@ import { autosize, clear, empty, failure, h, icon, loading, openConfirmation, op
 import { speechButton } from "../speech-input.ts";
 import { ago } from "../format.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
+import { AnswerChoices, questionChoices } from "../answer-choices.ts";
 import { toolCallView } from "../tool-call-view.ts";
 import type { Navigate } from "../navigation.ts";
 import { hydrateResourceCards } from "../resource-card.ts";
@@ -37,6 +38,7 @@ export class AssistantPane {
   private scroller = h("div", { class: "chat-scroll" });
   private messages = h("div", { class: "messages", role: "log", "aria-label": t("Conversation messages") });
   private text = autosize(h("textarea", { name: "chat-message", rows: "1", placeholder: t("Ask anything, or think through the next step…"), "aria-label": t("Message") }));
+  private choices = new AnswerChoices(this.text, true);
   private profiles: AIProfile[] = [];
   private connections: AIConnection[] = [];
   private profile = h("select", { "aria-label": t("AI profile"), disabled: true });
@@ -99,7 +101,7 @@ export class AssistantPane {
       this.renderApiControls();
       this.updateComposer();
     });
-    this.composer = h("form", { class: "composer", "data-pad-input": "assistant" }, this.text,
+    this.composer = h("form", { class: "composer", "data-pad-input": "assistant" }, this.choices.element, this.text,
       h("div", { class: "composer-foot" },
         h("div", { class: "chat-turn-controls" }, this.profile, this.apiControls, this.native.controls, this.native.advanced),
         speechButton(this.text), this.stop, this.send));
@@ -233,6 +235,7 @@ export class AssistantPane {
     const blocked = this.sending || this.serverRunning || this.conversationLoading || nativeRunning;
     this.profile.disabled = blocked || this.native.bound || !this.profile.options.length;
     this.send.disabled = blocked || !this.nativeReady || !this.profile.value;
+    this.choices.element.inert = blocked;
     this.stop.hidden = this.native.bound ? !nativeRunning : !this.controller;
     this.send.hidden = this.sending || nativeRunning;
     if (this.stop.hidden) this.stop.disabled = false;
@@ -254,6 +257,7 @@ export class AssistantPane {
   }
 
   private showWelcome(): void {
+    this.choices.show([]);
     clear(this.messages, h("div", { class: "welcome" },
       h("span", { class: "brand-mark", "aria-hidden": "true" }),
       h("h2", {}, t("What would you like to think through?")),
@@ -355,6 +359,7 @@ export class AssistantPane {
     }
     this.current = id;
     this.conversationLoading = true;
+    this.choices.show([]);
     this.updateComposer();
     this.restoreDraft(); this.markCurrent();
     this.layout.classList.remove("show-side");
@@ -399,6 +404,8 @@ export class AssistantPane {
     this.boundProfile = detail.conversation.native_session ? detail.conversation.profile : undefined;
     this.native.bind(detail.conversation.native_session);
     const turn = detail.turns.at(-1);
+    const latest = detail.messages.findLast(message => ["user", "assistant"].includes(message.role) && message.content.trim());
+    this.choices.show(questionChoices(turn?.status === "done" && latest?.role === "assistant" && latest.turn === turn.id ? latest.content : undefined));
     this.nativeTurn = detail.conversation.native_session && turn?.status === "running" ? turn.id : undefined;
     this.renderProfiles();
     const calls = new Map(tools.map(call => [call.id, call]));

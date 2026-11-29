@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { AssistantEvent, type WorkbenchAction } from "@lumio/schema";
+import { AssistantChatRequest, AssistantEvent, type WorkbenchAction } from "@lumio/schema";
+import { AnswerChoices } from "../../src/client/answer-choices.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
 import { canNavigateNow, type FocusInput } from "../../src/client/workbench-assist.ts";
@@ -31,14 +32,15 @@ function dockFixture() {
   let focus: FocusInput = { section: "work", id: task };
   const applied: unknown[] = [], navigated: unknown[] = [];
   const panel = new ElementStub(), text = new ElementStub(); text.value = "Return to the education topic";
+  const choices = new AnswerChoices(text as unknown as HTMLTextAreaElement, true);
   const dock = Object.assign(Object.create(MainDock.prototype), { mode: "auto", panelGeneration: 0, panel, titles: new Map(),
-    text, conversation: "conv_00000000000000000000000001", start: async () => {}, setBusy() {},
+    text, choices, conversation: "conv_00000000000000000000000001", start: async () => {}, setBusy() {},
     notice: new ElementStub(), messages: new ElementStub(), scroller: new ElementStub(),
     host: { focus: () => focus, apply: (action: unknown, at: number) => { applied.push({ action, at }); return "applied"; },
       navigate: (...args: unknown[]) => navigated.push(args), clearHighlights() {} },
   }) as unknown as { act(action: WorkbenchAction, where: ElementStub, origin?: { requestedAt: number; page: FocusInput }): void;
     show(panel: unknown): Promise<void>; closePanel(): void; submit(): Promise<void> };
-  return { dock, panel, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
+  return { dock, panel, text, choices: choices.element as unknown as ElementStub, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
 }
 
 test("chat navigation follows pre-message activity but never later interaction, edits or an inactive tab", () => {
@@ -72,6 +74,28 @@ test("a streamed display opens its subject and clears the old related panel", as
   expect(f.applied).toHaveLength(1);
   expect(f.applied[0]).toMatchObject({ action: navigation, at: expect.any(Number) });
   expect(f.panel.hidden).toBe(true); expect(f.panel.children).toEqual([]);
+});
+
+test("a saved chat question offers draft choices, and the next reply replaces them", async () => {
+  const f = dockFixture();
+  const sent: string[] = [];
+  Object.assign(f.dock, { client: { async *assistantEvents(input: AssistantChatRequest) {
+    const request = AssistantChatRequest.parse(input);
+    sent.push(request.message);
+    const turn = "turn_00000000000000000000000001";
+    yield AssistantEvent.parse({ type: "result", turn, messages: [{
+      id: "amsg_00000000000000000000000001", conversation: request.conversation, turn, role: "assistant",
+      created: "2026-11-17T00:00:00Z", content: sent.length === 1 ? "Which version?\nA. Short\nB. Detailed" : "Got it.",
+    }] });
+  } } });
+  await f.dock.submit();
+  expect(f.choices.hidden).toBe(false);
+  (f.choices.children[1] as ElementStub).dispatchEvent(new Event("click"));
+  expect(f.text.value).toBe("B. Detailed");
+  expect(sent).toEqual(["Return to the education topic"]);
+  await f.dock.submit();
+  expect(sent).toEqual(["Return to the education topic", "B. Detailed"]);
+  expect(f.choices.hidden).toBe(true);
 });
 
 test("a task/section change during the round defers the stale navigation to a clickable action", () => {

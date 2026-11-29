@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { ExecutionOverview, JobAttention, Notice, Proposal, WorkAttention, WorkTask } from "@lumio/schema";
+import { ExecutionOverview, JobAttention, NativeAction, NativeApproval, Notice, Proposal, WorkAttention, WorkCommandRequest, WorkTask } from "@lumio/schema";
 import { attentionCard, type AttentionContext } from "../../src/client/attention-card.ts";
+import { questionChoices } from "../../src/client/answer-choices.ts";
 import { LiveData } from "../../src/client/live-data.ts";
 import { setLang } from "../../src/client/i18n.ts";
 import { needsYouCount, OverviewPane } from "../../src/client/panes/overview.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
+import { NativeSessionPanel } from "../../src/client/native-session.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
 
 class ElementStub extends EventTarget {
@@ -20,7 +22,10 @@ class ElementStub extends EventTarget {
   hidden = false;
   disabled = false;
   constructor(readonly tag: string) { super(); }
-  setAttribute(key: string, value: string): void { this.attrs[key] = value; }
+  setAttribute(key: string, value: string): void {
+    this.attrs[key] = value;
+    if (key === "disabled") this.disabled = true;
+  }
   hasAttribute(key: string): boolean { return key in this.attrs; }
   toggleAttribute(key: string, on: boolean): void { if (on) this.attrs[key] = ""; else delete this.attrs[key]; }
   append(...children: (ElementStub | string)[]): void {
@@ -34,7 +39,11 @@ class ElementStub extends EventTarget {
     for (const node of nodes) node.parent = this.parent;
   }
   contains(node: ElementStub): boolean { return node === this || this.children.some(child => child instanceof ElementStub && child.contains(node)); }
-  querySelectorAll(): ElementStub[] { return []; }
+  querySelectorAll(selector: string): ElementStub[] {
+    if (selector !== "button:enabled, input:enabled") return [];
+    return this.children.flatMap(child => child instanceof ElementStub
+      ? [...(["button", "input"].includes(child.tag) && !child.disabled ? [child] : []), ...child.querySelectorAll(selector)] : []);
+  }
   querySelector(): undefined { return undefined; }
   focus(): void {}
   remove(): void {
@@ -44,6 +53,7 @@ class ElementStub extends EventTarget {
     this.parent = undefined;
   }
   get childElementCount(): number { return this.children.filter(child => child instanceof ElementStub).length; }
+  get lastChild(): ElementStub | string | undefined { return this.children.at(-1); }
   // Not connected: the shared toast host must not stay attached to this file's stub body for later test files.
   isConnected = false;
   click(): void { this.dispatchEvent(new Event("click")); }
@@ -57,11 +67,13 @@ class ElementStub extends EventTarget {
 
 let restore: () => void;
 beforeEach(() => {
-  const keys = ["document", "Node"];
+  const keys = ["document", "Node", "requestAnimationFrame", "MutationObserver"];
   const descriptors = keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   const doc = { body: new ElementStub("body"), createElement: (tag: string) => new ElementStub(tag), createElementNS: (_ns: string, tag: string) => new ElementStub(tag) };
   Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
   Object.defineProperty(globalThis, "Node", { configurable: true, value: ElementStub });
+  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: () => 0 });
+  Object.defineProperty(globalThis, "MutationObserver", { configurable: true, value: class { observe() {} disconnect() {} } });
   restore = () => {
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -80,6 +92,55 @@ const item = (patch: Record<string, unknown> = {}) => WorkAttention.parse({ task
   kind: "review", round: 2, since: "2026-11-17T00:00:00Z", agent: "codex@fixture", summary: longSummary, ...patch });
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const button = (root: ElementStub, name: string) => root.find(node => node.tag === "button" && (node.attrs["aria-label"] ?? node.textContent) === name);
+
+test("only a closing question with a complete A/B list yields text choices", () => {
+  expect(questionChoices("选择哪个方案？\r\n\r\n- **A.** 是\r\n- B、否")).toEqual([{ label: "A. 是" }, { label: "B. 否" }]);
+  expect(questionChoices("Which one?\n- **A. First**\n- B. **Second**")).toEqual([{ label: "A. First" }, { label: "B. Second" }]);
+  expect(questionChoices("A. First\nB. Second\n\nWhat would you choose?")).toEqual([]);
+  expect(questionChoices("Which one?\nA. First\nC. Third")).toEqual([]);
+  expect(questionChoices("~~~md\nWhich one?\nA. First\nB. Second")).toEqual([]);
+  expect(questionChoices("Pick a plan?")).toEqual([]);
+});
+
+test("native choices are editable drafts until Send, and a failed send keeps the draft", async () => {
+  const requests: NativeAction[] = [];
+  const approval = NativeApproval.parse({ id: "synthetic-question", instance: "synthetic-instance", method: "input", description: "",
+    created: "2026-11-17T00:00:00Z", expires: "2026-11-17T00:05:00Z", questions: [
+      { id: "choice", header: "Decision", question: "Should we continue?", options: [{ label: "Yes", description: "Continue" }, { label: "No", description: "Stop" }] },
+      { id: "details", header: "Details", question: "Anything to add?" },
+    ] });
+  const approvals = new ElementStub("div");
+  const panel = Object.assign(Object.create(NativeSessionPanel.prototype), { approvals, id: "synthetic-session",
+    client: { async nativeAction(_id: string, action: NativeAction) {
+      requests.push(NativeAction.parse(action));
+      if (requests.length === 1) throw new Error("Synthetic temporary failure");
+    } },
+  }) as { approvalCard(approval: NativeApproval): ElementStub };
+  const card = panel.approvalCard(approval);
+  approvals.append(card);
+  const form = card.find(node => node.tag === "form")!;
+  const yes = button(card, "YesContinue")!, no = button(card, "NoStop")!, send = button(card, "Send")!;
+  const details = card.find(node => node.attrs["aria-label"] === "Anything to add?")!;
+  expect(send.disabled).toBe(true);
+  yes.click();
+  no.click();
+  expect(yes.attrs["aria-pressed"]).toBe("false");
+  expect(no.attrs["aria-pressed"]).toBe("true");
+  expect(requests).toHaveLength(0);
+  expect(send.disabled).toBe(true);
+  details.value = "After review";
+  form.dispatchEvent(new Event("input"));
+  expect(send.disabled).toBe(false);
+  form.dispatchEvent(new Event("submit"));
+  await settle();
+  expect(requests).toEqual([{ action: "approval", approval: approval.id, instance: approval.instance, accept: true,
+    answers: { choice: ["No"], details: ["After review"] } }]);
+  expect(send.disabled).toBe(false);
+  expect(no.attrs["aria-pressed"]).toBe("true");
+  form.dispatchEvent(new Event("submit"));
+  await settle();
+  expect(requests).toEqual([requests[0]!, requests[0]!]);
+});
 
 test("loading older dock history prepends messages once and preserves the latest bubbles and reading position", async () => {
   const messages = new ElementStub("div"), latest = new ElementStub("div");
@@ -104,16 +165,31 @@ test("loading older dock history prepends messages once and preserves the latest
   expect(button(messages, "Load earlier messages")).toBeUndefined();
 });
 
-function context(extra: Partial<AttentionContext> = {}) {
+function context(extra: Partial<AttentionContext> = {}, record = task) {
   const commands: unknown[] = [];
   let changed = 0;
   const ctx = {
-    client: { job: async () => ({ status: "succeeded", result: { report: "SYNTHETIC FULL REPORT" } }), workTask: async () => ({ task }),
+    client: { job: async () => ({ status: "succeeded", result: { report: "SYNTHETIC FULL REPORT" } }), workTask: async () => ({ task: record }),
       workCommand: async (command: unknown) => { commands.push(command); return { kind: "job" }; } },
     hub: {}, navigate() {}, changed: () => { changed++; }, ...extra,
   } as unknown as AttentionContext;
   return { ctx, commands, changed: () => changed };
 }
+
+test("Today chooses an answer without dispatching, keeps notes, and sends once on submit", async () => {
+  const { ctx, commands } = context({}, { ...task, turn: { ...task.turn, reason: "answer" } });
+  const card = attentionCard(item({ kind: "question", question: "Ship the draft?\nA. Yes\nB. No" }), ctx) as unknown as ElementStub;
+  const text = card.find(node => node.tag === "textarea")!;
+  text.value = "Keep the formatting.";
+  button(card, "B. No")!.click();
+  button(card, "A. Yes")!.click();
+  expect(text.value).toBe("A. Yes\nKeep the formatting.");
+  expect(commands).toHaveLength(0);
+  card.find(node => node.tag === "form")!.dispatchEvent(new Event("submit"));
+  await settle();
+  expect(commands).toHaveLength(1);
+  expect(WorkCommandRequest.parse(commands[0]).operation).toMatchObject({ op: "work.task.dispatch", args: { comment: "A. Yes\nKeep the formatting." } });
+});
 
 test("Today shows the opening of a long report and expands the full report in place, keeping the actions below it", async () => {
   const expanded = new Set<string>();

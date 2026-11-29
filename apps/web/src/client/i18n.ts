@@ -935,6 +935,7 @@ export const ZH: Record<string, string> = {
   "Seen": "已查看",
   "Marked as seen.": "已标为已查看。",
   "Answer and continue": "回答并继续",
+  "Answer options": "回答选项",
   "Your answer…": "你的回答…",
   "The agent is waiting for your input.": "agent 在等你的输入。",
   "Mark done": "标记完成",
