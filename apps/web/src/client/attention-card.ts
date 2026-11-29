@@ -24,6 +24,7 @@ import { textDraft } from "./drafts.ts";
 import { t } from "./i18n.ts";
 import type { Navigate } from "./navigation.ts";
 import { renderMarkdown } from "./utils/markdown.ts";
+import { AnswerChoices, questionChoices } from "./answer-choices.ts";
 
 export interface AttentionContext {
   client: Client;
@@ -37,7 +38,7 @@ export interface AttentionContext {
    * 任务详情：决定按钮放进底部固定栏 bar；需要写字的回答、意见与带修改重试交给讨论输入框（reply 聚焦它）。
    * 没有可继续的 agent 时不要传，卡片退回自带输入框的形式。
    */
-  docked?: { bar: HTMLElement; reply(kind: WorkAttention["kind"]): void };
+  docked?: { bar: HTMLElement; input?: HTMLTextAreaElement; reply(kind: WorkAttention["kind"]): void };
 }
 
 const KIND: Record<WorkAttention["kind"], { label: string; glyph: string; tone: string }> = {
@@ -63,6 +64,8 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
   const status = h("div", { role: "status", class: "attn-status" });
   const error = h("div", { role: "alert" });
   const actions = h("div", { class: "attn-actions" });
+  const options = item.kind === "question" ? questionChoices(item.question) : [];
+  const dockChoices = docked?.input && options.length ? new AnswerChoices(docked.input, true) : undefined;
   let busy = false;
 
   const run = async (work: () => Promise<string>) => {
@@ -89,9 +92,11 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
   };
 
   // 回答框：等你回答时直接显示；验收与失败时点按钮后展开。
-  const composer = (button: string, required: boolean, placeholder: string) => {
+  const composer = (button: string, required: boolean, placeholder: string, choices?: ReturnType<typeof questionChoices>) => {
     const text = autosize(h("textarea", { rows: "2", placeholder, "aria-label": placeholder }));
     const capture = textDraft(text, `answer:${item.task}:${item.round}`);
+    const answers = choices?.length ? new AnswerChoices(text, true) : undefined;
+    if (choices) answers?.show(choices);
     const chip = h("button", { type: "button", class: "attn-target", title: t("Change who continues") }, icon("bot"), h("span", {}, ""));
     const renderChip = () => { (chip.lastChild as HTMLElement).textContent = planned ? t("Continue with the plan's agent") : target ? t("Continue with {0}", target) : t("Choose who continues"); };
     if (planned) chip.disabled = true;
@@ -103,7 +108,7 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
       } catch (cause) { clear(error, failure(errorText(cause))); }
     });
     const submit = h("button", { type: "submit", class: "btn btn-primary btn-small", "data-pad-action": "primary" }, icon("send"), button);
-    const form = h("form", { class: "attn-composer", "data-pad-input": "answer" }, text, h("div", { class: "attn-composer-foot" }, chip, speechButton(text), submit));
+    const form = h("form", { class: "attn-composer", "data-pad-input": "answer" }, answers?.element, text, h("div", { class: "attn-composer-foot" }, chip, speechButton(text), submit));
     let requestId = newRequestId(), previous = "";
     text.addEventListener("keydown", event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); form.requestSubmit(); } });
     form.addEventListener("submit", event => {
@@ -183,7 +188,7 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
       actions.append(answer, seen);
       body = h("div", { class: "attn-body" }, question(item.question ?? t("The agent is waiting for your input.")));
     } else {
-      const answer = composer(t("Answer and continue"), true, t("Your answer…"));
+      const answer = composer(t("Answer and continue"), true, t("Your answer…"), options);
       body = h("div", { class: "attn-body" }, question(item.question ?? t("The agent is waiting for your input.")), answer.form);
     }
   } else {
@@ -289,8 +294,9 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
   if (docked) {
     // 底部固定栏：这件事是什么 + 决定按钮。卡片里只留内容。
     docked.bar.setAttribute("data-pad-row", `round-bar:${item.task}:${item.round}:${item.stage ?? ""}`);
+    dockChoices?.show(options);
     clear(docked.bar, h("div", { class: "attn-bar-head" }, h("span", { class: `attn-bar-icon attn-${kind.tone}` }, icon(kind.glyph)),
-      h("span", { class: "attn-bar-label" }, label.textContent), h("span", { class: "attn-bar-meta" }, meta)), actions, error);
+      h("span", { class: "attn-bar-label" }, label.textContent), h("span", { class: "attn-bar-meta" }, meta)), actions, dockChoices?.element, error);
   }
   card.append(
     h("header", { class: "attn-head" },

@@ -1677,6 +1677,24 @@ button.set-row:hover, a.set-row:hover { background: var(--hover); text-decoratio
 .native-approval { display: flex; flex-direction: column; gap: 8px; max-height: 36vh; overflow: auto; padding: 12px 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--ochre-wash); }
 .native-approval > strong { color: var(--ochre); }
 .native-approval > pre { max-height: 14vh; overflow: auto; }
+.native-questions, .native-question { display: grid; gap: 8px; min-width: 0; }
+.native-question { border: 0; padding: 0; margin: 0; }
+.native-question > legend { padding: 0; margin-bottom: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.answer-choices:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; }
+.composer > .answer-choices { padding: 12px 12px 0; }
+.attn-bar > .answer-choices { flex-basis: 100%; }
+.answer-choice.btn {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-height: 36px;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.answer-choice.btn[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-wash); }
+.answer-choice-description { color: var(--ink-3); font-weight: 400; }
 .native-history { max-width: 704px; margin: 0 auto 16px; padding: 0 12px; color: var(--ink-3); font-size: var(--fs-sm); }
 .native-history summary { cursor: pointer; padding: 4px 0; overflow-wrap: anywhere; }
 .native-history summary:hover { color: var(--ink); }
