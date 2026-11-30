@@ -19,15 +19,17 @@
 
 ```mermaid
 flowchart TD
-  Clients[CLI / Web GUI / 后续 Bot] -->|HTTP + 身份| Hub[Hub：授权、审计、模块组装与跨模块协调]
+  Clients[Web / CLI / Capture / 浏览器扩展 / 快捷指令] -->|HTTP + 身份| Hub[Hub：授权、审计、模块组装与跨模块协调]
   Hub --> K[Knowledge：知识文档与链接]
   Hub --> W[Work：Project / Task / 讨论 / 显式委派]
   Hub --> E[Execution：Job / Routine / 设备能力]
   Hub --> A[Assistant：对话 / 记忆 / 工具循环]
+  Hub --> P[Personal：日历 / 待办 / 操作回执]
   K -->|知识端口| S[Storage：文件、索引、SQLite、日志与产物适配]
   W -->|工作端口| S
   E -->|执行端口| S
   A -->|助手端口| S
+  P -->|个人日程端口| S
   S --> MD[Markdown：知识正文]
   S --> DB[SQLite：各模块拥有的结构化表]
   S --> Files[JSONL / 原始日志 / 文件产物]
@@ -80,7 +82,8 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 | `apps/web` | 中文 GUI 与静态资源构建，入口 `src/entry.ts`；网页由 Hub 提供（ADR 0027） | api-client, schema |
 | `apps/desktop` | macOS 菜单栏捕获小助手（Swift，human 客户端，ADR 0066、0081） | 经 HTTP 调用 Hub，经回环连接已配对的浏览器扩展；上传契约用样例校验 |
 | `apps/mobile` | 生成 iPhone 捕获快捷指令（收藏 / 问一问，扫码配对），human 客户端 | schema（只在测试中校验请求体） |
-| `apps/feishu-bot` 等 | 后续客户端 | api-client |
+| `apps/chrome-ext` | 浏览器收藏与桌面捕获配合 | api-client, schema |
+| `apps/feishu-bot` | 飞书入口预留位置 | api-client |
 
 依赖方向由 `bun run lint:deps` 强制。`packages` 不依赖 `apps`。`apps` 之间的唯一例外是 `apps/cli` 可引用其他 app 的 `src/entry.ts`（ADR 0027）。业务包不导入其他业务包实现或具体适配器，不进行文件、网络、SQLite 或进程 I/O（ADR 0025、0080）。
 

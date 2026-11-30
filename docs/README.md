@@ -4,18 +4,14 @@
 |---|---|
 | Lumio 现在是怎么设计的、有哪些规则 | [`DESIGN.md`](DESIGN.md)（**现行设计总览**）与 [`design/`](design/) 下的分册 |
 | AI 必须遵守什么 | [`../AGENTS.md`](../AGENTS.md) |
-| 接下来要做什么 | [`tasks/README.md`](tasks/README.md)；当前：[R1-0 v0.2 上线](tasks/R1-0-v0.2-release.md)、[R2-0 v0.2.1](tasks/R2-0-language-terminal-theme.md) |
-| 四模块重构的目标与实施顺序 | [ADR 0025](adr/0025-four-module-architecture.md)（Accepted，大部分已实现）、[R0-0](tasks/R0-0-four-module-refactor.md) |
+| 主线开发与日常实例部署 | [本机和 Mio 部署](local-deployment.md) |
+| 任务分支、Git 授权和交付分别由谁负责 | [任务与验收](design/work.md)、[设备执行](design/execution.md)、[身份和凭据](design/security.md) |
+| 接下来要做什么 | [`tasks/README.md`](tasks/README.md) |
+| 四模块重构的目标与实施顺序 | [ADR 0025](adr/0025-four-module-architecture.md)、[R0-0](tasks/R0-0-four-module-refactor.md) |
 | Web GUI 启动、配置与功能 | [工作台说明](../apps/web/README.md)、[P4-1](tasks/P4-1-web-workbench.md) |
 | 助手模型配置、显式记忆与工具权限 | [助手使用](assistant.md) |
 | 某条规则**为什么**这样定 | 设计文档里标注的 ADR、任务或 PR 编号 |
 | 数据格式的精确定义 | `packages/schema` |
-
-## 现在在哪一步（2026-11-16）
-
-P0、P1、P2 全部完成（P2-1 至 P2-13），Mac 单机安装与实验室服务器执行器已人工验收。
-ADR 0025 的四模块重构已合入：业务库、显式委派、Routine、助手对话与显式记忆、可配置模型适配、JSONL/产物和完整业务备份。
-实现证据与交叉 review 见 [R0-0](tasks/R0-0-four-module-refactor.md)。当前主线的开发期基线见 [B0-0](tasks/B0-0-dev-baseline.md)；未排期的待办见 [`tasks/README.md`](tasks/README.md)，阶段表也在 [`tasks/README.md`](tasks/README.md)。
 
 ## 文档各管什么
 
@@ -28,7 +24,9 @@ ADR 0025 的四模块重构已合入：业务库、显式委派、Routine、助�
 
 改 ADR 的 PR 必须同时改设计文档（ADR 0015）；反过来，小改动直接改设计文档或只写任务说明，不写 ADR（ADR 0036，判断方法见 [`DESIGN.md`](DESIGN.md) 第 5 节）。
 
-## ADR 索引（按领域）
+## 历史 ADR 选读
+
+下表按主题收录早期决定。完整记录与批准状态见 [ADR 目录](adr/)，现行规则见[设计总览](DESIGN.md)。
 
 状态：**Implemented** = 已写进代码，定稿；**Accepted** = 已批准未实现，修改需批准并记修订记录；
 **部分实现** = 已实现的小节定稿，其余仍可改。一条 ADR 可能出现在多个领域下。
