@@ -1,5 +1,5 @@
 import { createPrivateKey, sign } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { ProjectGitHubCredential, ProjectOperationRepository } from "@lumio/schema";
 import { HubError } from "./errors.ts";
@@ -45,6 +45,37 @@ export function configuredGitHubProjectApp(env: NodeJS.ProcessEnv, publicUrl?: s
     if (!stat.isFile() || stat.mode & 0o077) return;
     return createGitHubProjectApp({ client, secret, slug, privateKey: readFileSync(path, "utf8"), callback: new URL("/", url).href }, fetcher);
   } catch { return; }
+}
+
+/** The deployer may install the first private configuration while the Hub is running. */
+export function projectGitHubAppSource(env: NodeJS.ProcessEnv, publicUrl?: string, fetcher: GitHubFetch = fetch) {
+  const path = env.LUMIO_GITHUB_APP_CONFIG_FILE;
+  if (!path) {
+    const app = configuredGitHubProjectApp(env, publicUrl, fetcher);
+    return () => app;
+  }
+  const url = publicUrl ? URL.parse(publicUrl) : null;
+  let last: { stamp: string; app: GitHubProjectApp } | undefined;
+  return (): GitHubProjectApp | undefined => {
+    if (!isAbsolute(path) || url?.protocol !== "https:") return;
+    let fd: number | undefined;
+    try {
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || (stat.mode & 0o077) || stat.size > 20_480
+        || (stat.uid !== 0 && stat.uid !== process.getuid?.())) return;
+      const stamp = [stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs, stat.size].join("/");
+      if (last?.stamp === stamp) return last.app;
+      const { client, secret, slug, pem } = JSON.parse(readFileSync(fd, "utf8")) as Record<string, unknown>;
+      if (typeof client !== "string" || !/^[a-z\d_-]{1,256}$/i.test(client)
+        || typeof secret !== "string" || !/^[a-z\d_-]{1,256}$/i.test(secret)
+        || typeof slug !== "string" || !/^[a-z\d-]{1,100}$/.test(slug) || typeof pem !== "string") return;
+      const app = createGitHubProjectApp({ client, secret, slug, privateKey: pem, callback: new URL("/", url).href }, fetcher);
+      last = { stamp, app };
+      return app;
+    } catch { return; }
+    finally { if (fd !== undefined) closeSync(fd); }
+  };
 }
 
 export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubFetch): GitHubProjectApp {
