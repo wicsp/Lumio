@@ -18,14 +18,23 @@ export async function editProjectOperations(client: Client, project: WorkProject
     policy?.repository ?? (repositories.includes(project.repo ?? "") ? project.repo : undefined));
   const commit = h("input", { type: "checkbox" });
   const check = select("check", []);
+  const delivery = select("delivery", []);
+  const merge = h("input", { type: "checkbox" });
+  const mergeStage = h("input", { type: "text", maxlength: 64 });
   const deployments = h("div", { class: "field" });
   const alert = h("div", { role: "alert" });
   const save = h("button", { type: "button", class: "btn btn-primary" }, t("Save"));
   const body = h("div", { class: "props" }, field(t("Repository"), repo), h("label", { class: "check-field" }, commit, t("Allow commits to task branches")),
-    field(t("Independent check"), check), deployments, alert);
+    field(t("Independent check"), check), field(t("Managed Git delivery"), delivery),
+    h("label", { class: "check-field" }, merge, t("Allow checked pull requests to merge")),
+    field(t("Merge stage for handoff plans"), mergeStage), deployments, alert);
   const dialog = openDialog(t("Project operations"), body, [save]);
   const key = (entry: { runtime: string; entry: string; entry_version: string }) => `${entry.runtime}/${entry.entry}/${entry.entry_version}`;
   let selectedDeploy: Array<{ box: HTMLInputElement; entry: NonNullable<ProjectOperationPolicy["deploy"]>[number] }> = [];
+  const refreshDeliveryControls = () => {
+    merge.disabled = !delivery.value || !check.value;
+    mergeStage.disabled = merge.disabled || !merge.checked;
+  };
   const refresh = () => {
     const matching = entries.filter(entry => entry.repository === repo.value);
     const original = policy?.repository === repo.value ? policy : undefined;
@@ -38,6 +47,16 @@ export async function editProjectOperations(client: Client, project: WorkProject
         h("option", { value: existingCheck }, t("Previously registered check")),
       ] : []));
     check.value = existingCheck;
+    const existingDelivery = original?.delivery ? key(original.delivery) : "";
+    const availableDeliveries = matching.filter(entry => entry.kind === "publish" && entry.available);
+    clear(delivery, h("option", { value: "" }, t("None")), ...availableDeliveries.map(entry => h("option", { value: key(entry) },
+      entry.label + " · " + entry.main)), ...(existingDelivery && !availableDeliveries.some(entry => key(entry) === existingDelivery)
+      ? [h("option", { value: existingDelivery }, t("Previously registered delivery"))] : []));
+    delivery.disabled = !project.auto_worktree && !existingDelivery;
+    delivery.value = existingDelivery;
+    merge.checked = !!original?.delivery?.auto_merge;
+    mergeStage.value = original?.delivery?.merge_stage ?? "";
+    refreshDeliveryControls();
     selectedDeploy = matching.flatMap(entry => entry.kind === "deploy" && entry.target ? [{
       entry: { runtime: entry.runtime, entry: entry.entry, entry_version: entry.entry_version, target: entry.target },
       box: h("input", { type: "checkbox", disabled: !entry.available && !original?.deploy.some(value => key(value) === key(entry)), checked: !!original?.deploy.some(value => key(value) === key(entry)) }),
@@ -51,15 +70,23 @@ export async function editProjectOperations(client: Client, project: WorkProject
     save.disabled = !repo.value;
   };
   repo.addEventListener("change", refresh);
+  delivery.addEventListener("change", refreshDeliveryControls);
+  check.addEventListener("change", refreshDeliveryControls);
+  merge.addEventListener("change", refreshDeliveryControls);
   refresh();
   save.addEventListener("click", () => void (async () => {
     save.disabled = true;
     clear(alert);
     try {
       const target = entries.find(entry => key(entry) === check.value) ?? (policy?.repository === repo.value && policy.check && key(policy.check) === check.value ? policy.check : undefined);
+      const runner = entries.find(entry => entry.kind === "publish" && key(entry) === delivery.value)
+        ?? (policy?.repository === repo.value && policy.delivery && key(policy.delivery) === delivery.value ? policy.delivery : undefined);
       await client.updateProjectOperationSettings(project.id, { expected_revision: policy?.revision ?? 0, policy: {
-        repository: repo.value, allow_task_commit: commit.checked,
+        repository: repo.value, allow_task_commit: commit.checked || !!runner,
         ...(target ? { check: { runtime: target.runtime, entry: target.entry, entry_version: target.entry_version } } : {}),
+        ...(runner?.main ? { delivery: { runtime: runner.runtime, entry: runner.entry, entry_version: runner.entry_version,
+          main: runner.main, auto_merge: !merge.disabled && merge.checked,
+          ...(!mergeStage.disabled && mergeStage.value.trim() ? { merge_stage: mergeStage.value.trim() } : {}) } } : {}),
         deploy: selectedDeploy.filter(({ box }) => box.checked).map(({ entry }) => entry),
       } });
       dialog.close();

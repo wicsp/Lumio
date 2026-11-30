@@ -4,10 +4,11 @@ import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, l
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import { ProjectOperationEntries, ProjectOperationRegistration, type ProjectOperationEntry, type JobSpec, type ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
+import { ProjectOperationEntries, ProjectOperationRegistration, type ProjectOperationEntry, type JobSpec, type JobResult, type ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
 import { prepareProjectWorktree } from "./project-worktree.ts";
 import type { Queue } from "./queue.ts";
 import { text as msg } from "./messages.ts";
+import { deliverProjectGit, deliveryGitAuth, DeliveryError, githubDelivery, githubRepository } from "./project-delivery.ts";
 
 type LocalEntry = ProjectOperationEntry;
 interface RegisteredEntry { local: LocalEntry; public: ProjectOperationRegistration }
@@ -36,10 +37,11 @@ function registration(entry: LocalEntry): ProjectOperationRegistration {
   } else if (kind === "check") {
     const bun = lstatSync(entry.bun);
     if (!bun.isFile() || !(bun.mode & 0o111)) throw new ProjectOperationFailure("unavailable");
-  }
+  } else if (kind === "publish") githubRepository(repository);
   return ProjectOperationRegistration.parse({
     kind, repository, entry: name, entry_version: hash.digest("hex"), ready: true,
     ...(kind === "deploy" ? { target: entry.target } : {}),
+    ...(kind === "publish" ? { main: entry.main } : {}),
   });
 }
 
@@ -47,7 +49,8 @@ function readRegistry(file: string): RegisteredEntry[] {
   if (!isAbsolute(file)) throw new ProjectOperationFailure("unavailable");
   const entries = ProjectOperationEntries.parse(JSON.parse(secureFile(file).toString("utf8")));
   const keys = new Set(entries.map(entry => entry.entry));
-  if (keys.size !== entries.length || (entries.some(entry => entry.kind === "commit") && entries.some(entry => entry.kind !== "commit"))) {
+  const kinds = new Set(entries.map(entry => entry.kind));
+  if (keys.size !== entries.length || kinds.size > 1 && (kinds.has("commit") || kinds.has("publish"))) {
     throw new ProjectOperationFailure("unavailable");
   }
   return entries.map(local => ({ local, public: registration(local) }));
@@ -204,14 +207,19 @@ export class RuntimeProjectOperations {
 
   static open(file: string | undefined, env: NodeJS.ProcessEnv, state: string, send: (path: string, body: unknown) => Promise<Response>, healthFetch: HealthFetch = fetch) {
     if (!file) return;
-    return new RuntimeProjectOperations(file, readRegistry(file), env, state, send, healthFetch);
+    const entries = readRegistry(file);
+    if (entries.some(entry => entry.local.kind === "publish") && !env.LUMIO_PROJECT_GITHUB_TOKEN?.trim()) {
+      throw new ProjectOperationFailure("unavailable");
+    }
+    return new RuntimeProjectOperations(file, entries, env, state, send, healthFetch);
   }
 
   get dedicated() { return this.entries.every(entry => entry.local.kind !== "commit"); }
 
   async execute(spec: JobSpec, run: ProjectOperationRun, queue: Pick<Queue, "jobs">, launch: Launch, signal: AbortSignal): Promise<ProjectOperationResult> {
     const recorded = readRegistry(this.file).find(candidate => JSON.stringify(candidate.public) === JSON.stringify(run.registration));
-    if (!recorded || recorded.local.kind !== run.request.operation.kind || recorded.local.repository !== run.context.repository
+    const kind = run.request.operation.kind === "merge" ? "publish" : run.request.operation.kind;
+    if (!recorded || recorded.local.kind !== kind || recorded.local.repository !== run.context.repository
       || run.branch !== `lumio/${run.context.task}`) throw new ProjectOperationFailure("changed");
     const response = await this.send("/v2/runtime/project-operations/start", { job: spec.id, lease: spec.lease });
     if (!response.ok || (await response.json() as { ready?: unknown }).ready !== true) throw new ProjectOperationFailure("unavailable");
@@ -220,6 +228,11 @@ export class RuntimeProjectOperations {
     const entry = recorded.local, operation = run.request.operation;
     const gitEnv = cloneGitEnv(this.stateDir, this.env);
     const checkout = verifyCheckout(entry, gitEnv);
+    if (entry.kind === "publish") {
+      const token = this.env.LUMIO_PROJECT_GITHUB_TOKEN?.trim();
+      if (!token) throw new ProjectOperationFailure("unavailable");
+      return deliverProjectGit(entry, checkout, spec, run, this.env, githubDelivery(entry.repository, token, this.healthFetch), launch, signal);
+    }
     if (entry.kind === "commit" && operation.kind === "commit") {
       const parent = queue.jobs().find(job => job.spec.id === run.context.job && job.state === "running");
       const worktree = parent?.spec.worktree;
@@ -233,8 +246,19 @@ export class RuntimeProjectOperations {
     if (entry.kind === "check" && operation.kind === "check") {
       const root = mkdtempSync(join(tmpdir(), "lumio-project-check-"));
       try {
-        const repo = createGit(checkout, gitEnv);
-        const known = [`refs/heads/${run.branch}`, "refs/remotes/origin/main"].some(ref => {
+        let repo = createGit(checkout, gitEnv);
+        const deliveryRef = run.check_delivery ? "refs/remotes/origin/" + run.check_delivery : undefined;
+        const readToken = this.env.LUMIO_PROJECT_GITHUB_READ_TOKEN?.trim();
+        if (deliveryRef && readToken) {
+          const download = createGit(root, { ...gitEnv, ...deliveryGitAuth(readToken) });
+          download(["init", "--quiet"]);
+          download(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--",
+            "https://github.com/" + githubRepository(entry.repository) + ".git", "refs/heads/" + run.check_delivery + ":" + deliveryRef]);
+          repo = createGit(root, gitEnv);
+        }
+        const known = run.check_delivery
+          ? repo(["rev-parse", "--verify", deliveryRef!]).toString().trim() === operation.commit
+          : ["refs/heads/" + run.branch, "refs/remotes/origin/main"].some(ref => {
           try { repo(["merge-base", "--is-ancestor", operation.commit, ref]); return true; }
           catch { return false; }
         });
@@ -255,7 +279,8 @@ export class RuntimeProjectOperations {
     }
     if (entry.kind === "deploy" && operation.kind === "deploy" && run.approval && operation.target === entry.target) {
       // The trusted wrapper owns signing and remote access and receives only the approved commit.
-      const env = Object.fromEntries(Object.entries(this.env).filter(([key]) => !["LUMIO_TOKEN", "LUMIO_HUB_URL", "LUMIO_PROJECT_OPERATIONS_FILE"].includes(key)));
+      const env = Object.fromEntries(Object.entries(this.env).filter(([key]) => !key.startsWith("LUMIO_PROJECT_GITHUB_")
+        && !["LUMIO_TOKEN", "LUMIO_HUB_URL", "LUMIO_PROJECT_OPERATIONS_FILE"].includes(key)));
       const deployed = await runProgram([entry.command, operation.commit], checkout, env, launch, signal);
       if (deployed.code !== 0) throw new ProjectOperationFailure("deploy");
       try {
@@ -271,7 +296,9 @@ export class RuntimeProjectOperations {
   }
 }
 
-export function projectOperationFailure(cause: unknown) {
+export function projectOperationFailure(cause: unknown): { error: string; unknown: boolean; delivery?: JobResult["project_delivery_problem"] } {
+  if (cause instanceof DeliveryError) return { error: msg(`project-operation.delivery-${cause.reason}`), unknown: cause.reason === "unknown",
+    delivery: `delivery-${cause.reason}` };
   const reason = cause instanceof ProjectOperationFailure ? cause.reason : "unavailable";
   return { error: msg(`project-operation.${reason}`), unknown: reason === "unknown" };
 }

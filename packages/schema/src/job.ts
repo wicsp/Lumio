@@ -110,6 +110,7 @@ export const JobWorktree = z.strictObject({
   task: idOf("task"),
   base: GitWorktreeBase,
   reuse: z.literal(true).optional(),
+  managed_git: z.literal(true).optional(),
 });
 
 /** Hub 发给执行器的一轮工作。 */
@@ -167,6 +168,7 @@ export const JobResult = z.strictObject({
   git: z.strictObject({ before: GitState.optional(), after: GitState.optional() }).optional(),
   workspace: z.strictObject({ path: z.string().min(1), branch: z.string().min(1), base_commit: GitState.shape.commit }).optional(),
   project_operation: ProjectOperationResult.optional(),
+  project_delivery_problem: z.enum(["delivery-conflict", "delivery-changed", "delivery-refused", "delivery-unknown"]).optional(),
   log: z.string().optional().describe("完整日志在执行器上的路径"),
   error: z.string().optional().describe("给人看的失败原因；不含密钥"),
 });
@@ -190,7 +192,8 @@ export const Job = z.strictObject({
  * self_update：能按 Hub 的期望版本自更新（ADR 0063）；声明它时必须同时登记 version、platform、install。
  */
 export const PROJECT_OPERATIONS_FEATURE = "project_operations";
-export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE] as const;
+export const MANAGED_GIT_FEATURE = "managed_git";
+export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE] as const;
 
 /**
  * 执行器启动时登记自己的能力。

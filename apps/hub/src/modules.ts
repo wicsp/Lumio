@@ -24,7 +24,7 @@ import { text as msg } from "./messages.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { CoreError, newId } from "@lumio/foundation";
-import { AgentTarget, RESPONSE_REASONS, type Job, type WorkCommandResult, type AgentRun, type WorkTask } from "@lumio/schema";
+import { AgentTarget, MANAGED_GIT_FEATURE, RESPONSE_REASONS, type Job, type WorkCommandResult, type AgentRun, type WorkTask } from "@lumio/schema";
 import { mergeStageGrant, PlanDispatchUnavailable, WorkService } from "@lumio/work";
 import type { AssistantContext, AssistantModel, AssistantTool } from "@lumio/assistant";
 import { AssistantMainConversations } from "./assistant-main.ts";
@@ -177,7 +177,8 @@ export class BusinessModules {
       },
     });
     this.projectOperations = new ProjectOperations(store, this.work);
-    this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now);
+    this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now,
+      project => this.projectOperations.managedGit(project));
     this.resources = new Resources(this, store, config, options.authorize ?? authorize);
     this.capabilities = new Capabilities(this, store, config, options.authorize);
     this.assistantStore = new SqliteAssistantStore(store.db);
@@ -315,6 +316,8 @@ export class BusinessModules {
     const priorJobs = jobs.list(undefined, task.id);
     const originalWorkspace = priorJobs.find(job => job.spec.worktree);
     let worktree: import("@lumio/schema").JobSpec["worktree"];
+    const managed = project && this.projectOperations.managedGit(project.id);
+    if (managed && !project.auto_worktree) throw new PlanDispatchUnavailable({ key: "jobs.worktree_configuration", args: [] });
     if (project?.auto_worktree) {
       if (!project.workdir || task.workdir && task.workdir !== project.workdir) {
         throw new PlanDispatchUnavailable({ key: "jobs.worktree_configuration", args: [] });
@@ -322,7 +325,14 @@ export class BusinessModules {
       if (!runtime.registration.features?.includes("project_worktree")) {
         throw new PlanDispatchUnavailable({ key: "jobs.worktree_unsupported", args: [] });
       }
+      if (managed && (engine.name !== "codex" || scope !== "os" || !runtime.registration.features?.includes(MANAGED_GIT_FEATURE))) {
+        throw new PlanDispatchUnavailable({ key: "project-operation.managed-runtime", args: [] });
+      }
+      if (managed && (options.permissions?.git || options.permissions?.access === "full")) {
+        throw new PlanDispatchUnavailable({ key: "project-operation.managed-permissions", args: [] });
+      }
       worktree = { project: project.id, task: task.id, base: project.worktree_base ?? "origin/main",
+        ...(managed ? { managed_git: true } : {}),
         ...(priorJobs.some(job => job.spec.worktree && job.result?.workspace) ? { reuse: true } : {}) };
     }
     if (originalWorkspace && (!worktree || originalWorkspace.spec.runtime !== runtime.actor
@@ -347,7 +357,8 @@ export class BusinessModules {
     const job = jobs.create({ runtime: runtime.actor, project: project?.id ?? null, worktree, workdir, timeout_seconds: (task.timeout_minutes ?? 120) * 60,
       ...(task.gpus ? { gpus: task.gpus } : {}), source: { task: task.id, round, ...(previous ? { previous: previous.spec.id } : {}) },
       run: { kind: "agent", engine: engine.name, ...(mode ? { interaction: mode } : {}), ...(task.model ? { model: task.model } : {}), ...(session ? { session } : {}), ...options,
-        prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope, input, requestHint) },
+        prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope, input,
+          worktree?.managed_git ? msg("project-operation.managed-hint") + "\n" + requestHint : requestHint) },
     }, now);
     if (binding) this.store.jobActivity.bindAccount({ ...binding, job: job.spec.id });
     return job;

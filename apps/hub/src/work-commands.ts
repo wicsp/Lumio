@@ -8,7 +8,8 @@ import type { HubStore, Identity } from "./store.ts";
 
 /** Shared HTTP/tool entry for Work writes. Approval never grants a human identity to the author. */
 export class WorkCommands {
-  constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly decide: typeof authorize, private readonly localRuntime?: string, private readonly now = () => new Date()) {
+  constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly decide: typeof authorize, private readonly localRuntime?: string,
+    private readonly now = () => new Date(), private readonly managedGit = (_project: string) => false) {
     store.db.transaction(() => {
       store.db.exec(`CREATE TABLE IF NOT EXISTS work_proposal_requests(actor TEXT NOT NULL, request TEXT NOT NULL,
         operation TEXT NOT NULL, proposal TEXT NOT NULL REFERENCES proposals(id), target_source TEXT, PRIMARY KEY(actor,request))`);
@@ -81,6 +82,10 @@ export class WorkCommands {
       }
       const replay = this.work.replay(request, identity.actor.id);
       if (replay) return replay;
+      if (operation.op === "work.task.grant" && (operation.args.permissions.git || operation.args.permissions.access === "full")) {
+        const project = this.work.task(operation.args.task).project;
+        if (project && this.managedGit(project)) throw new HubError("FORBIDDEN", { key: "project-operation.managed-permissions", args: [] });
+      }
       if (decision.result === "needs_approval") {
         if (operation.op !== "work.task.dispatch" && operation.op !== "work.task.plan.set" && operation.op !== "work.plan_template.save") throw new HubError("INVALID", { key: "capability.invalid", args: [] });
         const { request: frozenRequest, source } = this.work.proposalRequest(request);

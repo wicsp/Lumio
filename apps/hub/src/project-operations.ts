@@ -1,4 +1,4 @@
-import { PROJECT_OPERATIONS_FEATURE, ProjectDeploymentView, ProjectOperationSettings, ProjectOperationPolicy, ProjectOperationPolicyUpdate, ProjectOperationReceipt,
+import { MANAGED_GIT_FEATURE, PROJECT_OPERATIONS_FEATURE, ProjectDeploymentView, ProjectOperationSettings, ProjectOperationPolicy, ProjectOperationPolicyUpdate, ProjectOperationReceipt,
   ProjectOperationRequest, ProjectOperationRun, ProjectOperationStart, type Job, type ProjectOperationRegistration,
   type Proposal } from "@lumio/schema";
 import type { WorkService } from "@lumio/work";
@@ -20,6 +20,7 @@ const denied = () => new HubError("FORBIDDEN", { key: "server.request_not_author
 const unavailable = () => new HubError("CONFLICT", { key: "project-operation.unavailable", args: [] });
 const changed = () => new HubError("CONFLICT", { key: "project-operation.changed", args: [] });
 const terminal = new Set(["done", "failed", "cancelled", "unknown", "waiting_for_human"]);
+const entryKind = (kind: ProjectOperationRun["request"]["operation"]["kind"]) => kind === "merge" ? "publish" : kind;
 
 export class ProjectOperations {
   private readonly jobs: Jobs;
@@ -40,6 +41,8 @@ export class ProjectOperations {
     return row ? ProjectOperationPolicy.parse(JSON.parse(row.payload)) : null;
   }
 
+  managedGit(project: string) { return Boolean(this.policy(project)?.delivery); }
+
   settings(project: string, identity: Identity, now: Date) {
     if (identity.actor.role !== "human") throw denied();
     this.work.project(project);
@@ -55,11 +58,19 @@ export class ProjectOperations {
     const parsed = ProjectOperationPolicyUpdate.safeParse(raw);
     if (!parsed.success) throw invalid();
     return this.store.db.transaction(() => {
-      this.work.project(project);
+      const work = this.work.project(project);
       const previous = this.policy(project);
       if ((previous?.revision ?? 0) !== parsed.data.expected_revision) throw changed();
       const policy = ProjectOperationPolicy.parse({ ...parsed.data.policy, revision: parsed.data.expected_revision + 1 });
       const prior = previous?.repository === policy.repository ? previous : null;
+      if (Boolean(previous?.delivery) !== Boolean(policy.delivery)
+        && this.store.executionStore.list({ open: true }).some(job => job.spec.worktree?.project === project)) throw changed();
+      if (policy.delivery) {
+        if (!work.auto_worktree || !policy.allow_task_commit || policy.delivery.auto_merge && !policy.check) throw invalid();
+        if (JSON.stringify(prior?.delivery) !== JSON.stringify(policy.delivery)) {
+          this.entry(policy.delivery.runtime, "publish", policy.repository, now, policy.delivery);
+        }
+      }
       if (policy.check && JSON.stringify(policy.check) !== JSON.stringify(prior?.check)) {
         this.entry(policy.check.runtime, "check", policy.repository, now, policy.check);
       }
@@ -76,10 +87,12 @@ export class ProjectOperations {
   }
 
   private entry(runtimeId: string, kind: ProjectOperationRegistration["kind"], repository: string, now: Date,
-    wanted?: { entry: string; entry_version: string; target?: string }): ProjectOperationRegistration {
+    wanted?: { entry: string; entry_version: string; target?: string; main?: string }): ProjectOperationRegistration {
     const runtime = this.store.runtimes(now).find(value => value.actor === runtimeId);
     const entry = runtime?.registration.project_operations?.find(value => value.kind === kind && value.repository === repository
-      && (!wanted || value.entry === wanted.entry && value.entry_version === wanted.entry_version && value.target === wanted.target));
+      && (!wanted || value.entry === wanted.entry && value.entry_version === wanted.entry_version
+        && value.target === wanted.target && value.main === wanted.main));
+    if (kind === "publish" && !runtime?.registration.features?.includes(MANAGED_GIT_FEATURE)) throw unavailable();
     if (!runtime?.online || !runtime.registration.features?.includes(PROJECT_OPERATIONS_FEATURE) || !entry?.ready) throw unavailable();
     return entry;
   }
@@ -95,6 +108,31 @@ export class ProjectOperations {
 
   private frozen(row: RecordRow) { return ProjectOperationRun.parse(JSON.parse(row.run)); }
 
+  private deliveries(task: string, repository: string, kind: "publish" | "merge") {
+    return this.store.db.query<RecordRow, [string, string, string]>(
+      "SELECT * FROM project_operation_requests WHERE json_extract(run,'$.context.task')=? AND json_extract(run,'$.context.repository')=? AND json_extract(run,'$.request.operation.kind')=? ORDER BY rowid DESC")
+      .all(task, repository, kind);
+  }
+
+  private published(task: string, repository: string, main: string, delivery: string) {
+    const row = this.deliveries(task, repository, "publish").find(value => value.job === delivery);
+    if (!row || this.frozen(row).registration.main !== main) throw changed();
+    const receipt = this.receipt(row);
+    if (receipt.status !== "succeeded" || receipt.result.kind !== "publish") throw changed();
+    return receipt.result;
+  }
+
+  private previousDelivery(task: string, repository: string, main: string) {
+    for (const row of this.deliveries(task, repository, "merge")) {
+      if (this.frozen(row).registration.main !== main) continue;
+      const receipt = this.receipt(row);
+      if (receipt.status === "succeeded" && receipt.result.kind === "merge") {
+        const published = this.published(task, repository, main, receipt.result.delivery);
+        return { source: published.commit, main: receipt.result.main };
+      }
+    }
+  }
+
   private receipt(row: RecordRow): ProjectOperationReceipt {
     const base = { request_id: row.request, at: row.submitted };
     const job = row.job ? this.store.executionStore.get(row.job) : undefined;
@@ -103,7 +141,8 @@ export class ProjectOperations {
     }
     if (job && terminal.has(job.status)) {
       const status = job.status === "unknown" || job.status === "done" ? "unknown" : "failed";
-      return ProjectOperationReceipt.parse({ ...base, status, at: job.result?.finished ?? base.at, reason: status === "unknown" ? "execution-unconfirmed" : "operation-failed" });
+      return ProjectOperationReceipt.parse({ ...base, status, at: job.result?.finished ?? base.at,
+        reason: job.result?.project_delivery_problem ?? (status === "unknown" ? "execution-unconfirmed" : "operation-failed") });
     }
     if (job) return ProjectOperationReceipt.parse({ ...base, status: row.started ? "running" : "queued" });
     const proposal = row.proposal && this.store.proposal(row.proposal);
@@ -140,20 +179,55 @@ export class ProjectOperations {
       if (!policy) throw unavailable();
       const { operation } = request;
       let executor = source.job.spec.runtime;
-      let preferred: { entry: string; entry_version: string; target?: string } | undefined;
+      let preferred: { entry: string; entry_version: string; target?: string; main?: string } | undefined;
+      let delivery: ProjectOperationRun["delivery"], previousDelivery: ProjectOperationRun["previous"], checkDelivery: string | undefined;
+      let previousPublishes: ProjectOperationRun["previous_publishes"];
       if (operation.kind === "commit") {
         const run = source.job.spec.run;
         if (!policy.allow_task_commit || run.kind !== "agent" || run.engine !== "codex"
           || run.permissions?.access === "read" || run.permissions?.access === "full" || run.permissions?.git) throw denied();
+      } else if (operation.kind === "publish" || operation.kind === "merge") {
+        const selected = policy.delivery, parent = source.job.spec;
+        if (!selected || !parent.worktree?.managed_git || parent.run.kind !== "agent"
+          || parent.run.permissions?.access === "full" || parent.run.permissions?.git
+          || parent.run.permissions?.access === "read" && (operation.kind === "publish" || !source.task.plan)) throw denied();
+        executor = selected.runtime;
+        preferred = selected;
+        if (operation.kind === "merge") {
+          if (!selected.auto_merge || source.task.plan && (!selected.merge_stage
+            || !this.stageContainsJob(source.task, selected.merge_stage, parent.id))) throw denied();
+          delivery = this.published(source.task.id, policy.repository, selected.main, operation.delivery);
+          if (delivery.head !== operation.commit || this.checkStatus(source.project, operation.commit, policy.revision, delivery.branch) !== "passed") throw changed();
+        } else {
+          previousDelivery = this.previousDelivery(source.task.id, policy.repository, selected.main);
+          previousPublishes = this.deliveries(source.task.id, policy.repository, "publish").flatMap(row => {
+            const receipt = this.receipt(row);
+            return receipt.status === "succeeded" && receipt.result.kind === "publish" && receipt.result.commit !== operation.commit
+              && this.frozen(row).registration.main === selected.main ? [receipt.result] : [];
+          }).slice(0, 8);
+        }
       } else {
         const selected = operation.kind === "check" ? policy.check : policy.deploy.find(value => value.target === operation.target);
         if (!selected) throw unavailable();
         executor = selected.runtime;
         preferred = selected;
+        if (operation.kind === "check" && policy.delivery) {
+          for (const candidate of this.deliveries(source.task.id, policy.repository, "publish")) {
+            const value = this.receipt(candidate);
+            if (value.status === "succeeded" && value.result.kind === "publish" && value.result.head === operation.commit
+              && this.frozen(candidate).registration.main === policy.delivery.main) {
+              checkDelivery = value.result.branch;
+              break;
+            }
+          }
+        }
       }
-      const registration = this.entry(executor, operation.kind, policy.repository, now, preferred);
+      const registration = this.entry(executor, entryKind(operation.kind), policy.repository, now, preferred);
       const branch = `lumio/${source.task.id}`;
-      const run = ProjectOperationRun.parse({ kind: "project-operation", request, branch, registration, context: {
+      const run = ProjectOperationRun.parse({ kind: "project-operation", request, branch, registration,
+        ...(delivery ? { delivery } : {}), ...(previousDelivery ? { previous: previousDelivery } : {}),
+        ...(previousPublishes?.length ? { previous_publishes: previousPublishes } : {}),
+        ...(checkDelivery ? { check_delivery: checkDelivery } : {}), context: {
         project: source.project, task: source.task.id, job: source.job.spec.id, requester: identity.actor.id, runtime: source.job.spec.runtime,
         round: source.job.spec.source!.round, stage: source.task.turn.stage, repository: policy.repository, policy_revision: policy.revision,
       } });
@@ -202,11 +276,20 @@ export class ProjectOperations {
     return ProjectDeploymentView.parse({ receipt: this.receipt(row), ready });
   }
 
-  private checkStatus(project: string, commit: string) {
+  private stageContainsJob(task: ReturnType<WorkService["task"]>, stage: string, job: string) {
+    return task.turn.job === job && task.turn.stage === stage
+      || task.turn.parallel?.some(value => value.job === job && value.stage === stage);
+  }
+
+  private checkStatus(project: string, commit: string, revision?: number, branch?: string) {
     const rows = this.store.db.query<RecordRow, [string, string]>(
-      "SELECT * FROM project_operation_requests WHERE json_extract(run,'$.context.project')=? AND json_extract(run,'$.request.operation.kind')='check' AND json_extract(run,'$.request.operation.commit')=? ORDER BY submitted DESC LIMIT 1"
+      "SELECT * FROM project_operation_requests WHERE json_extract(run,'$.context.project')=? AND json_extract(run,'$.request.operation.kind')='check' AND json_extract(run,'$.request.operation.commit')=? ORDER BY rowid DESC"
     ).all(project, commit);
-    const latest = rows[0] ? this.receipt(rows[0]) : undefined;
+    const row = rows.find(row => {
+      const run = this.frozen(row);
+      return revision === undefined || run.context.policy_revision === revision && run.check_delivery === branch;
+    });
+    const latest = row ? this.receipt(row) : undefined;
     if (!latest) return "not_run" as const;
     if (latest.status === "succeeded" && latest.result.kind === "check") return latest.result.outcome;
     return latest.status === "queued" || latest.status === "running" ? "running" as const : "failed" as const;
@@ -243,7 +326,15 @@ export class ProjectOperations {
       const policy = this.policy(run.context.project);
       if (!row || row.job !== id || task.outcome !== "open" || task.project !== run.context.project
         || policy?.revision !== run.context.policy_revision) throw changed();
-      this.entry(identity.actor.id, run.request.operation.kind, run.context.repository, now, run.registration);
+      const operation = run.request.operation;
+      this.entry(identity.actor.id, entryKind(operation.kind), run.context.repository, now, run.registration);
+      if (operation.kind === "publish" || operation.kind === "merge") {
+        if (!policy.delivery || policy.delivery.runtime !== identity.actor.id || !this.jobs.live(run.context.runtime, run.context.job)) throw denied();
+        if (operation.kind === "merge" && (!run.delivery || !policy.delivery.auto_merge
+          || this.checkStatus(run.context.project, operation.commit, policy.revision, run.delivery.branch) !== "passed")) throw changed();
+        const earlier = [...this.deliveries(task.id, run.context.repository, "publish"), ...this.deliveries(task.id, run.context.repository, "merge")];
+        if (earlier.some(value => value.job !== id && value.started && this.receipt(value).status === "running")) throw unavailable();
+      }
       if (run.request.operation.kind === "deploy") {
         if (!run.approval || this.store.proposal(run.approval)?.status !== "accepted") throw denied();
         const others = this.store.db.query<RecordRow, [string, string, string]>(`SELECT * FROM project_operation_requests

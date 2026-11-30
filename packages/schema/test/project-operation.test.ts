@@ -21,6 +21,11 @@ test("project operations accept bounded data without argv or caller-selected exe
   expect(ProjectOperationRequest.safeParse({ request_id, operation: { kind: "check", commit: revision } }).success).toBe(true);
   expect(ProjectOperationRequest.safeParse({ request_id, operation: { kind: "check", commit: "aaaaaaa" } }).success).toBe(false);
   expect(ProjectOperationRequest.safeParse({ request_id, operation: { kind: "deploy", commit: revision, target: "fixture-mio" } }).success).toBe(true);
+  const publish = { kind: "publish", commit: revision, title: "Fixture delivery" };
+  expect(ProjectOperationRequest.safeParse({ request_id, operation: publish }).success).toBe(true);
+  expect(ProjectOperationRequest.safeParse({ request_id, operation: { ...publish, branch: "main", repository } }).success).toBe(false);
+  expect(ProjectOperationRequest.safeParse({ request_id, operation: { kind: "merge", commit: revision, delivery: `job_${suffix}` } }).success).toBe(true);
+  expect(ProjectOperationRequest.safeParse({ request_id, operation: { kind: "merge", commit: revision, delivery: 1 } }).success).toBe(false);
 });
 
 test("project policy uses registered entries and deployment approval freezes its target and version", () => {

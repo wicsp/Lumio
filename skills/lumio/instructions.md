@@ -75,7 +75,14 @@ An active Lumio development round can request an operation registered by the pro
 - `{"kind":"commit","expected_head":"<full Git commit>","paths":["src/file.ts"],"message":"app: change"}`
 - `{"kind":"check","commit":"<full Git commit>"}`
 - `{"kind":"deploy","commit":"<full main commit>","target":"mio"}`
+- `{"kind":"publish","commit":"<full task commit>","title":"PR title","body":"Optional description"}`
+- `{"kind":"merge","commit":"<published PR head>","delivery":"<delivery job ID from publish result>"}`
 
 Use a new request ID for a different operation. An accepted deployment waits for its own execution receipt.
 A successful check receipt includes a distinct `outcome`. Project operations do not grant a shell, Git push access,
 or permission to approve a deployment. If the project or executor has not opted in, follow the existing instructions.
+
+For a project using managed Git delivery (ADR 0091), keep the task worktree on its assigned branch. Commit on the task branch,
+publish the resulting commit, and check the published `head` from the receipt before using the managed merge operation.
+The `head` may differ from the source commit after an earlier squash merge. Use the reported `main` commit for deployment.
+Do not request Git write or full access for delivery. When a check or merge is blocked, report the reason and the PR.
