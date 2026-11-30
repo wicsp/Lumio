@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,7 +10,7 @@ import {
   type WorkCommandRequest,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
-import { createGitHubProjectApp, type GitHubProjectApp } from "../src/github-project-app.ts";
+import { createGitHubProjectApp, projectGitHubAppSource, type GitHubProjectApp } from "../src/github-project-app.ts";
 import { startHub } from "../src/server.ts";
 import { HubStore } from "../src/store.ts";
 
@@ -62,6 +62,37 @@ test("GitHub proves ownership and mints grants for the verified repository with 
   await expect(app.connect(binding.repo, "fixture-code", "fixture-verifier", now)).rejects.toMatchObject({ code: "CONFLICT" });
   expect(permissions).toHaveLength(2);
   expect(requests).not.toContain(app.installationUrl);
+});
+
+test("the Hub discovers the first private GitHub App file after startup and refuses unsafe replacements", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "lumio-github-app-file-"));
+  const path = join(temp, "github-app.json");
+  const stage = join(temp, "stage.json");
+  const source = projectGitHubAppSource({ LUMIO_GITHUB_APP_CONFIG_FILE: path }, "https://example.invalid");
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" },
+    publicKeyEncoding: { type: "pkcs1", format: "pem" } });
+  try {
+    expect(source()).toBeUndefined();
+    const data = { client: "fixture-client", secret: "fixture-secret", slug: "fixture-app", pem: privateKey };
+    await writeFile(stage, JSON.stringify(data), { mode: 0o600 });
+    await symlink(stage, path);
+    expect(source()).toBeUndefined();
+    await rm(path);
+    await rename(stage, path);
+    const registered = source();
+    expect(registered?.installationUrl).toBe("https://github.com/apps/fixture-app/installations/new");
+    expect(source()).toBe(registered!);
+    const consent = new URL(registered!.authorizationUrl("fixture-state", "fixture-proof"));
+    expect(consent.searchParams.get("client_id")).toBe("fixture-client");
+    expect(consent.searchParams.get("redirect_uri")).toBe("https://example.invalid/");
+    await chmod(path, 0o644);
+    expect(source()).toBeUndefined();
+    await writeFile(stage, JSON.stringify({ ...data, slug: "fixture-replacement" }), { mode: 0o600 });
+    await rename(stage, path);
+    expect(source()?.installationUrl).toContain("fixture-replacement");
+    await rm(path);
+    expect(source()).toBeUndefined();
+  } finally { await rm(temp, { recursive: true, force: true }); }
 });
 
 test("browser setup is bound to the human and paired workers; only a started matching lease gets a GitHub token", async () => {

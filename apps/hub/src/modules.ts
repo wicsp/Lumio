@@ -1,6 +1,6 @@
 import { ProjectOperations } from "./project-operations.ts";
 import { ProjectDeliverySetup } from "./project-delivery-setup.ts";
-import { configuredGitHubProjectApp, type GitHubProjectApp } from "./github-project-app.ts";
+import { projectGitHubAppSource, type GitHubProjectApp } from "./github-project-app.ts";
 import { authorizeJobAccount, sameJobAccount, type JobAccountSelection } from "./job-accounts.ts";
 import { ApprovalSummaries } from "./approval-summary.ts";
 import { reviewSecurity } from "./security-review.ts";
@@ -183,7 +183,7 @@ export class BusinessModules {
     this.projectOperations = new ProjectOperations(store, this.work);
     const installer = URL.parse(process.env.LUMIO_DELIVERY_MAC_INSTALLER_URL ?? "");
     this.projectDeliverySetup = new ProjectDeliverySetup(store, this.work, this.projectOperations,
-      options.githubProjectApp ?? configuredGitHubProjectApp(process.env, config.publicUrl),
+      options.githubProjectApp ? () => options.githubProjectApp : projectGitHubAppSource(process.env, config.publicUrl),
       installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined);
     this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));

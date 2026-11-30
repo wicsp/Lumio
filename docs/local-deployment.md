@@ -178,6 +178,17 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 `LUMIO_GITHUB_APP_KEY_FILE`。私钥使用 Hub 可读的绝对路径，仅文件所有者有权访问。
 GitHub App 回调地址为 Hub 公网 HTTPS 地址的根路径（含末尾的 `/`），
 仓库权限需要 Contents 和 Pull requests 的读写权限。配置通过实例的服务密钥管理提供。
+也可用 `LUMIO_GITHUB_APP_CONFIG_FILE` 指定私有 JSON 文件。文件由服务账号或 root 持有，
+权限为 0600，部署方原子写入；Hub 在下次请求时加载，原有环境变量方式继续可用。
+
+部署方可运行 `scripts/prepare-github-app.ts`，在同一台机器打开一次性的本机准备页。
+通过 `--owner` 指定将持有私有 App 的 GitHub 账户，`--hub` 指定公开 HTTPS Hub 地址。
+Mio 使用 `--mio --recovery-file <私有路径>`，部署配置须先将 Hub 的 `LUMIO_GITHUB_APP_CONFIG_FILE` 指向
+`/etc/lumio-mio-trial/github-app.json`。准备页只在运行中的 Hub 已使用该配置路径、
+公开地址匹配且尚无配置文件时开放。其他部署可用 `--output` 和 `--key-path` 生成
+私有的 `github-app.env` 和 PEM 文件。所有者在 GitHub 页面亲自填写名称并创建 App。
+回调核对账户、权限和单次状态后保存部署凭据。如果 SSH 接入失败，部署方可在原机器用
+`--resume` 重试同一份私有凭据。随后所有者回到项目向导，只为所选仓库安装并授权。
 
 管理员将签名的 macOS 交付组件发布到可信 HTTPS 地址后，可用
 `LUMIO_DELIVERY_MAC_INSTALLER_URL` 将下载入口显示在开通向导中。

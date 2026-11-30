@@ -21,7 +21,7 @@ const denied = () => new HubError("FORBIDDEN", { key: "server.request_not_author
 
 export class ProjectDeliverySetup {
   constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly operations: ProjectOperations,
-    private readonly app?: GitHubProjectApp, private readonly installer?: string) {
+    private readonly app: () => GitHubProjectApp | undefined, private readonly installer?: string) {
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS project_delivery_oauth(id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS project_delivery_setup(
@@ -50,7 +50,8 @@ export class ProjectDeliverySetup {
     const value = this.work.project(project);
     const repo = githubProjectRepo(value.repo);
     const setup = row?.setup ? JSON.parse(row.setup) as Setup : undefined;
-    const available = !!this.app && !!repo;
+    const app = this.app();
+    const available = !!app && !!repo;
     const binding = row ? JSON.parse(row.binding) as GitHubProjectBinding : undefined;
     const connected = !!binding && binding.repo.toLowerCase() === repo?.toLowerCase();
     const checks = setup?.probes.map(({ role, result }) => ({ role, result })) ?? [];
@@ -64,7 +65,7 @@ export class ProjectDeliverySetup {
     return ProjectDeliverySetupView.parse({
       github: available ? connected ? "connected" : "disconnected" : "unavailable",
       repository: connected ? "https://github.com/" + binding.repo : repo ? "https://github.com/" + repo : undefined,
-      install_url: available ? this.app?.installationUrl : undefined,
+      install_url: available ? app?.installationUrl : undefined,
       device_install_url: this.installer,
       device: row?.device ?? devices.find(device => device.name === defaultDevice)?.id, devices, state, checks,
     });
@@ -76,7 +77,7 @@ export class ProjectDeliverySetup {
     const parsed = ProjectDeliverySetupCommand.safeParse(raw);
     if (!parsed.success) throw new HubError("INVALID", { key: "project-operation.invalid", args: [] });
     const command = parsed.data, repo = githubProjectRepo(current.repo);
-    const app = this.app;
+    const app = this.app();
     if (command.action === "disconnect") {
       this.store.db.transaction(() => {
         this.store.db.query("DELETE FROM project_delivery_setup WHERE project=?").run(project);
@@ -255,7 +256,7 @@ export class ProjectDeliverySetup {
   private connected(target: CredentialTarget) {
     const { project, repository, scope, runtime, registration } = target;
     const row = this.row(project);
-    if (!this.app || !row?.enabled || !row.setup || githubProjectRepo(repository)?.toLowerCase() !== (JSON.parse(row.binding) as GitHubProjectBinding).repo.toLowerCase()
+    if (!this.app() || !row?.enabled || !row.setup || githubProjectRepo(repository)?.toLowerCase() !== (JSON.parse(row.binding) as GitHubProjectBinding).repo.toLowerCase()
       || githubProjectRepo(this.work.project(project).repo)?.toLowerCase() !== githubProjectRepo(repository)?.toLowerCase()) throw setupError("changed");
     const runner = (JSON.parse(row.setup) as Setup)[scope === "write" ? "publish" : "check"];
     if (runner.runtime !== runtime || JSON.stringify(runner.registration) !== JSON.stringify(registration)) throw denied();
@@ -266,7 +267,9 @@ export class ProjectDeliverySetup {
 
   async mint(target: CredentialTarget, now: Date) {
     const row = this.connected(target);
-    const token = await this.app!.credential(JSON.parse(row.binding) as GitHubProjectBinding, target.scope, now);
+    const app = this.app();
+    if (!app) throw setupError("changed");
+    const token = await app.credential(JSON.parse(row.binding) as GitHubProjectBinding, target.scope, now);
     const latest = this.connected(target);
     if (latest.binding !== row.binding || latest.setup !== row.setup) throw setupError("changed");
     return token;
