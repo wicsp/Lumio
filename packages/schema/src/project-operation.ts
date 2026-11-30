@@ -31,9 +31,11 @@ export const ProjectOperationRegistration = z.strictObject({
   entry_version: release,
   target: slug.optional(),
   main: mainBranch.optional(),
+  github_app: z.literal(true).optional(),
   ready: z.boolean(),
 }).refine(value => (value.kind === "deploy") === (value.target !== undefined)
-  && (value.kind === "publish") === (value.main !== undefined));
+  && (value.kind === "publish") === (value.main !== undefined)
+  && (!value.github_app || value.kind === "publish" || value.kind === "check"));
 
 /** ADR 0090. An unset operation is unavailable; entry IDs refer to registered Runtime operations. */
 export const ProjectOperationPolicy = z.strictObject({
@@ -106,13 +108,15 @@ export const ProjectOperationRun = z.strictObject({
   check_delivery: deliveryRef.optional(),
 });
 export const ProjectOperationStart = z.strictObject({ job: idOf("job"), lease: z.string().min(16) });
+export const ProjectOperationStartResult = z.strictObject({ ready: z.literal(true), github_credential: z.literal(true).optional() });
 // Private Runtime installation file. Only the registration projection is sent over HTTP.
 const localPath = z.string().regex(/^\/.+/);
 const localEntry = { entry: slug, repository, checkout: localPath };
 export const ProjectOperationEntries = z.array(z.discriminatedUnion("kind", [
   z.strictObject({ ...localEntry, kind: z.literal("commit"), name: z.string().trim().min(1), email: z.email() }),
-  z.strictObject({ ...localEntry, kind: z.literal("check"), bun: localPath }),
-  z.strictObject({ ...localEntry, kind: z.literal("publish"), main: mainBranch, name: z.string().trim().min(1), email: z.email() }),
+  z.strictObject({ ...localEntry, kind: z.literal("check"), bun: localPath, github_app: z.literal(true).optional() }),
+  z.strictObject({ ...localEntry, kind: z.literal("publish"), main: mainBranch, name: z.string().trim().min(1), email: z.email(),
+    github_app: z.literal(true).optional() }),
   z.strictObject({ ...localEntry, kind: z.literal("deploy"), target: slug, command: localPath,
     health: z.url({ protocol: /^https$/ }), version_files: z.array(localPath).min(1).max(32) }),
 ])).min(1).max(40);

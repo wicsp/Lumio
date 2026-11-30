@@ -170,3 +170,21 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 对有交接计划的任务，配置计划允许合并的阶段 ID，并将应经过的 review 列为它的前驱。
 合并使用 GitHub 的直接 squash 合并，仓库要求人工 review 或其他合并规则时由 GitHub 裁决。
 需要合并队列的仓库可保持自动合并关闭，通过 GitHub 完成合并，下一次交付会验证已合并的 PR 后复用记录。
+
+### 网页开通受管交付（ADR 0092）
+
+部署管理员为 Hub 配置同一个 GitHub App 的 `LUMIO_GITHUB_APP_CLIENT_ID`、
+`LUMIO_GITHUB_APP_CLIENT_SECRET`、`LUMIO_GITHUB_APP_SLUG` 和
+`LUMIO_GITHUB_APP_KEY_FILE`。私钥使用 Hub 可读的绝对路径，仅文件所有者有权访问。
+GitHub App 回调地址为 Hub 公网 HTTPS 地址的根路径（含末尾的 `/`），
+仓库权限需要 Contents 和 Pull requests 的读写权限。配置通过实例的服务密钥管理提供。
+
+管理员将签名的 macOS 交付组件发布到可信 HTTPS 地址后，可用
+`LUMIO_DELIVERY_MAC_INSTALLER_URL` 将下载入口显示在开通向导中。
+当前向导会发现和核对已登记的执行器。首次准备独立系统账号、登记入口
+及提供签名安装包仍由部署维护方完成。交付与检查分别用独立 Unix 账号和
+无通用 Agent 引擎的 Runtime，名称为开发设备名加 `-delivery` 和 `-check`。两种入口使用同一个登记仓库 URL，
+并设置 `github_app: true`。已有使用私有环境令牌登记的入口仍可手动配置。
+
+项目所有者从「项目操作 → 设置受管交付」进入，按提示在 GitHub 选择当前项目仓库，
+返回 Lumio 连接并检查配对设备，就绪后确认启用。

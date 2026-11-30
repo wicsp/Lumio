@@ -162,6 +162,7 @@ test("authorization table is exhaustively checked, including private=false", () 
   const exclusiveV2Roles: Partial<Record<string, string>> = {
     "execution.archive": "runtime",
     "project-operation.start": "runtime",
+    "delivery-setup.device": "runtime",
     "project-operation.request": "agent",
   };
   expect(new Set(AUTHORIZATION_RULES.map((rule) => `${rule.role}/${rule.operation}/${rule.includePrivate}`)).size).toBe(AUTHORIZATION_RULES.length);

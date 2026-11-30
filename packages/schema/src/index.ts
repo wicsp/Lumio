@@ -13,7 +13,9 @@ export * from "./knowledge-graph.ts";
 export * from "./entities.ts";
 export * from "./job.ts";
 export * from "./project-operation.ts";
-import { ProjectDeploymentApproval, ProjectOperationContext, ProjectOperationPolicy, ProjectOperationReceipt, ProjectOperationRequest, ProjectOperationRegistration, ProjectOperationPolicyUpdate, ProjectOperationStart, ProjectOperationSettings, ProjectDeploymentView } from "./project-operation.ts";
+export * from "./project-delivery-setup.ts";
+import { ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectGitHubCredential } from "./project-delivery-setup.ts";
+import { ProjectOperationStartResult, ProjectDeploymentApproval, ProjectOperationContext, ProjectOperationPolicy, ProjectOperationReceipt, ProjectOperationRequest, ProjectOperationRegistration, ProjectOperationPolicyUpdate, ProjectOperationStart, ProjectOperationSettings, ProjectDeploymentView } from "./project-operation.ts";
 export * from "./job-activity.ts";
 export * from "./execution-overview.ts";
 import { ExecutionOverview, ExecutionOverviewQuery } from "./execution-overview.ts";
@@ -125,6 +127,12 @@ export const CONTRACTS = {
   "project-operation-registration": ProjectOperationRegistration,
   "project-operation-policy-update": ProjectOperationPolicyUpdate,
   "project-operation-start": ProjectOperationStart,
+  "project-operation-start-result": ProjectOperationStartResult,
+  "project-delivery-setup-command": ProjectDeliverySetupCommand,
+  "project-delivery-setup-view": ProjectDeliverySetupView,
+  "project-delivery-device-probe": ProjectDeliveryDeviceProbe,
+  "project-delivery-device-report": ProjectDeliveryDeviceReport,
+  "project-github-credential": ProjectGitHubCredential,
   "project-operation-settings": ProjectOperationSettings,
   "project-deployment-view": ProjectDeploymentView,
   "submit-job": SubmitJob,

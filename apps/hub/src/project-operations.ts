@@ -312,7 +312,7 @@ export class ProjectOperations {
     this.store.audit(identity, JSON.stringify({ operation: "project-operation.approve", job, target, context: run.context }), "allow", proposal.id, "queued");
   }
 
-  start(raw: unknown, identity: Identity, now: Date) {
+  start(raw: unknown, identity: Identity, now: Date, requireConnection?: (target: ReturnType<ProjectOperations["githubScope"]>) => void) {
     if (identity.actor.role !== "runtime") throw denied();
     const parsed = ProjectOperationStart.safeParse(raw);
     if (!parsed.success) throw invalid();
@@ -343,11 +343,36 @@ export class ProjectOperations {
           .all(id, run.context.repository, run.request.operation.target);
         if (others.some(value => ["running", "unknown"].includes(this.receipt(value).status))) throw unavailable();
       } else if (run.request.operation.kind === "commit" && !this.jobs.live(run.context.runtime, run.context.job)) throw denied();
+      if (run.registration.github_app) requireConnection?.(this.githubTarget(run, identity.actor.id));
       if (!row.started) {
         this.store.db.query("UPDATE project_operation_requests SET started=? WHERE job=?").run(now.toISOString(), id);
         this.store.audit(identity, JSON.stringify({ operation: "project-operation.start", job: id, context: run.context }), "allow", run.approval, "started");
       }
-      return { ready: true };
+      return { ready: true, ...(run.registration.github_app ? { github_credential: true } : {}) };
     }).immediate();
+  }
+
+  githubScope(raw: unknown, identity: Identity, now: Date) {
+    if (identity.actor.role !== "runtime") throw denied();
+    const parsed = ProjectOperationStart.safeParse(raw);
+    if (!parsed.success) throw invalid();
+    const { job: id, lease } = parsed.data;
+    const job = this.store.executionStore.get(id);
+    const run = job?.spec.run;
+    if (!job || run?.kind !== "project-operation" || !run.registration.github_app
+      || job.spec.lease !== lease || !this.jobs.live(identity.actor.id, id)) throw denied();
+    const row = this.row(run.context.requester, run.request.request_id);
+    const policy = this.policy(run.context.project);
+    const task = this.work.task(run.context.task);
+    const registration = this.entry(identity.actor.id, run.registration.kind, run.context.repository, now, run.registration);
+    if (!row?.started || row.job !== id || policy?.revision !== run.context.policy_revision
+      || task.outcome !== "open" || task.project !== run.context.project || !registration.github_app) throw changed();
+    if (run.registration.kind === "publish" && !this.jobs.live(run.context.runtime, run.context.job)) throw denied();
+    return this.githubTarget(run, identity.actor.id);
+  }
+
+  private githubTarget(run: ProjectOperationRun, runtime: string) {
+    return { project: run.context.project, repository: run.context.repository, runtime,
+      registration: run.registration, scope: run.registration.kind === "publish" ? "write" as const : "read" as const };
   }
 }

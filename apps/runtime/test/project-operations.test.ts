@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ProjectOperationRequest } from "@lumio/schema";
-import { commitProjectPaths } from "../src/project-operations.ts";
+import { commitProjectPaths, RuntimeProjectOperations } from "../src/project-operations.ts";
 
 test("project commit takes only selected paths and keeps other staged changes and the bound branch", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "lumio-operation-git-")));
@@ -181,5 +181,28 @@ process.exit(child.exitCode ?? 1);
     command("remote", "set-url", "origin", "https://github.com/fixture/other.git");
     await expect(run(checkout)).rejects.toThrow("changed");
     expect(apiCalls).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("device probe binds the registered checkout and supports a delivery worker without a static GitHub token", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "lumio-delivery-probe-test-")));
+  const registry = join(root, "entries.json");
+  const repository = "https://github.com/fixture/repo";
+  const env = { HOME: root, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-C", root, ...args], { env });
+    expect(result.success).toBe(true);
+  };
+  try {
+    git("init", "-b", "main");
+    git("remote", "add", "origin", repository);
+    writeFileSync(registry, JSON.stringify([{ kind: "publish", entry: "publish", repository, checkout: root, main: "main", name: "Fixture", email: "fixture@example.invalid", github_app: true }]), { mode: 0o600 });
+    const worker = RuntimeProjectOperations.open(registry, env, root, async () => { throw Error("A local probe must not make HTTP requests"); })!;
+    const { entry, entry_version } = worker.entries[0]!.public;
+    const probe = { id: "p".repeat(43), role: "publish", repository, entry, entry_version } as const;
+    expect(worker.probe(probe)).toBe("ready");
+    expect(worker.probe({ ...probe, entry_version: "other" })).toBe("entry-changed");
+    git("remote", "set-url", "origin", "https://github.com/other/repo");
+    expect(worker.probe(probe)).toBe("repository-mismatch");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

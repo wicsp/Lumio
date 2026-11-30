@@ -1,0 +1,38 @@
+import { z } from "zod";
+import { Timestamp, idOf } from "./common.ts";
+import { ProjectOperationRepository } from "./project-operation.ts";
+
+export const PROJECT_DELIVERY_SETUP_FEATURE = "project_delivery_setup";
+const state = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const role = z.enum(["commit", "publish", "check"]);
+const registration = z.strictObject({ entry: z.string().min(1).max(64), entry_version: z.string().min(1).max(120) });
+const probeResult = z.enum(["ready", "missing-git", "checkout-unavailable", "repository-mismatch", "check-unavailable", "entry-changed"]);
+export const ProjectDeliverySetupCommand = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("connect") }),
+  z.strictObject({ action: z.literal("finish"), state, code: z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/) }),
+  z.strictObject({ action: z.literal("prepare"), device: idOf("act") }),
+  z.strictObject({ action: z.literal("enable"), auto_merge: z.boolean(), merge_stage: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).optional() }),
+  z.strictObject({ action: z.literal("disconnect") }),
+]);
+export const ProjectDeliverySetupView = z.strictObject({
+  github: z.enum(["unavailable", "disconnected", "connected"]),
+  repository: ProjectOperationRepository.optional(),
+  install_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
+  authorize_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
+  device_install_url: z.url({ protocol: /^https$/ }).optional(),
+  devices: z.array(z.strictObject({ id: idOf("act"), name: z.string(), online: z.boolean() })),
+  device: idOf("act").optional(),
+  state: z.enum(["idle", "install-required", "probing", "failed", "ready", "enabled"]),
+  checks: z.array(z.strictObject({ role, result: z.union([probeResult, z.literal("pending")]) })),
+});
+export const ProjectDeliveryDeviceProbe = z.strictObject({
+  id: state, role, repository: ProjectOperationRepository, ...registration.shape,
+  workdir: z.string().min(1).optional(),
+});
+export const ProjectDeliveryDeviceReport = z.strictObject({ id: state, result: probeResult });
+export const ProjectGitHubCredential = z.strictObject({ token: z.string().min(1).max(1024), expires_at: Timestamp });
+export type ProjectDeliverySetupCommand = z.infer<typeof ProjectDeliverySetupCommand>;
+export type ProjectDeliverySetupView = z.infer<typeof ProjectDeliverySetupView>;
+export type ProjectDeliveryDeviceProbe = z.infer<typeof ProjectDeliveryDeviceProbe>;
+export type ProjectDeliveryDeviceReport = z.infer<typeof ProjectDeliveryDeviceReport>;
+export type ProjectGitHubCredential = z.infer<typeof ProjectGitHubCredential>;

@@ -1,4 +1,4 @@
-import { ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
+import { ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
@@ -222,6 +222,13 @@ export function createClient(options: { url: string; token?: string; language?: 
     undoAssistantTool(tool: string, request_id: string) { return request(`/v2/assistant/tools/${validate(idOf("tool"), tool)}/undo`, {}, WorkCommandResult, { request_id: validate(RequestId, request_id) }); },
     workAttention() { return request("/v2/work/attention", {}, WorkAttention.array()); },
     workCommand(input: WorkCommandRequest) { return request("/v2/work/commands", {}, WorkCommandResult, validate(WorkCommandRequest, input)); },
+    projectDeliverySetup(project: string) {
+      return request(`/v2/work/projects/${validate(idOf("prj"), project)}/delivery-setup`, {}, ProjectDeliverySetupView);
+    },
+    projectDeliverySetupCommand(project: string, input: ProjectDeliverySetupCommand) {
+      return request(`/v2/work/projects/${validate(idOf("prj"), project)}/delivery-setup`, {}, ProjectDeliverySetupView,
+        validate(ProjectDeliverySetupCommand, input));
+    },
     projectOperationSettings(project: string) {
       return request(`/v2/work/projects/${validate(idOf("prj"), project)}/operations`, {}, ProjectOperationSettings);
     },

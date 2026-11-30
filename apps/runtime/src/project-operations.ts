@@ -4,7 +4,9 @@ import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, l
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import { ProjectOperationEntries, ProjectOperationRegistration, type ProjectOperationEntry, type JobSpec, type JobResult, type ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
+import { ProjectGitHubCredential, ProjectOperationEntries, ProjectOperationRegistration, ProjectOperationStartResult,
+  type ProjectDeliveryDeviceProbe, type ProjectDeliveryDeviceReport, type ProjectOperationEntry, type JobSpec, type JobResult, type ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
+import { isolatedEnvironment, sandboxCommand } from "./native/isolation.ts";
 import { prepareProjectWorktree } from "./project-worktree.ts";
 import type { Queue } from "./queue.ts";
 import { text as msg } from "./messages.ts";
@@ -42,6 +44,7 @@ function registration(entry: LocalEntry): ProjectOperationRegistration {
     kind, repository, entry: name, entry_version: hash.digest("hex"), ready: true,
     ...(kind === "deploy" ? { target: entry.target } : {}),
     ...(kind === "publish" ? { main: entry.main } : {}),
+    ...((kind === "publish" || kind === "check") && entry.github_app ? { github_app: true } : {}),
   });
 }
 
@@ -211,7 +214,7 @@ export class RuntimeProjectOperations {
   static open(file: string | undefined, env: NodeJS.ProcessEnv, state: string, send: (path: string, body: unknown) => Promise<Response>, healthFetch: HealthFetch = fetch) {
     if (!file) return;
     const entries = readRegistry(file);
-    if (entries.some(entry => entry.local.kind === "publish") && !env.LUMIO_PROJECT_GITHUB_TOKEN?.trim()) {
+    if (entries.some(entry => entry.local.kind === "publish" && !entry.local.github_app) && !env.LUMIO_PROJECT_GITHUB_TOKEN?.trim()) {
       throw new ProjectOperationFailure("unavailable");
     }
     return new RuntimeProjectOperations(file, entries, env, state, send, healthFetch);
@@ -219,20 +222,62 @@ export class RuntimeProjectOperations {
 
   get dedicated() { return this.entries.every(entry => entry.local.kind !== "commit"); }
 
+  probe(probe: ProjectDeliveryDeviceProbe): ProjectDeliveryDeviceReport["result"] {
+    if (!Bun.which("git", { PATH: this.env.PATH ?? "" })) return "missing-git";
+    let local: LocalEntry | undefined;
+    try {
+      local = readRegistry(this.file).find(({ public: value }) => value.kind === probe.role && value.repository === probe.repository
+        && value.entry === probe.entry && value.entry_version === probe.entry_version)?.local;
+      if (!local || (local.kind === "publish" || local.kind === "check") && !local.github_app) return "entry-changed";
+    } catch { return "entry-changed"; }
+    try {
+      const env = cloneGitEnv(this.stateDir, this.env);
+      const checkout = verifyCheckout(local, env);
+      if (probe.workdir && realpathSync(probe.workdir) !== checkout) return "repository-mismatch";
+      const git = createGit(checkout, env);
+      git([...(local.kind === "publish" ? ["-c", "safe.directory=" + checkout] : []), "for-each-ref",
+        "--count=1", "--format=%(objectname)", "refs/heads/lumio/"]);
+      if (local.kind === "check") {
+        if (process.platform !== "darwin") return "check-unavailable";
+        const scratch = realpathSync(mkdtempSync(join(tmpdir(), "lumio-delivery-probe-")));
+        try {
+          const executable = realpathSync(local.bun);
+          const bun = Bun.spawnSync([...sandboxCommand(scratch, executable), "--version"],
+            { env: isolatedEnvironment(scratch, scratch, executable, this.env), cwd: scratch, stderr: "ignore", timeout: 3000 });
+          if (!bun.success || bun.stdout.toString().trim() !== Bun.version) return "check-unavailable";
+        } finally { rmSync(scratch, { recursive: true, force: true }); }
+      }
+      return "ready";
+    } catch (cause) {
+      return cause instanceof ProjectOperationFailure && cause.reason === "changed" ? "repository-mismatch" : "checkout-unavailable";
+    }
+  }
+
   async execute(spec: JobSpec, run: ProjectOperationRun, queue: Pick<Queue, "jobs">, launch: Launch, signal: AbortSignal): Promise<ProjectOperationResult> {
     const recorded = readRegistry(this.file).find(candidate => JSON.stringify(candidate.public) === JSON.stringify(run.registration));
     const kind = run.request.operation.kind === "merge" ? "publish" : run.request.operation.kind;
     if (!recorded || recorded.local.kind !== kind || recorded.local.repository !== run.context.repository
       || run.branch !== `lumio/${run.context.task}`) throw new ProjectOperationFailure("changed");
-    const response = await this.send("/v2/runtime/project-operations/start", { job: spec.id, lease: spec.lease });
-    if (!response.ok || (await response.json() as { ready?: unknown }).ready !== true) throw new ProjectOperationFailure("unavailable");
+    const lease = { job: spec.id, lease: spec.lease };
+    const response = await this.send("/v2/runtime/project-operations/start", lease);
+    if (!response.ok) throw new ProjectOperationFailure("unavailable");
+    const start = ProjectOperationStartResult.parse(await response.json());
+    if (Boolean(start.github_credential) !== Boolean(recorded.public.github_app)) throw new ProjectOperationFailure("changed");
     signal.throwIfAborted();
 
     const entry = recorded.local, operation = run.request.operation;
     const gitEnv = cloneGitEnv(this.stateDir, this.env);
     const checkout = verifyCheckout(entry, gitEnv);
+    const credential = async () => {
+      const response = await this.send("/v2/runtime/project-operations/github-credential", lease);
+      if (!response.ok) throw new ProjectOperationFailure("unavailable");
+      const value = ProjectGitHubCredential.parse(await response.json());
+      if (Date.parse(value.expires_at) <= Date.now()) throw new ProjectOperationFailure("unavailable");
+      signal.throwIfAborted();
+      return value.token;
+    };
     if (entry.kind === "publish") {
-      const token = this.env.LUMIO_PROJECT_GITHUB_TOKEN?.trim();
+      const token = entry.github_app ? await credential() : this.env.LUMIO_PROJECT_GITHUB_TOKEN?.trim();
       if (!token) throw new ProjectOperationFailure("unavailable");
       return deliverProjectGit(entry, checkout, spec, run, this.env, githubDelivery(entry.repository, token, this.healthFetch), launch, signal);
     }
@@ -247,11 +292,11 @@ export class RuntimeProjectOperations {
       return { kind: "commit", commit: commitProjectPaths(bound.path, bound.branch, operation, gitEnv, entry) };
     }
     if (entry.kind === "check" && operation.kind === "check") {
-      const root = mkdtempSync(join(tmpdir(), "lumio-project-check-"));
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "lumio-project-check-")));
       try {
         let repo = createGit(checkout, gitEnv);
         const deliveryRef = run.check_delivery ? "refs/remotes/origin/" + run.check_delivery : undefined;
-        const readToken = this.env.LUMIO_PROJECT_GITHUB_READ_TOKEN?.trim();
+        const readToken = deliveryRef && entry.github_app ? await credential() : this.env.LUMIO_PROJECT_GITHUB_READ_TOKEN?.trim();
         if (deliveryRef && readToken) {
           const download = createGit(root, { ...gitEnv, ...deliveryGitAuth(readToken) });
           download(["init", "--quiet"]);
@@ -273,10 +318,13 @@ export class RuntimeProjectOperations {
           stdin: Uint8Array.from(repo(["archive", "--format=tar", operation.commit])), stdout: "ignore", stderr: "ignore", env: gitEnv, timeout: 20_000,
         });
         if (!archive.success) throw new ProjectOperationFailure("check");
-        const env = { PATH: this.env.PATH, HOME: home, TMPDIR: root, XDG_CONFIG_HOME: join(home, ".config") };
-        const install = await runProgram([entry.bun, "install", "--frozen-lockfile"], source, env, launch, signal);
+        const executable = entry.github_app ? realpathSync(entry.bun) : entry.bun;
+        const command = entry.github_app ? sandboxCommand(root, executable) : [executable];
+        const paths = entry.github_app ? isolatedEnvironment(root, home, executable, this.env) : { PATH: this.env.PATH };
+        const env = { ...paths, HOME: home, TMPDIR: root, XDG_CONFIG_HOME: join(home, ".config") };
+        const install = await runProgram([...command, "install", "--frozen-lockfile"], source, env, launch, signal);
         if (install.code !== 0) return { kind: "check", commit: operation.commit, outcome: "failed" };
-        const checked = await runProgram([entry.bun, "run", "check"], source, env, launch, signal);
+        const checked = await runProgram([...command, "run", "check"], source, env, launch, signal);
         return { kind: "check", commit: operation.commit, outcome: checked.code === 0 ? "passed" : "failed" };
       } finally { rmSync(root, { recursive: true, force: true }); }
     }
