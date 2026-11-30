@@ -116,3 +116,70 @@ if (process.argv[2] === "install" || process.argv[2] === "run") {
     await expect(execute("deploy")).rejects.toThrow("changed");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("delivery trusts an exact cross-account checkout and still verifies its repository", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "lumio-delivery-owner-")));
+  const checkout = join(root, "developer repository");
+  const alias = join(root, "checkout alias");
+  const bin = join(root, "bin");
+  const settings = join(root, "delivery.json");
+  const repository = "https://github.com/fixture/repository.git";
+  const suffix = "00000000000000000000000001";
+  const task = "task_" + suffix, job = "job_" + suffix, actor = "act_" + suffix;
+  const sha = "a".repeat(40), main = "b".repeat(40);
+  const branch = "lumio/pr/" + task + "/" + sha;
+  const git = Bun.which("git")!;
+  const env = { HOME: root, PATH: bin + ":" + process.env.PATH, LUMIO_PROJECT_GITHUB_TOKEN: "fixture-only" };
+  const command = (...args: string[]) => {
+    const result = Bun.spawnSync([git, "-C", checkout, ...args], { env: { PATH: process.env.PATH, HOME: root } });
+    if (!result.success) throw new Error(result.stderr.toString());
+  };
+  try {
+    mkdirSync(checkout);
+    mkdirSync(bin);
+    command("init", "-b", "main");
+    command("remote", "add", "origin", repository);
+    symlinkSync(checkout, alias);
+    writeFileSync(join(bin, "git"), `#!${process.execPath}
+const child = Bun.spawnSync([${JSON.stringify(git)}, ...process.argv.slice(2)], {
+  env: { ...process.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }, stdio: ["inherit", "inherit", "inherit"],
+});
+process.exit(child.exitCode ?? 1);
+`, { mode: 0o700 });
+    const untrusted = Bun.spawnSync([join(bin, "git"), "-C", checkout, "rev-parse", "--show-toplevel"], {
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+    expect(untrusted.exitCode).not.toBe(0);
+    expect(untrusted.stderr.toString()).toContain("dubious ownership");
+
+    const { RuntimeProjectOperations } = await import("../src/project-operations.ts");
+    const { JobSpec } = await import("@lumio/schema");
+    let apiCalls = 0;
+    const run = async (registeredCheckout: string) => {
+      writeFileSync(settings, JSON.stringify([{ kind: "publish", repository, checkout: registeredCheckout,
+        entry: "delivery", main: "main", name: "Fixture", email: "fixture@example.invalid" }]), { mode: 0o600 });
+      const worker = RuntimeProjectOperations.open(settings, env, root, async () => Response.json({ ready: true }),
+        async () => {
+          apiCalls++;
+          return Response.json({ number: 1, merged: true, state: "closed", merge_commit_sha: main,
+            head: { ref: branch, sha, repo: { full_name: "fixture/repository" } },
+            base: { ref: "main", repo: { full_name: "fixture/repository" } } });
+        })!;
+      const spec = JobSpec.parse({ id: job, runtime: actor, protocol_version: 2, created: new Date().toISOString(),
+        lease: "fixture-delivery-lease", workdir: "~", timeout_seconds: 60,
+        run: { kind: "project-operation", branch: "lumio/" + task, registration: worker.entries[0]!.public,
+          context: { project: "prj_" + suffix, task, job, requester: actor, runtime: actor, round: 1, repository, policy_revision: 1 },
+          request: { request_id: "fixture-owner-delivery", operation: { kind: "merge", commit: sha, delivery: job } },
+          delivery: { kind: "publish", commit: sha, head: sha, base: main, branch, pull: 1, delivery: job,
+            url: "https://github.com/fixture/repository/pull/1" } },
+      });
+      if (spec.run.kind !== "project-operation") throw new Error("Expected operation");
+      return worker.execute(spec, spec.run, { jobs: () => [] }, () => {}, new AbortController().signal);
+    };
+    expect(await run(checkout)).toEqual({ kind: "merge", commit: sha, delivery: job, main });
+    await expect(run(alias)).rejects.toThrow("changed");
+    command("remote", "set-url", "origin", "https://github.com/fixture/other.git");
+    await expect(run(checkout)).rejects.toThrow("changed");
+    expect(apiCalls).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

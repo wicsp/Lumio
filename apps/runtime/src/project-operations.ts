@@ -85,9 +85,12 @@ function remoteKey(value: string): string | undefined {
 
 function verifyCheckout(entry: LocalEntry, env: NodeJS.ProcessEnv) {
   const root = realpathSync(entry.checkout);
+  // Dedicated delivery only trusts the exact checkout from its local registry.
+  if (entry.kind === "publish" && (root !== entry.checkout || root.endsWith("/*"))) throw new ProjectOperationFailure("changed");
   const git = createGit(root, env);
-  const origin = remoteKey(git(["config", "--local", "--get", "remote.origin.url"]).toString().trim());
-  if (!origin || origin !== remoteKey(entry.repository) || realpathSync(git(["rev-parse", "--show-toplevel"]).toString().trim()) !== root) {
+  const scope = entry.kind === "publish" ? ["-c", "safe.directory=" + root] : [];
+  const origin = remoteKey(git([...scope, "config", "--local", "--get", "remote.origin.url"]).toString().trim());
+  if (!origin || origin !== remoteKey(entry.repository) || realpathSync(git([...scope, "rev-parse", "--show-toplevel"]).toString().trim()) !== root) {
     throw new ProjectOperationFailure("changed");
   }
   return root;
