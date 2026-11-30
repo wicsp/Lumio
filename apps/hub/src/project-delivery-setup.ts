@@ -1,19 +1,19 @@
 import { createHash, randomBytes } from "node:crypto";
 import { PROJECT_DELIVERY_SETUP_FEATURE, ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand,
-  ProjectDeliverySetupView, type ProjectOperationRegistration, type RuntimeInfo } from "@lumio/schema";
+  ProjectDeliverySetupView } from "@lumio/schema";
 import type { WorkService } from "@lumio/work";
 import { githubProjectRepo, setupError, type GitHubProjectApp, type GitHubProjectBinding } from "./github-project-app.ts";
+import { deliveryDeviceEntries, isDeliveryDevelopmentDevice, type DeliveryRunner } from "./project-delivery-device.ts";
 import type { ProjectOperations } from "./project-operations.ts";
 import type { HubStore, Identity } from "./store.ts";
 import { HubError } from "./errors.ts";
 
 const roles = ["commit", "publish", "check"] as const;
 type Role = typeof roles[number];
-type Runner = { runtime: string; registration: ProjectOperationRegistration };
 type CredentialTarget = ReturnType<ProjectOperations["githubScope"]>;
 type Probe = { id: string; role: Role; runtime: string; result: ProjectDeliveryDeviceReport["result"] | "pending" };
 type Connection = { project: string; owner: string; binding: string; device: string | null; setup: string | null; enabled: number };
-type Setup = { expires: number; revision: number; workdir: string; repository: string; commit: Runner; publish: Runner; check: Runner; probes: Probe[] };
+type Setup = { expires: number; revision: number; workdir: string; repository: string; commit: DeliveryRunner; publish: DeliveryRunner; check: DeliveryRunner; probes: Probe[] };
 type OAuth = { project: string; owner: string; label: string; verifier: string; repo: string; expires: number };
 const nonce = () => randomBytes(32).toString("base64url");
 const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
@@ -60,7 +60,7 @@ export class ProjectDeliverySetup {
       : setup.expires <= now.valueOf() || checks.some(check => check.result !== "pending" && check.result !== "ready") ? "failed"
       : checks.every(check => check.result === "ready") ? "ready" : "probing";
     const defaultDevice = value.default_target?.split("@")[1];
-    const devices = this.devices(now).filter(runtime => runtime.registration.engines.some(engine => engine.name === "codex" && engine.sandbox === "os"))
+    const devices = this.devices(now).filter(isDeliveryDevelopmentDevice)
       .map(runtime => ({ id: runtime.actor, name: runtime.registration.name, online: runtime.online }));
     return ProjectDeliverySetupView.parse({
       github: available ? connected ? "connected" : "disconnected" : "unavailable",
@@ -139,32 +139,14 @@ export class ProjectDeliverySetup {
     return this.view(project, identity, now);
   }
 
-  private select(runtime: RuntimeInfo, kind: Role, binding: GitHubProjectBinding, repository?: string): Runner | undefined {
-    if (!runtime.online) return;
-    const found = runtime.registration.project_operations?.find(entry => entry.kind === kind && entry.ready
-      && (!repository || repository === entry.repository) && githubProjectRepo(entry.repository)?.toLowerCase() === binding.repo.toLowerCase()
-      && (kind === "commit" || entry.github_app) && (kind !== "publish" || entry.main === binding.main));
-    if (found) return { runtime: runtime.actor, registration: found };
-  }
-
   private prepare(row: Connection, project: ReturnType<WorkService["project"]>, device: string, identity: Identity, now: Date) {
     const runtimes = this.devices(now);
-    const dev = runtimes.find(runtime => runtime.actor === device && runtime.online
-      && runtime.registration.engines.some(engine => engine.name === "codex" && engine.sandbox === "os"));
+    const dev = runtimes.find(runtime => runtime.actor === device && runtime.online && isDeliveryDevelopmentDevice(runtime));
     if (!dev || !project.workdir || !project.auto_worktree) throw setupError("device");
-    const binding = JSON.parse(row.binding) as GitHubProjectBinding;
-    const commit = this.select(dev, "commit", binding);
-    const repository = commit?.registration.repository;
-    const dedicated = (kind: "publish" | "check") => {
-      const name = dev.registration.name + "-" + (kind === "publish" ? "delivery" : "check");
-      const available = runtimes.filter(runtime => runtime.registration.name === name && !runtime.registration.engines.length)
-        .flatMap(runtime => this.select(runtime, kind, binding, repository) ?? []);
-      return available.length === 1 ? available[0] : undefined;
-    };
-    const publish = dedicated("publish"), check = dedicated("check");
+    const entries = deliveryDeviceEntries(dev, runtimes, JSON.parse(row.binding) as GitHubProjectBinding);
     let setup: Setup | undefined;
-    if (repository && commit && publish && check && publish.runtime !== check.runtime) {
-      const entries = { commit, publish, check };
+    if (entries) {
+      const repository = entries.commit.registration.repository;
       const revision = this.operations.settings(project.id, identity, now).policy?.revision ?? 0;
       setup = { ...entries, repository, workdir: project.workdir, revision, expires: now.valueOf() + 10 * 60_000,
         probes: roles.map(role => ({ id: nonce(), role, runtime: entries[role].runtime, result: "pending" })) };

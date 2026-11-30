@@ -2,31 +2,27 @@
 
 个人研究工作台：论文笔记、想法、项目/任务、实验结果，以及在多台设备上给 AI 委派。
 
-- 数据**不在本仓库**：知识正文在独立 vault（Markdown + frontmatter）；项目/任务、执行与助手状态在 SQLite；过程记录与产物用 JSONL/文件。
-- 本仓库只放代码：TypeScript monorepo，运行在 [Bun](https://bun.com) 上。
+## 系统怎么运行
 
-先读：[`docs/DESIGN.md`](docs/DESIGN.md)（现行设计总览，分册在 [`docs/design/`](docs/design/)）→ [`AGENTS.md`](AGENTS.md)（AI 的规则）；文档导航见 [`docs/README.md`](docs/README.md)
+一套 Lumio 由一个 Hub 管理。浏览器、CLI 和捕获客户端连接 Hub。Hub 保存任务、决定授权，把 Job 派给已配对设备上的 Runtime。Runtime 在设备上运行程序并交回结果。知识正文保存在独立的 Markdown vault，任务和执行状态保存在数据库。
 
-## 目录
+普通开发只需在每台参与执行的设备上配对一个 Runtime。当前版本的受管 Git 交付另有设备要求，见[执行设计](docs/design/execution.md)。
 
-| 路径 | 内容 |
+## 从哪里改
+
+| 要改的行为 | 代码入口 |
 |---|---|
-| `packages/schema` | 契约：用 Zod 定义的实体与 job 协议，唯一事实来源 |
-| `packages/knowledge` | 知识文档、解析、补全、链接与引用用例 |
-| `packages/work` | Project、Task、讨论、关系与显式委派 |
-| `packages/execution` | Job、Routine、设备能力与执行规则 |
-| `packages/assistant` | 对话、记忆、模型端口与工具循环 |
-| `packages/storage` | 文件/索引/SQLite 适配、JSONL、产物与业务备份 |
-| `packages/foundation`、`packages/platform` | ID/错误，以及终端、诊断、安装维护 |
-| `packages/api-client` | 调用 Hub 的 SDK，所有客户端共用 |
-| `apps/cli` | `lumio` 命令行 |
-| `apps/hub` | HTTP、鉴权/审计、模块组装与跨模块协调 |
-| `apps/runtime` | 每台设备上的 daemon，领取 job 并调用 agent |
-| `apps/feishu-bot` | 飞书入口与通知 |
-| `apps/web` | 中文 Web 工作台，连接 Hub，见[使用说明](apps/web/README.md) |
-| `apps/chrome-ext` `apps/mobile` | 后期客户端 |
-| `sdk/python` | 实验侧的薄客户端（后期），类型从导出的 JSON Schema 生成 |
-| `infra/` | Docker / Nix（后期） |
+| 项目、任务、派给谁、何时验收 | [Work](packages/work) |
+| Job 生命周期、设备能力、例行任务 | [Execution](packages/execution) |
+| 笔记、资料、搜索与引用 | [Knowledge](packages/knowledge) |
+| 助手对话、记忆、工具循环 | [Assistant](packages/assistant) |
+| 日历、待办、个人操作回执 | [Personal](packages/personal) |
+| 授权、HTTP、跨模块协调 | [Hub](apps/hub) |
+| 在设备上运行 Agent、准备工作树、执行项目操作 | [Runtime](apps/runtime) |
+| 工作台、命令行和捕获入口 | [Web](apps/web)、[CLI](apps/cli)、[Mac Capture](apps/desktop)、[浏览器扩展](apps/chrome-ext)、[iPhone 快捷指令](apps/mobile) |
+| 请求和回执格式、客户端调用、数据读写 | [Schema](packages/schema)、[API Client](packages/api-client)、[Storage](packages/storage) |
+
+完整依赖方向和存储归属见[现行设计](docs/DESIGN.md)。开发流程见[仓库规则](AGENTS.md)，部署与使用说明见[文档导航](docs/README.md)。
 
 ## 安装
 
@@ -73,18 +69,3 @@ bun run schema:export  # 把契约导出为 JSON Schema（packages/schema/json/�
 ```
 
 Web 工作台随 Hub 提供：安装后打开 `http://127.0.0.1:7420`（或 Hub 对外地址）；源码启动用 `bun apps/cli/src/main.ts hub serve`，使用 `lumio login-code --name web` 配对。只想先看看界面，可以在仓库根目录运行 `bun run demo:web`（临时 Hub 与合成数据）。配置见 [Web 使用说明](apps/web/README.md)。
-
-## 当前阶段（2026-11-02）
-
-P0–P2 已完成（v0.1.6），并已合入四模块重构（ADR 0025）：
-
-- **知识（Knowledge）**：笔记仍是外部可编辑的 Markdown。`lumio new paper|idea`、`lumio sync`（自动补全元数据）；`search`/`show`/`links`/`check`/`export bib`。
-- **工作（Work）**：Project/Task 存在 Hub 的数据库里，正文可用 Markdown；修改负责人不会委派，派出是单独的显式操作。`lumio check` 会列出仍在 vault 里的旧工作笔记。
-- **执行（Execution）**：每台设备一个执行器；Job 协议 2、离线队列、例行任务、高权限命令的审批门。
-- **助手（Assistant）**：对话与显式记忆，模型由 Hub 配置，见[使用说明](docs/assistant.md)。
-- **Web 工作台**：今日总览、项目与任务、知识阅读、执行与例行任务、助手和审批，见 [apps/web](apps/web/README.md)。
-- **安装**：一行安装、配对码加执行器、`doctor` / `selftest` / `upgrade`。
-
-实现和验收证据见 [R0-0](docs/tasks/R0-0-four-module-refactor.md)；后续计划见 [`docs/tasks/README.md`](docs/tasks/README.md)。
-
-文档入口：[`docs/README.md`](docs/README.md)。
