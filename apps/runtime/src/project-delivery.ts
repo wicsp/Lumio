@@ -160,7 +160,8 @@ export async function deliverProjectGit(entry: DeliveryEntry, checkout: string, 
     const copiedMain = "refs/remotes/delivery/main";
     const copiedTask = "refs/remotes/delivery/task";
     await git(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", provider.remote, mainRef + ":" + copiedMain], { auth: provider.auth });
-    await git(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", checkout, ref(run.branch) + ":" + copiedTask]);
+    await git(["-c", "safe.directory=" + checkout, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+      "--", checkout, ref(run.branch) + ":" + copiedTask]);
     const resolve = async (value: string) => (await git(["rev-parse", "--verify", value])).out.toString().trim();
     const ancestor = async (older: string, newer: string) => (await git(["merge-base", "--is-ancestor", older, newer], { permitted: [1] })).code === 0;
     const base = await resolve(copiedMain);
