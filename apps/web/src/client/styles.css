@@ -2024,6 +2024,16 @@ body:has(.dock-launcher:not([hidden])) .pane:not([hidden]) .thread-dock:not([hid
 .personal-card li + li { border-top: 1px solid var(--line); }
 .personal-card li :is(.personal-actions, .btn) { margin-block-start: 8px; }
 .personal-journal-form { display: flex; flex-direction: column; min-height: 0; }
+.chat-todo-approvals { display: grid; gap: 8px; }
+.chat-todo-approvals:empty, .chat-todo-error:empty { display: none; }
+.chat-scroll > .chat-todo-approvals { max-width: 760px; margin-inline: auto; padding: 0 28px 24px; }
+.dock-scroll > .chat-todo-approvals { margin-block-start: 16px; }
+.chat-todo-approval { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.chat-todo-approval > .personal-actions[hidden] { display: none; }
+.chat-todo-error { color: var(--red); }
+@media (max-width: 720px) {
+  .chat-todo-approval .btn { min-height: 44px; }
+}
 
 @container workbench (max-width: 920px) {
   .today-inner { padding-inline: 24px; }

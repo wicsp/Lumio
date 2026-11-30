@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { AssistantChatRequest, AssistantEvent, type WorkbenchAction } from "@lumio/schema";
+import { AssistantChatRequest, AssistantEvent, PersonalProposal, type WorkbenchAction } from "@lumio/schema";
 import { AnswerChoices } from "../../src/client/answer-choices.ts";
+import type { HubExtras } from "../../src/client/api.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
+import { PersonalTodoApprovals } from "../../src/client/personal-todo-approvals.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
 import { canNavigateNow, type FocusInput } from "../../src/client/workbench-assist.ts";
+import todoProposal from "../fixtures/personal-todo-proposal.json";
 
 class ElementStub extends EventTarget {
-  children: unknown[] = []; hidden = false; value = ""; innerHTML = ""; textContent = ""; scrollTop = 0;
+  children: unknown[] = []; hidden = false; value = ""; innerHTML = ""; textContent = ""; scrollTop = 0; className = "";
   classList = { add() {}, remove() {} };
   setAttribute() {} remove() {}
   append(...children: unknown[]) { this.children.push(...children); }
@@ -28,19 +31,24 @@ afterEach(() => restore());
 const task = "task_00000000000000000000000001", note = "src_00000000000000000000000001";
 const navigation: WorkbenchAction = { action: "navigate", section: "knowledge", target: { module: "knowledge", id: note } };
 
-function dockFixture() {
+function dockFixture(hub: Pick<HubExtras, "personalDecide"> = {}) {
   let focus: FocusInput = { section: "work", id: task };
   const applied: unknown[] = [], navigated: unknown[] = [];
   const panel = new ElementStub(), text = new ElementStub(); text.value = "Return to the education topic";
   const choices = new AnswerChoices(text as unknown as HTMLTextAreaElement, true);
+  const conversation = "conv_00000000000000000000000001";
+  const messages = new ElementStub();
+  const personalApprovals = new PersonalTodoApprovals(hub, () => {});
+  personalApprovals.open(conversation);
   const dock = Object.assign(Object.create(MainDock.prototype), { mode: "auto", panelGeneration: 0, panel, titles: new Map(),
-    text, choices, conversation: "conv_00000000000000000000000001", start: async () => {}, setBusy() {},
-    notice: new ElementStub(), messages: new ElementStub(), scroller: new ElementStub(),
+    text, choices, conversation, start: async () => {}, setBusy() {},
+    element: new ElementStub(), personalApprovals,
+    notice: new ElementStub(), messages, scroller: new ElementStub(),
     host: { focus: () => focus, apply: (action: unknown, at: number) => { applied.push({ action, at }); return "applied"; },
       navigate: (...args: unknown[]) => navigated.push(args), clearHighlights() {} },
   }) as unknown as { act(action: WorkbenchAction, where: ElementStub, origin?: { requestedAt: number; page: FocusInput }): void;
     show(panel: unknown): Promise<void>; closePanel(): void; submit(): Promise<void> };
-  return { dock, panel, text, choices: choices.element as unknown as ElementStub, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
+  return { dock, panel, text, messages, choices: choices.element as unknown as ElementStub, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
 }
 
 test("chat navigation follows pre-message activity but never later interaction, edits or an inactive tab", () => {
@@ -74,6 +82,26 @@ test("a streamed display opens its subject and clears the old related panel", as
   expect(f.applied).toHaveLength(1);
   expect(f.applied[0]).toMatchObject({ action: navigation, at: expect.any(Number) });
   expect(f.panel.hidden).toBe(true); expect(f.panel.children).toEqual([]);
+});
+
+test("the main dock renders a to-do approval next to the reply", async () => {
+  const proposal = PersonalProposal.parse(todoProposal);
+  const api = { personalDecide: async () => { throw new Error("Receiving a proposal must not submit a decision"); } };
+  const f = dockFixture(api);
+  const { operation, request_id } = proposal.operation.args;
+  Object.assign(f.dock, { client: { async *assistantEvents() {
+    yield AssistantEvent.parse({ type: "token", turn: "turn_00000000000000000000000001", delta: "Ready for your approval." });
+    yield AssistantEvent.parse({ type: "personal", turn: "turn_00000000000000000000000001",
+      receipt: { operation, result: { status: "pending_approval", request_id, proposal_id: proposal.id } },
+    });
+  } } });
+  await f.dock.submit();
+  const reply = f.messages.children.at(-1) as ElementStub;
+  expect(reply.className).toBe("msg-assistant dock-reply");
+  const approvals = reply.children.at(-1) as ElementStub;
+  expect(approvals.children).toHaveLength(1);
+  expect((approvals.children[0] as ElementStub).className).toBe("chat-todo-approval");
+  expect(f.navigated).toEqual([]);
 });
 
 test("a saved chat question offers draft choices, and the next reply replaces them", async () => {

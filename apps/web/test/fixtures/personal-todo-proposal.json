@@ -1,0 +1,21 @@
+{
+  "id": "prop_00000000000000000000000001",
+  "operation": {
+    "op": "personal.command",
+    "args": {
+      "request_id": "fixture-todo-approval",
+      "owner": "act_00000000000000000000000001",
+      "conversation": "conv_00000000000000000000000001",
+      "operation": {
+        "op": "personal.todo.create",
+        "args": {
+          "title": "Send meeting agenda",
+          "due": { "kind": "date", "date": "2026-12-03" }
+        }
+      }
+    }
+  },
+  "created": "2026-11-30T06:00:00Z",
+  "expires_at": "2026-12-01T06:00:00Z",
+  "status": "pending"
+}

@@ -1,5 +1,6 @@
 import { NativeSessionPanel } from "../native-session.ts";
 import { personalReceiptLabel } from "./personal.ts";
+import { PersonalTodoApprovals } from "../personal-todo-approvals.ts";
 import { assistantProfiles, loadAssistantDefault, mainProfile } from "../assistant-profile.ts";
 
 /** 「默认」选项：发送时不带 Profile，由 Hub 按账号默认解析，之后改默认也跟着变（ADR 0083）。 */
@@ -81,11 +82,13 @@ export class AssistantPane {
   private uncertain?: AssistantChatRequest;
   private nativeCreate?: NativeCreate;
   private firstNativeSend?: { conversation: string; message: string };
+  private readonly personalApprovals: PersonalTodoApprovals;
 
   /** 打开对话后要定位的消息（来自 lumio:amsg_… 链接，ADR 0051）。 */
   private targetMessage?: string;
 
-  constructor(private root: HTMLElement, private client: Client, private hub: HubExtras, private navigate: Navigate = () => {}, initial?: string) {
+  constructor(private root: HTMLElement, private client: Client, private hub: HubExtras, private navigate: Navigate = () => {}, initial?: string, changed: () => void = () => {}) {
+    this.personalApprovals = new PersonalTodoApprovals(hub, changed);
     this.disposeReferences = referenceInput(this.text,client);
     this.native = new NativeSessionPanel(client, ready => {
       this.nativeReady = ready;
@@ -109,7 +112,7 @@ export class AssistantPane {
     this.composer.addEventListener("submit", event => { event.preventDefault(); void this.submit(); });
     this.text.addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); this.composer.requestSubmit(); } });
     this.dock = h("div", { class: "chat-dock" }, this.native.element, this.notice, this.profileStatus, this.composer);
-    this.scroller.append(this.messages, this.native.activity);
+    this.scroller.append(this.messages, this.personalApprovals.element, this.native.activity);
     this.messageNav = new MessageRail(this.scroller, this.messages, ".msg-user", t("Jump to a message"), (index, excerpt) => t("Message {0}: {1}", index + 1, excerpt));
     this.layout.append(
       h("aside", { class: "chat-side" },
@@ -144,10 +147,19 @@ export class AssistantPane {
     void this.openConversation(conversation, true);
   }
 
-  dispose(): void { this.native.dispose();this.messageNav.dispose(); this.disposeReferences(); this.captureDraft(); this.active = false; this.generation++; this.controller?.abort(); }
+  dispose(): void { this.native.dispose();this.messageNav.dispose(); this.disposeReferences(); this.captureDraft(); this.active = false; this.generation++; this.personalApprovals.open(); this.controller?.abort(); }
   resume(): void {
     if (this.scrollOnResume) this.scrollToLatest();
     void this.loadProfiles();
+    void this.refreshPersonal();
+  }
+  liveRefresh(): void { if (this.personalApprovals.watching) void this.refreshPersonal(); }
+
+  private async refreshPersonal(): Promise<void> {
+    const top = this.scroller.scrollTop;
+    const nearBottom = this.scroller.scrollHeight - top - this.scroller.clientHeight < 120;
+    await this.personalApprovals.refresh();
+    if (nearBottom && this.scroller.scrollTop === top) this.scrollToLatest();
   }
   intent(name: string): void {
     if (name === "new") this.newConversation();
@@ -278,6 +290,7 @@ export class AssistantPane {
     this.firstNativeSend = undefined;
     this.captureDraft();
     this.current = this.selectedProfile = this.boundProfile = undefined;
+    this.personalApprovals.open();
     this.apiControlsProfile = undefined;
     this.native.bind(undefined);
     this.progress.clear();
@@ -298,7 +311,10 @@ export class AssistantPane {
     this.segMemory.setAttribute("aria-pressed", String(mode === "memory"));
     this.generation++;
     this.dock.hidden = mode === "memory";
-    if (mode === "memory") void this.loadMemories();
+    if (mode === "memory") {
+      this.personalApprovals.open();
+      void this.loadMemories();
+    }
     else if (this.current) void this.openConversation(this.current);
     else this.showWelcome();
   }
@@ -351,6 +367,7 @@ export class AssistantPane {
     const generation = ++this.generation;
     this.captureDraft();
     if (this.current !== id) {
+      this.personalApprovals.open();
       this.firstNativeSend = undefined;
       this.selectedProfile = this.boundProfile = undefined;
       this.apiControlsProfile = undefined;
@@ -400,6 +417,7 @@ export class AssistantPane {
 
   private renderDetail(detail: AssistantConversationDetail, tools: AssistantToolCall[] = []): void {
     this.current = detail.conversation.id;
+    this.personalApprovals.open(detail.conversation.native_session ? undefined : this.current);
     this.conversationLoading = false;
     this.selectedProfile ??= detail.conversation.profile;
     this.boundProfile = detail.conversation.native_session ? detail.conversation.profile : undefined;
@@ -447,6 +465,7 @@ export class AssistantPane {
       target.scrollIntoView({ block: "center" });
       setTimeout(() => target.classList.remove("is-target"), 2400);
     } else this.scrollToLatest();
+    void this.refreshPersonal();
   }
 
   private async refresh(): Promise<void> {
@@ -568,8 +587,13 @@ export class AssistantPane {
           if (previous) previous.replaceWith(view); else tools.append(view);
           shown.set(event.tool.id, view);
         }
-        else if (event.type === "personal") tools.append(h("button", { type: "button", class: "btn btn-small",
-          onclick: () => void this.navigate("personal") }, personalReceiptLabel(event.receipt)));
+        else if (event.type === "personal") {
+          this.personalApprovals.open(request.conversation);
+          if (!this.personalApprovals.receive(event.receipt)) {
+            tools.append(h("button", { type: "button", class: "btn btn-small", onclick: () => void this.navigate("personal") },
+              personalReceiptLabel(event.receipt)));
+          }
+        }
         else if (event.type === "result") { complete = true; this.current = event.messages[0]?.conversation ?? this.current; }
         else if(event.type==="error")clear(this.notice, failure(event.error));
         const nearBottom = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 120;

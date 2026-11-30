@@ -246,7 +246,7 @@ export class WorkbenchView {
         shell.classList.toggle("dock-open", open);
         if (!open && wasOpen && this.mobileMenu.getClientRects().length) this.mobileMenu.focus({ preventScroll: true });
       },
-    });
+    }, session.hub);
     shell.append(this.dock.element);
     for (const type of ["input", "keydown", "pointerdown", "wheel"]) this.main.addEventListener(type, this.onActivity, { passive: true });
     this.main.addEventListener("scroll", this.onActivity, { capture: true, passive: true });
@@ -371,7 +371,7 @@ export class WorkbenchView {
     else if (section === "work") pane = new WorkPane(target, client, this.session.hub, this.workMode, id, navigate, changed,
       resetSharing => this.dock?.pageChanged(resetSharing), subject => this.readSubject(subject));
     else if (section === "execution") pane = new ExecutionPane(target, client, this.session.hub, id, navigate, changed);
-    else if (section === "assistant") pane = new AssistantPane(target, client, this.session.hub, navigate, id);
+    else if (section === "assistant") pane = new AssistantPane(target, client, this.session.hub, navigate, id, changed);
     else if (section === "trash") pane = new TrashPane(target, client, navigate, changed);
     else if (section === "personal") pane = new PersonalPane(target, this.session.hub, (context, label) => this.dock.openPersonal(context, label));
     else if (section === "inbox") pane = new InboxPane(target, client, navigate, changed);

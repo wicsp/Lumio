@@ -5,7 +5,7 @@ import { clear, h, icon } from "../dom.ts";
 import { locale, t } from "../i18n.ts";
 
 type View = NonNullable<Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>>;
-const date = (value: PersonalDateTime) => value.kind === "date" ? value.date : format(value.at, value.timezone);
+export const personalDateTime = (value: PersonalDateTime) => value.kind === "date" ? value.date : format(value.at, value.timezone);
 const dateTimeFormat = (timeZone: string) => new Intl.DateTimeFormat(locale(), {
   dateStyle: "medium", timeStyle: "short", timeZone,
 });
@@ -27,7 +27,7 @@ export function personalReceiptLabel({ operation, result }: PersonalAssistantRec
   return `${name} · ${personalReceiptStatus(result.status)}`;
 }
 
-function personalReceiptStatus(status: PersonalAssistantReceipt["result"]["status"]): string {
+export function personalReceiptStatus(status: PersonalAssistantReceipt["result"]["status"]): string {
   switch (status) {
     case "pending_approval": return t("Pending approval");
     case "pending_sync": return t("Waiting for calendar sync");
@@ -145,7 +145,7 @@ export class PersonalPane {
       h("strong", {}, todo.title),
       h("div", { class: "muted" }, [
         completed && (todo.completed_at ? `${t("Completed")} ${format(todo.completed_at, timezone)}` : t("Completed")),
-        todo.due && `${t("Due")} ${date(todo.due)}`,
+        todo.due && `${t("Due")} ${personalDateTime(todo.due)}`,
         todo.read_only && t("Read only"),
       ].filter(Boolean).join(" · ")),
       todo.read_only ? null : h("button", { type: "button", class: "btn btn-small", onclick: click }, completed ? t("Reopen") : t("Mark complete")),
@@ -153,7 +153,7 @@ export class PersonalPane {
   }
 
   private entry(entry: PersonalJournalEntry, timezone: string, amended: boolean) {
-    const when = "occurred" in entry ? date(entry.occurred) :
+    const when = "occurred" in entry ? personalDateTime(entry.occurred) :
       format(entry.kind === "todo_completed" ? entry.occurred_at ?? entry.recorded_at : entry.recorded_at, timezone);
     const source = entry.source.kind === "caldav" ? `${when} · CalDAV` : when;
     const action = (kind: "correction" | "retraction", label: string) =>
@@ -213,7 +213,7 @@ export class PersonalPane {
       operation.op === "personal.todo.update" ? operation.args.todo : undefined;
     const current = resource && [...this.view!.events, ...this.view!.todos].find(item => item.id === resource)?.title;
     const when = "schedule" in args && args.schedule ? personalSchedule(args.schedule) :
-      "due" in args && args.due ? date(args.due) : "occurred" in args ? date(args.occurred) : "";
+      "due" in args && args.due ? personalDateTime(args.due) : "occurred" in args ? personalDateTime(args.occurred) : "";
     const kind = operation.op.startsWith("personal.event.") ? t("Calendar event") :
       operation.op.startsWith("personal.todo.") ? t("Personal to-do") : t("Journal entry");
     const state = proposal.result ? this.outcome(proposal.result.status) :
