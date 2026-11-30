@@ -141,3 +141,32 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 无法写入的绝对路径。把部署入口依赖的脚本加入 `version_files`，运行器会核对其内容哈希。
 受信入口负责隔离构建状态和部署凭据，再调用仓库标准脚本 `bun run scripts/deploy-local.ts --mio --expected-main=<commit>`。
 `health` 是部署目标的 HTTPS 健康接口，用于复核实际运行版本。Runtime 重新登记后的新入口版本需要由所有者在项目设置中保存。
+
+### 受管 Git 交付（ADR 0091）
+
+在开发 Runtime 同一台机器上配对独立的交付 Runtime。由管理员给该账号只读访问开发仓库与任务分支 Git 元数据，
+使用独立的 Runtime 状态目录。给交付进程的 `LUMIO_PROJECT_OPERATIONS_FILE` 登记一个 `publish` 入口：
+
+```json
+[
+  {
+    "kind": "publish",
+    "entry": "github-delivery",
+    "repository": "https://github.com/example/project.git",
+    "checkout": "/srv/project-development",
+    "main": "main",
+    "name": "Lumio delivery",
+    "email": "lumio-delivery@example.invalid"
+  }
+]
+```
+
+用 `LUMIO_PROJECT_GITHUB_TOKEN` 注入仅限该仓库的 GitHub 身份，允许写 Contents 和 Pull requests，
+并受仓库分支规则约束。在独立检查账号配置 `LUMIO_PROJECT_GITHUB_READ_TOKEN` 使用只读 Contents 读取已发布的提交，
+或在检查账号的只读镜像同步 `refs/heads/lumio/pr/*` 至 `refs/remotes/origin/lumio/pr/*`。
+检查在隔离目录运行，验证提交前使用的 Git 凭据不进入项目测试。开发、检查、交付及部署 Runtime 不共用敏感凭据。
+
+从「项目操作」选择交付入口后，项目的自动 worktree 会执行 Git 写入限制。允许自动合并时须选定检查入口。
+对有交接计划的任务，配置计划允许合并的阶段 ID，并将应经过的 review 列为它的前驱。
+合并使用 GitHub 的直接 squash 合并，仓库要求人工 review 或其他合并规则时由 GitHub 裁决。
+需要合并队列的仓库可保持自动合并关闭，通过 GitHub 完成合并，下一次交付会验证已合并的 PR 后复用记录。

@@ -14,6 +14,9 @@ const relativeFile = z.string().min(1).max(1024)
 export const ProjectOperationCommit = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
 const commit = ProjectOperationCommit;
 const release = z.string().trim().min(1).max(120);
+const mainBranch = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
+const pullNumber = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const deliveryRef = z.string().regex(/^lumio\/pr\/task_[0-9A-HJKMNP-TV-Z]{26}\/[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
 
 const entry = z.strictObject({
   runtime: idOf("act"),
@@ -22,13 +25,15 @@ const entry = z.strictObject({
 });
 const deployTarget = entry.extend({ target: slug });
 export const ProjectOperationRegistration = z.strictObject({
-  kind: z.enum(["commit", "check", "deploy"]),
+  kind: z.enum(["commit", "check", "deploy", "publish"]),
   repository,
   entry: slug,
   entry_version: release,
   target: slug.optional(),
+  main: mainBranch.optional(),
   ready: z.boolean(),
-}).refine(value => (value.kind === "deploy") === (value.target !== undefined));
+}).refine(value => (value.kind === "deploy") === (value.target !== undefined)
+  && (value.kind === "publish") === (value.main !== undefined));
 
 /** ADR 0090. An unset operation is unavailable; entry IDs refer to registered Runtime operations. */
 export const ProjectOperationPolicy = z.strictObject({
@@ -36,6 +41,7 @@ export const ProjectOperationPolicy = z.strictObject({
   repository,
   allow_task_commit: z.boolean(),
   check: entry.optional(),
+  delivery: entry.extend({ main: mainBranch, auto_merge: z.boolean(), merge_stage: PlanStageId.optional() }).optional(),
   deploy: z.array(deployTarget).max(20).refine(targets => new Set(targets.map(value => value.target)).size === targets.length),
 });
 
@@ -51,6 +57,9 @@ export const ProjectOperationRequest = z.strictObject({
     }),
     z.strictObject({ kind: z.literal("check"), commit }),
     z.strictObject({ kind: z.literal("deploy"), commit, target: slug }),
+    z.strictObject({ kind: z.literal("publish"), commit, title: z.string().trim().min(1).max(200).regex(/^[^\r\n]+$/),
+      body: z.string().max(16_000).optional() }),
+    z.strictObject({ kind: z.literal("merge"), commit, delivery: idOf("job") }),
   ]),
 });
 
@@ -79,6 +88,11 @@ export const ProjectDeploymentApproval = z.strictObject({
   check: z.enum(["not_run", "running", "passed", "failed"]),
 });
 
+export const ProjectPublishedDelivery = z.strictObject({
+  kind: z.literal("publish"), delivery: idOf("job"), commit, head: commit, base: commit, branch: deliveryRef,
+  pull: pullNumber, url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }),
+});
+
 export const ProjectOperationRun = z.strictObject({
   kind: z.literal("project-operation"),
   context: ProjectOperationContext,
@@ -86,6 +100,10 @@ export const ProjectOperationRun = z.strictObject({
   registration: ProjectOperationRegistration,
   branch: z.string().regex(/^lumio\/task_[0-9A-HJKMNP-TV-Z]{26}$/),
   approval: idOf("prop").optional(),
+  delivery: ProjectPublishedDelivery.optional(),
+  previous: z.strictObject({ source: commit, main: commit }).optional(),
+  previous_publishes: z.array(ProjectPublishedDelivery).max(8).optional(),
+  check_delivery: deliveryRef.optional(),
 });
 export const ProjectOperationStart = z.strictObject({ job: idOf("job"), lease: z.string().min(16) });
 // Private Runtime installation file. Only the registration projection is sent over HTTP.
@@ -94,6 +112,7 @@ const localEntry = { entry: slug, repository, checkout: localPath };
 export const ProjectOperationEntries = z.array(z.discriminatedUnion("kind", [
   z.strictObject({ ...localEntry, kind: z.literal("commit"), name: z.string().trim().min(1), email: z.email() }),
   z.strictObject({ ...localEntry, kind: z.literal("check"), bun: localPath }),
+  z.strictObject({ ...localEntry, kind: z.literal("publish"), main: mainBranch, name: z.string().trim().min(1), email: z.email() }),
   z.strictObject({ ...localEntry, kind: z.literal("deploy"), target: slug, command: localPath,
     health: z.url({ protocol: /^https$/ }), version_files: z.array(localPath).min(1).max(32) }),
 ])).min(1).max(40);
@@ -113,6 +132,8 @@ export const ProjectOperationResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("commit"), commit }),
   z.strictObject({ kind: z.literal("check"), commit, outcome: z.enum(["passed", "failed"]) }),
   z.strictObject({ kind: z.literal("deploy"), commit, target: slug, running_version: release }),
+  ProjectPublishedDelivery,
+  z.strictObject({ kind: z.literal("merge"), commit, delivery: idOf("job"), main: commit }),
 ]);
 const receipt = z.strictObject({ request_id: RequestId, at: Timestamp });
 

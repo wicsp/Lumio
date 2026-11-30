@@ -1,4 +1,4 @@
-import { PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
+import { MANAGED_GIT_FEATURE, PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
 import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, JobResult, RuntimeAck, RuntimeHeartbeat, RuntimeInfo, RuntimeRegistration, RuntimeSync, type Job } from "@lumio/schema";
 import { Jobs, type RoutineHooks } from "./jobs.ts";
 import type { authorize } from "./authorize.ts";
@@ -22,7 +22,7 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const registration = RuntimeRegistration.safeParse(body);
       if (!registration.success) throw new HubError("INVALID", { key: "runtime.invalid_runtime_registration", args: [] });
       const supported = features.filter(feature => feature === JOB_ACTIVITY_FEATURE || feature === JOB_ACCOUNT_FEATURE);
-      const extensions = ([PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE] as const).filter(feature => features.includes(feature));
+      const extensions = ([PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, MANAGED_GIT_FEATURE] as const).filter(feature => features.includes(feature));
       const declared = [...new Set([...(registration.data.features ?? []), ...extensions])];
       const info = store.registerRuntime(identity.actor.id, {
         ...registration.data, ...(declared.length ? { features: declared } : {}),
@@ -61,6 +61,8 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const sync = jobs.sync(identity.actor.id, heartbeat, now, {
         eligible: job => (!job.spec.worktree || runtime?.registration.features?.includes(PROJECT_WORKTREE_FEATURE) === true && features.includes(PROJECT_WORKTREE_FEATURE))
           && (job.spec.run.kind !== "project-operation" || features.includes(PROJECT_OPERATIONS_FEATURE))
+          && (!job.spec.worktree?.managed_git && !(job.spec.run.kind === "project-operation" && job.spec.run.registration.kind === "publish")
+            || runtime?.registration.features?.includes(MANAGED_GIT_FEATURE) === true && features.includes(MANAGED_GIT_FEATURE))
           && (features.includes(JOB_ACCOUNT_FEATURE) || !store.jobActivity.account(job.spec.id)),
         project: store.projectForJob,
         limit: store.projectConcurrency,

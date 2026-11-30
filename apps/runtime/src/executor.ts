@@ -187,9 +187,11 @@ export class Executor {
         const problem = projectOperationFailure(cause);
         await placeholder.stop;
         const interrupted = controller.signal.aborted;
-        const unknown = problem.unknown || (interrupted && run.request.operation.kind === "deploy");
+        const delivery = run.request.operation.kind === "publish" || run.request.operation.kind === "merge";
+        const unknown = problem.unknown || (interrupted && (delivery || run.request.operation.kind === "deploy"));
         await finish({ ...fields, finished: new Date().toISOString(), status: unknown ? "unknown"
-          : placeholder.reason === "cancelled" ? "cancelled" : "failed", error: interrupted ? msg("executor.timed_out") : problem.error });
+          : placeholder.reason === "cancelled" ? "cancelled" : "failed", error: interrupted ? msg("executor.timed_out") : problem.error,
+          ...(delivery && (problem.delivery || unknown) ? { project_delivery_problem: unknown ? "delivery-unknown" : problem.delivery } : {}) });
       } finally { clearTimeout(timer); }
       return;
     }
@@ -211,6 +213,10 @@ export class Executor {
       const detected = this.engines.find((e) => e.name === run.engine);
       const executable = Bun.which(adapter.command, { PATH: this.env.PATH ?? "" });
       if (!detected || !executable) { await fail(msg("executor.is_not_installed_on_runtime", run.engine)); return; }
+      if (spec.worktree?.managed_git && (run.engine !== "codex" || detected.sandbox !== "os"
+        || run.permissions?.git || run.permissions?.access === "full")) {
+        await fail(msg("project-operation.managed-permissions")); return;
+      }
       if (!versionSupported(adapter, detected.version)) {
         await fail(msg("executor.engine_version_too_old", run.engine, detected.version, adapter.minimumVersion)); return;
       }
@@ -428,16 +434,19 @@ export class Executor {
       const workspaceIssue = ok && managedWorkspace && after?.branch !== managedWorkspace.branch
         ? after ? workspaceBranchMessage(managedWorkspace.branch, after.branch) : msg("executor.project_worktree_unverified")
         : undefined;
-      const canHandOff = ok && !workspaceIssue;
       const requested = ok && spec.source?.task ? splitPermissionRequest(finalReport) : { report: finalReport, permission: undefined };
+      const forbiddenGrant = spec.worktree?.managed_git && (requested.permission?.git || requested.permission?.access === "full")
+        ? msg("project-operation.managed-permissions") : undefined;
+      const handoffIssue = workspaceIssue ?? forbiddenGrant;
+      const canHandOff = ok && !handoffIssue;
       const split = splitQuestion(requested.report);
-      const handoffReport = workspaceIssue ? [workspaceIssue, split.report].filter(Boolean).join("\n\n") : split.report;
+      const handoffReport = handoffIssue ? [handoffIssue, split.report].filter(Boolean).join("\n\n") : split.report;
       await finish({ job: spec.id, lease: spec.lease, started, finished: new Date().toISOString(), ...exit, log,
         report: handoffReport.slice(0, MAX_REPORT),
         ...(split.question && canHandOff ? { question: split.question } : {}),
         ...(requested.permission && canHandOff ? { permission: requested.permission } : {}),
         status: stopped ?? (canHandOff ? (split.question || requested.permission ? "waiting_for_human" : "done") : "failed"),
-        ...(workspaceIssue ? { error: workspaceIssue } : {}),
+        ...(handoffIssue ? { error: handoffIssue } : {}),
         engine: { name: agent.adapter.engine, version: agent.version, sandbox: interactive ? "os" : run.kind === "agent" && run.permissions?.access === "full" ? "none" : agent.adapter.sandbox },
         ...(sessionId ? { session_id: sessionId } : {}),
         ...(agent.before || after ? { git: { ...(agent.before ? { before: agent.before } : {}), ...(after ? { after } : {}) } } : {}),

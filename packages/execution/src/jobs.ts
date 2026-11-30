@@ -88,12 +88,16 @@ export class ExecutionJobs {
       if (job.spec.lease !== result.lease || !job.assigned || (job.status === "cancelled" && result.status !== "cancelled")) throw new ExecutionError("CONFLICT", { key: "jobs.job_lease_or_assignment_status_does_not_match", args: [] });
       if (job.spec.run.kind === "project-operation") {
         const operation = job.spec.run.request.operation, outcome = result.project_operation;
-        if ((result.status === "done") !== Boolean(outcome) || (outcome && (outcome.kind !== operation.kind
+        if (result.project_delivery_problem && (outcome || operation.kind !== "publish" && operation.kind !== "merge")
+          || (result.status === "done") !== Boolean(outcome) || (outcome && (outcome.kind !== operation.kind
           || (operation.kind !== "commit" && outcome.commit !== operation.commit)
-          || (operation.kind === "deploy" && (outcome.kind !== "deploy" || outcome.target !== operation.target))))) {
+          || (operation.kind === "deploy" && (outcome.kind !== "deploy" || outcome.target !== operation.target))
+          || (operation.kind === "publish" && (outcome.kind !== "publish" || outcome.delivery !== job.spec.id
+            || outcome.branch !== "lumio/pr/" + job.spec.run.context.task + "/" + operation.commit))
+          || (operation.kind === "merge" && (outcome.kind !== "merge" || outcome.delivery !== operation.delivery))))) {
           throw new ExecutionError("CONFLICT", { key: "jobs.job_lease_or_assignment_status_does_not_match", args: [] });
         }
-      } else if (result.project_operation) {
+      } else if (result.project_operation || result.project_delivery_problem) {
         throw new ExecutionError("CONFLICT", { key: "jobs.job_lease_or_assignment_status_does_not_match", args: [] });
       }
       if (job.result) {
