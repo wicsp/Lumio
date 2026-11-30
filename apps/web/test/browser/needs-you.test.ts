@@ -7,6 +7,7 @@ import { setLang } from "../../src/client/i18n.ts";
 import { needsYouCount, OverviewPane } from "../../src/client/panes/overview.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
 import { NativeSessionPanel } from "../../src/client/native-session.ts";
+import { PersonalTodoApprovals } from "../../src/client/personal-todo-approvals.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
 
 class ElementStub extends EventTarget {
@@ -337,6 +338,7 @@ test.each(["snapshot", "history"])("opening the main dock preserves notices with
   const messages = new ElementStub("div");
   const dock = Object.assign(Object.create(MainDock.prototype), {
     messages, scroller: {}, shown: new Set(), noticeCards: new Map(), streamedNotices: new Map(),
+    personalApprovals: new PersonalTodoApprovals({}, () => {}),
     client: { assistantMain: async () => ({ conversation: "synthetic" }), conversationMessages: async () => ({ messages: [] }) },
     host: { latestNotices: () => live.latest, refreshNotices: () => { live.invalidate(); void live.get(); } },
     renderHistory: () => messages.append(new ElementStub("div")),
@@ -377,6 +379,7 @@ test("workbench refresh removes handled round and approval reminders from the do
   messages.append(chat);
   const dock = Object.assign(Object.create(MainDock.prototype), {
     conversation: "synthetic", messages, scroller: {}, shown: new Set(), noticeCards: new Map(), streamedNotices: new Map(),
+    personalApprovals: new PersonalTodoApprovals({}, () => {}),
   }) as MainDock;
   const counts = new Map(["work", "inbox", "approvals", "execution", "overview"].map(key => [key, {
     textContent: "", classList: { toggle() {} },

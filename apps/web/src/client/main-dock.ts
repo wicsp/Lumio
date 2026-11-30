@@ -5,7 +5,7 @@
  */
 import { WORKBENCH_TOOLS, toolName } from "@lumio/schema";
 import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction, WorkbenchPanel, WorkTask } from "@lumio/schema";
-import { errorText, type Client } from "./api.ts";
+import { errorText, type Client, type HubExtras } from "./api.ts";
 import { newRequestId } from "./commands.ts";
 import { autosize, clear, failure, h, icon, toast } from "./dom.ts";
 import { t } from "./i18n.ts";
@@ -21,6 +21,7 @@ import { dependencyGraph } from "./graph/view.ts";
 import { turnGroup, turnText } from "./turn.ts";
 import { anchorLabels, buildFocus, navigateRoute, noticePreview, noticeTitle, refOf, type FocusInput } from "./workbench-assist.ts";
 import { personalReceiptLabel, type PersonalChatContext } from "./panes/personal.ts";
+import { PersonalTodoApprovals } from "./personal-todo-approvals.ts";
 
 const OPEN_KEY = "lumio.web.dock-open";
 /** 已在面板里出现过的提醒（本标签页内），避免刷新时重复插入。 */
@@ -71,15 +72,17 @@ export class MainDock {
   private streamedNotices = new Map<string, Notice>();
   /** 正在探索的对象 ID（来自 Hub，定时刷新）。 */
   private exploring = new Set<string>();
+  private readonly personalApprovals: PersonalTodoApprovals;
 
-  constructor(private client: Client, private host: DockHost) {
+  constructor(private client: Client, private host: DockHost, hub: HubExtras) {
+    this.personalApprovals = new PersonalTodoApprovals(hub, () => this.host.refreshNotices());
     const collapse = h("button", { type: "button", class: "icon-btn", title: t("Hide the assistant"), "aria-label": t("Hide the assistant"), onclick: () => this.setOpen(false) }, icon("close"));
     const composer = h("form", { class: "dock-composer", onsubmit: (event: Event) => { event.preventDefault(); void this.submit(); } },
       this.chip, this.personalChip, this.choices.element, h("div", { class: "dock-input" }, this.text, this.stop, this.send));
     this.text.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); void this.submit(); }
     });
-    this.scroller.append(this.messages);
+    this.scroller.append(this.messages, this.personalApprovals.element);
     this.element = h("aside", { class: "dock", "aria-label": t("Assistant") },
       h("header", { class: "dock-head" }, icon("assistant"), h("span", { class: "dock-title" }, t("Assistant")), collapse),
       this.panel, this.scroller, this.notice, composer);
@@ -108,6 +111,7 @@ export class MainDock {
   /** 用工作台的同一份快照收起已处理的卡片，并插入新的重要提醒。 */
   notices(snapshot: Pick<LiveSnapshot, "notices" | "attention" | "proposals">): void {
     if (this.disposed) return;
+    if (this.personalApprovals.watching) void this.refreshPersonal();
     const attention = settled(snapshot.attention);
     const proposals = settled(snapshot.proposals);
     const pendingTurns = attention && new Set(attention.map(item => "turn:" + item.job));
@@ -153,7 +157,19 @@ export class MainDock {
     this.launcher.hidden = open;
     this.host.layout(open);
     if (remember) try { localStorage.setItem(OPEN_KEY, open ? "1" : "0"); } catch { /* 只影响本次 */ }
-    if (open) { void this.start(); this.pageChanged(); if (remember) this.text.focus(); }
+    if (open) {
+      void this.start().then(() => this.refreshPersonal());
+      this.pageChanged();
+      if (remember) this.text.focus();
+    }
+  }
+
+  private async refreshPersonal(): Promise<void> {
+    if (this.disposed || this.element.hidden) return;
+    const scrollTop = this.scroller.scrollTop;
+    const nearBottom = this.scroller.scrollHeight - scrollTop - this.scroller.clientHeight < 160;
+    await this.personalApprovals.refresh();
+    if (nearBottom && this.scroller.scrollTop === scrollTop) this.scroller.scrollTop = this.scroller.scrollHeight;
   }
 
   /** 页面变化：去掉焦点的选择只对当时的页面有效；固定的焦点不变。 */
@@ -162,7 +178,7 @@ export class MainDock {
     void this.renderChip();
   }
 
-  dispose(): void { this.disposed = true; this.controller?.abort(); }
+  dispose(): void { this.disposed = true; this.personalApprovals.open(); this.controller?.abort(); }
 
   private start(): Promise<void> {
     return this.ready ??= (async () => {
@@ -173,6 +189,7 @@ export class MainDock {
         if (this.disposed) return;
         this.renderHistory(page.messages, page.next_before ? this.olderMessages(main.conversation, page.next_before) : undefined);
         this.conversation = main.conversation;
+        this.personalApprovals.open(main.conversation);
         // 工作台的首份快照可能先于历史到达；若还在读取，applyCounts 会把它送来。
         const snapshot = this.host.latestNotices();
         if (snapshot) this.notices(snapshot);
@@ -314,7 +331,8 @@ export class MainDock {
     this.messages.querySelector(".dock-empty")?.remove();
     const content = h("div", { class: "markdown stream-text streaming" });
     const extras = h("div", { class: "msg-tools", role: "status" });
-    const block = h("div", { class: "msg-assistant dock-reply" }, extras, content);
+    const approvals = h("div", { class: "chat-todo-approvals" });
+    const block = h("div", { class: "msg-assistant dock-reply" }, extras, content, approvals);
     this.messages.append(this.userBubble(message), block);
     this.scroller.scrollTop = this.scroller.scrollHeight;
     const controller = this.controller = new AbortController();
@@ -325,6 +343,7 @@ export class MainDock {
     try {
       for await (const event of this.client.assistantEvents(request, controller.signal)) {
         if (this.disposed) return;
+        const nearBottom = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 160;
         started = true;
         if (event.type === "token") { streamed += event.delta; content.innerHTML = renderMarkdown(streamed); }
         else if (event.type === "tool") {
@@ -343,8 +362,10 @@ export class MainDock {
           tools.set(event.tool.id, view);
         }
         else if (event.type === "personal") {
-          extras.append(h("p", {}, h("button", { type: "button", class: "btn btn-small", onclick: () => void this.host.navigate("personal") },
-            personalReceiptLabel(event.receipt))));
+          if (!this.personalApprovals.receive(event.receipt, approvals)) {
+            extras.append(h("p", {}, h("button", { type: "button", class: "btn btn-small", onclick: () => void this.host.navigate("personal") },
+              personalReceiptLabel(event.receipt))));
+          }
         }
         else if (event.type === "topic") void this.topic(event.anchors, block);
         else if (event.type === "notice") {
@@ -360,7 +381,7 @@ export class MainDock {
           reply = replies.at(-1)?.content ?? "";
         }
         else if (event.type === "error") clear(this.notice, failure(event.error));
-        if (this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 160) this.scroller.scrollTop = this.scroller.scrollHeight;
+        if (nearBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
       }
     } catch (cause) {
       // 没有收到任何事件就失败：Hub 没有开始这一轮，把文字还给人。之后的中断不重发（ADR 0005）。
@@ -373,6 +394,7 @@ export class MainDock {
       if (!streamed && !content.childElementCount) content.remove();
       this.controller = undefined; this.setBusy(false);
       if (started && !this.disposed) this.choices.show(questionChoices(reply));
+      if (started && !this.disposed) void this.refreshPersonal();
       if (noticesChanged && !this.disposed) this.host.refreshNotices();
     }
   }
