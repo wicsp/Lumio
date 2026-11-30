@@ -28,6 +28,7 @@ import { BusinessModules } from "./modules.ts";
 import { SPEECH_PATH, BINDINGS_PATH, VOCABULARY_PATH } from "./speech-config.ts";
 import { SpeechSessions, type SpeechSocketData } from "./speech.ts";
 import type { FunAsrOptions } from "./fun-asr.ts";
+import type { GitHubProjectApp } from "./github-project-app.ts";
 import type { JevFetch } from "./jev.ts";
 import { AssistantConfiguration } from "./assistant-config.ts";
 import { ImageHosting, type ImageHostingSend } from "./image-hosting.ts";
@@ -97,6 +98,7 @@ async function startHubInstance(config: HubConfig, options: {
   quotaFetch?: typeof fetch;
   jevFetch?: JevFetch;
   funAsr?: FunAsrOptions;
+  githubProjectApp?: GitHubProjectApp;
   assistantModel?: AssistantModel;
   assistantTools?: AssistantTool[];
 } = {}) {

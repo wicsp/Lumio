@@ -1,3 +1,4 @@
+import { openProjectDeliverySetup } from "../project-delivery-setup.ts";
 import { editProjectOperations } from "../project-operation-controls.ts";
 import { artifactRow } from "../artifact-row.ts";
 import { observeAction } from "../usage-observations.ts";
@@ -316,8 +317,11 @@ export class WorkEditor {
         group(t("Run settings"),
           row(t("Default agent"), "bot", this.defaultTargetControl(r)),
           row(t("Default plan"), "route", this.defaultPlanControl(r)),
-          row(t("Project operations"), "check", h("button", { type: "button", class: "prop-btn",
-            onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Configure"))),
+          row(t("Project operations"), "check", h("div", { class: "button-row" },
+            h("button", { type: "button", class: "prop-btn",
+              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Set up managed delivery")),
+            h("button", { type: "button", class: "prop-btn",
+              onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Advanced")))),
           row(t("Project concurrency"), "clock", this.textInput("max_concurrent", r.max_concurrent?.toString(), "1", "number"))),
         group(t("Repository and worktrees"),
           row(t("Repository"), "link", this.textInput("repo", r.repo, t("URL or path, for reference"))),

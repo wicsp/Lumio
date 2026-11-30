@@ -3,6 +3,7 @@ import { AGENTS, AgentTarget, Timestamp, RuntimeName, RequestId, GitWorktreeBase
 import { NativeAccountBinding } from "./ai.ts";
 import { JobAccess } from "./access.ts";
 import { ProjectOperationCommit, ProjectOperationRegistration, ProjectOperationResult, ProjectOperationRun } from "./project-operation.ts";
+import { PROJECT_DELIVERY_SETUP_FEATURE } from "./project-delivery-setup.ts";
 import { PlanHook, StagePermissions } from "./plan.ts";
 import { LumioVersion, RuntimeInstall, RuntimePlatform, RuntimeUpdateDirective, RuntimeUpdateReport, RuntimeUpdateView } from "./runtime-update.ts";
 
@@ -193,7 +194,7 @@ export const Job = z.strictObject({
  */
 export const PROJECT_OPERATIONS_FEATURE = "project_operations";
 export const MANAGED_GIT_FEATURE = "managed_git";
-export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE] as const;
+export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE] as const;
 
 /**
  * 执行器启动时登记自己的能力。

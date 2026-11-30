@@ -6,6 +6,7 @@ import { h, loading, toast } from "./dom.ts";
 import { ConnectView } from "./views/connect.ts";
 import { WorkbenchView } from "./views/workbench.ts";
 import { onLang, t } from "./i18n.ts";
+import { openProjectDeliverySetup, takeDeliveryCallback } from "./project-delivery-setup.ts";
 import { prepareDrafts, useDrafts } from "./drafts.ts";
 
 export class App {
@@ -17,9 +18,11 @@ export class App {
   private humans: string[] = [];
   private connectArgs?: [string | undefined, (() => void) | undefined];
   private langPending = false;
+  private deliveryCallback?: ReturnType<typeof takeDeliveryCallback>;
   constructor(private root: HTMLElement, private storage: LoginStorage = browserLoginStorage()) {}
 
   mount(): void {
+    this.deliveryCallback = takeDeliveryCallback();
     onLang(() => this.relabel());
     window.addEventListener("storage", event => {
       if (event.key !== null && event.key !== this.storage.key) return;
@@ -92,6 +95,7 @@ export class App {
       this.humans = actors.filter(actor => actor.role === "human").map(actor => actor.name); this.connectArgs = undefined;
       this.view = new WorkbenchView(this.root, session, this.humans, () => this.logout(), () => this.takePending());
       if (warning) toast(warning, "error");
+      void this.resumeDeliverySetup(session, generation);
     } catch (error) {
       session.close(); if (generation !== this.generation) return;
       this.pending = undefined;
@@ -102,4 +106,16 @@ export class App {
       else throw new LoginError(message, !invalid);
     }
   }
+  private async resumeDeliverySetup(session: Session, generation: number) {
+    const callback = this.deliveryCallback;
+    this.deliveryCallback = undefined;
+    if (!callback) return;
+    let message: string | undefined;
+    try {
+      if (callback.command) await session.client.projectDeliverySetupCommand(callback.project, callback.command);
+      else message = t("GitHub authorization was canceled.");
+    } catch (cause) { message = errorText(cause); }
+    if (generation === this.generation) await openProjectDeliverySetup(session.client, callback.project, message);
+  }
+
 }

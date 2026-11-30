@@ -1,4 +1,6 @@
 import { ProjectOperations } from "./project-operations.ts";
+import { ProjectDeliverySetup } from "./project-delivery-setup.ts";
+import { configuredGitHubProjectApp, type GitHubProjectApp } from "./github-project-app.ts";
 import { authorizeJobAccount, sameJobAccount, type JobAccountSelection } from "./job-accounts.ts";
 import { ApprovalSummaries } from "./approval-summary.ts";
 import { reviewSecurity } from "./security-review.ts";
@@ -85,6 +87,7 @@ export class BusinessModules {
   readonly work: WorkService;
   readonly workCommands: WorkCommands;
   readonly projectOperations: ProjectOperations;
+  readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
   readonly assistantMain: AssistantMainConversations;
   readonly workbench: WorkbenchTools;
@@ -115,6 +118,7 @@ export class BusinessModules {
 
   constructor(private readonly config: HubConfig, private readonly store: HubStore, options: {
     authorize?: typeof authorize; now?: () => Date; assistantModel?: AssistantModel; assistantTools?: AssistantTool[]; pushFetch?: typeof fetch; quotaFetch?: typeof fetch; jevFetch?: JevFetch; funAsr?: FunAsrOptions;
+    githubProjectApp?: GitHubProjectApp;
   } = {}) {
     const now = options.now ?? (() => new Date());
     if (config.vault) this.knowledge = new KnowledgeService(new FileKnowledgeRepository(config.vault, { stateDir: config.stateDir }));
@@ -177,6 +181,10 @@ export class BusinessModules {
       },
     });
     this.projectOperations = new ProjectOperations(store, this.work);
+    const installer = URL.parse(process.env.LUMIO_DELIVERY_MAC_INSTALLER_URL ?? "");
+    this.projectDeliverySetup = new ProjectDeliverySetup(store, this.work, this.projectOperations,
+      options.githubProjectApp ?? configuredGitHubProjectApp(process.env, config.publicUrl),
+      installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined);
     this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));
     this.resources = new Resources(this, store, config, options.authorize ?? authorize);

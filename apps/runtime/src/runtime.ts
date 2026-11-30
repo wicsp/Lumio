@@ -7,7 +7,7 @@ import { SudoGate } from "./sudo.ts";
 import { privateFile } from "./service.ts";
 import { join } from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
-import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_OPERATIONS_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
+import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE, ProjectDeliveryDeviceProbe, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
 import type { RuntimeConfig } from "./config.ts";
 import { detectEngines } from "./engines.ts";
 import { Queue } from "./queue.ts";
@@ -83,7 +83,8 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   const sudo = new SudoGate(config, queue, () => actor, fetcher, signal, log);
   const accounts = !projectOperations?.dedicated && env.LUMIO_NATIVE_SESSIONS === "1" ? new ConnectionAuth(config.stateDir, { codex: env.LUMIO_NATIVE_CODEX }) : undefined;
   const executor = new Executor(queue, config, options.env ?? process.env, () => { events.notify(); deliveries.notify(); archiveWake.notify(); }, registration.engines, sudo, activity, accounts, projectOperations);
-  let registered = false, disconnected = false, activityNegotiated = false, accountNegotiated = false;
+  let registered = false, disconnected = false, activityNegotiated = false, accountNegotiated = false, setupNegotiated = false;
+  let reportingProbes: Promise<void> | undefined;
   let nextActivityRegistration = 0;
   let concurrency: { override: number | null; effective: number } | undefined;
   const concurrencyFile = join(config.stateDir, "job-concurrency.json");
@@ -93,7 +94,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   let managedAdmission = true;
   const projectFeatures = `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
     + (projectOperations ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
-    + (Bun.which("git", { PATH: env.PATH ?? "" }) ? `, ${PROJECT_WORKTREE_FEATURE}, ${MANAGED_GIT_FEATURE}` : "");
+    + (Bun.which("git", { PATH: env.PATH ?? "" }) ? `, ${PROJECT_WORKTREE_FEATURE}, ${MANAGED_GIT_FEATURE}, ${PROJECT_DELIVERY_SETUP_FEATURE}` : "");
   let backoff = Math.min(config.pollSeconds, 60);
   async function send(path: string, body: unknown) {
     return fetcher(`${config.url}${path}`, {
@@ -181,6 +182,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
           activity.disable();
           const features = response.headers.get("X-Lumio-Features")?.split(",").map(value => value.trim()) ?? [];
           activityNegotiated = features.includes(JOB_ACTIVITY_FEATURE);
+          setupNegotiated = features.includes(PROJECT_DELIVERY_SETUP_FEATURE);
           accountNegotiated = activityNegotiated && !!accounts && features.includes(JOB_ACCOUNT_FEATURE);
           nextActivityRegistration = 0;
           registered = true;
@@ -206,6 +208,15 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
           executor.cancel(sync.cancel);
           if (actor) plans.replace(sync.routines, actor, now());
           await updater?.reconcile(sync.update, () => queue.heartbeat().running.length > 0 || nativeBusy());
+          if (setupNegotiated && projectOperations && !reportingProbes) {
+            reportingProbes = (async () => {
+              const probes = await post("/v2/runtime/delivery-setup/probes", {}, ProjectDeliveryDeviceProbe.array());
+              for (const probe of probes) {
+                if (signal.aborted) break;
+                await send("/v2/runtime/delivery-setup/report", { id: probe.id, result: projectOperations.probe(probe) });
+              }
+            })().catch(() => {}).finally(() => { reportingProbes = undefined; });
+          }
         }
         backoff = Math.min(config.pollSeconds, 60);
         if (registered && activityNegotiated && !activity.supported() && Date.now() >= nextActivityRegistration) {

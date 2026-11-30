@@ -73,6 +73,11 @@ export const V2_ROUTES = [
   { operation: "project-operation.request", method: "GET", pattern: /^\/v2\/work\/project-operations\/([A-Za-z0-9._:-]{16,128})$/, path: "/v2/work/project-operations/<id>" },
   { operation: "project-operation.policy", method: "GET", pattern: /^\/v2\/work\/project-deployments\/(prop_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/work/project-deployments/<id>" },
   { operation: "project-operation.start", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/start$/, path: "/v2/runtime/project-operations/start" },
+  ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
+    pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/delivery-setup$/, path: "/v2/work/projects/<id>/delivery-setup" })),
+  { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/delivery-setup\/report$/, path: "/v2/runtime/delivery-setup/report" },
+  { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/delivery-setup\/probes$/, path: "/v2/runtime/delivery-setup/probes" },
+  { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/github-credential$/, path: "/v2/runtime/project-operations/github-credential" },
   { operation: "work.read", method: "GET", pattern: /^\/v2\/work\/attention$/, path: "/v2/work/attention" },
   { operation: "work.plan_templates.read", method: "GET", pattern: /^\/v2\/work\/plan-templates$/, path: "/v2/work/plan-templates" },
   { operation: "assistant.memory.read", method: "GET", pattern: /^\/v2\/assistant\/memories$/, path: "/v2/assistant/memories" },
@@ -138,7 +143,26 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         : modules.projectOperations.read(id!, identity);
       return Response.json(result);
     }
-    if (route.operation === "project-operation.start") return Response.json(modules.projectOperations.start(await json(request), identity, now));
+    if (route.operation === "project-operation.start") {
+      return Response.json(modules.projectOperations.start(await json(request), identity, now,
+        target => modules.projectDeliverySetup.requireConnection(target)));
+    }
+    if (route.operation === "delivery-setup.owner") {
+      const project = route.pattern.exec(new URL(request.url).pathname)![1]!;
+      const service = modules.projectDeliverySetup;
+      const view = route.method === "GET" ? service.view(project, identity, now) : await service.command(project, await json(request), identity, now);
+      return Response.json(view, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (route.operation === "delivery-setup.device") {
+      const service = modules.projectDeliverySetup;
+      if (route.path.endsWith("/probes")) return Response.json(service.poll(identity, now));
+      const body = await json(request);
+      if (route.path.endsWith("/report")) return Response.json(service.report(body, identity, now));
+      const target = modules.projectOperations.githubScope(body, identity, now);
+      const token = await service.mint(target, now);
+      modules.projectOperations.githubScope(body, identity, now);
+      return Response.json(token, { headers: { "Cache-Control": "no-store" } });
+    }
     if (route.operation === "personal.read" || route.operation === "personal.command") {
       const personal = modules.personal;
       if (identity.actor.role !== "human" || !personal || personal.owner !== identity.actor.id) {
