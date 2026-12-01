@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHub } from "../src/server.ts";
 import { readConfig } from "../src/config.ts";
-import { KnowledgeDocument, KnowledgeUpdateResult, KnowledgeRelatedResult, KnowledgeReferencesResult, ApiError } from "@lumio/schema";
+import { KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateResult, KnowledgeRelatedResult, KnowledgeReferencesResult, ApiError } from "@lumio/schema";
 import { webFileResponse, webResponse } from "../src/web.ts";
 test("editing HTTP contracts, permissions, snippets, conflict and editing content that matches review patterns", async () => {
     const root = await mkdtemp(join(tmpdir(), "lumio-edit-http-")), vault = join(root, "vault");
@@ -24,6 +24,15 @@ test("editing HTTP contracts, permissions, snippets, conflict and editing conten
         expect(ApiError.parse(await stale.json()).error.reason).toBe("revision_conflict");
         const sensitive = await call(path, "PUT", { ...request, expected_revision: saved.revision, request_id: "http-edit-0000000003", body: request.body + "\n" + "sk-" + "x".repeat(30) });
         expect(sensitive.status).toBe(200);
+        const historyPath = path.replace("/document", "/history");
+        const latest = KnowledgeEditHistory.parse(await (await call(historyPath)).json());
+        expect(latest.change?.before.body).toBe(request.body);
+        expect(latest.older_than).toBeDefined();
+        const first = KnowledgeEditHistory.parse(await (await call(historyPath + "?older_than=" + latest.older_than)).json());
+        expect(first.change?.before.body).toBe(document.document.body);
+        expect(first.change?.after.revision).toBe(saved.revision);
+        expect(first.older_than).toBeUndefined();
+        expect((await call(historyPath + "?older_than=-3")).status).toBe(400);
         const refs = KnowledgeReferencesResult.parse(await (await call("v2/knowledge/references", "POST", { source_kind: "idea", query: "quantum" })).json());
         expect(refs.hits.some(h => h.note.id === id && h.snippet.includes("quantum"))).toBe(true);
         const related = KnowledgeRelatedResult.parse(await (await call("v2/knowledge/related", "POST", { title: "", text: "", focus: "quantum" })).json());
@@ -31,7 +40,7 @@ test("editing HTTP contracts, permissions, snippets, conflict and editing conten
         for (const role of ["agent", "runtime"] as const) {
             hub.store.createActor(role, role);
             const credential = hub.store.createToken(role, role);
-            for (const [url, method] of [[path, "GET"], [path, "PUT"], ["v2/knowledge/related", "POST"], ["v2/knowledge/references", "POST"]])
+            for (const [url, method] of [[historyPath, "GET"], [path, "GET"], [path, "PUT"], ["v2/knowledge/related", "POST"], ["v2/knowledge/references", "POST"]])
                 expect((await call(url!, method, method === "GET" ? undefined : {}, credential)).status).toBe(403);
         }
     }

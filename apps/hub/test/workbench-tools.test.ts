@@ -61,6 +61,22 @@ const ui = (events: AssistantEvent[]) => events.filter(event => event.type === "
 const failed = (events: AssistantEvent[]) => events.flatMap(event =>
   event.type === "tool" && event.tool.status === "failed" ? [event.tool.result] : []);
 
+test("passage panels are negotiated and check the tool actor's access to each source", async () => {
+  const passage = { id: publicRef.id, revision: "a".repeat(64), line: 2, count: 1 };
+  let source = passage;
+  const f = await fixture({ async complete(input) {
+    return input.messages.at(-1)?.role === "tool" ? done : call(tool("ui.show", { panel: { kind: "passages", sources: [source] } }));
+  } });
+  try {
+    const main = f.seed();
+    expect(ui(await stream(await f.chat(main)))).toHaveLength(0);
+    expect(ui(await stream(await f.chat(main, { workbench_passages: true })))[0]?.action)
+      .toEqual({ action: "show", panel: { kind: "passages", sources: [passage] } });
+    source = { ...passage, id: privateRef.id };
+    expect(ui(await stream(await f.chat(main, { workbench_passages: true })))).toHaveLength(0);
+  } finally { await f.close(); }
+});
+
 test("only the main chat receives workbench tools and an in-flight retry receives no UI events", async () => {
   const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
   let project: ResourceRef;

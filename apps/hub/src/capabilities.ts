@@ -174,7 +174,7 @@ export class Capabilities {
         if (name === "knowledge.note.show") {
           const detail = await this.knowledge!.show(String(args.ref), options);
           if (detail.note.id) assertNoteVisible(this.store.db, detail.note.id);
-          if (detail.note.type !== "ai-note" || !detail.note.id) return detail;
+          if (!detail.note.id || detail.note.type !== "ai-note" && (identity.actor.role !== "agent" || privateAllowed)) return detail;
           try {
             const { document, revision } = await readKnowledgeDocument(this.config.vault, detail.note.id, { stateDir: this.config.stateDir });
             return { ...document, revision };

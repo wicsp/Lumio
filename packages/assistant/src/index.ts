@@ -120,7 +120,7 @@ export class AssistantService {
   setModel(model: AssistantModel): void { this.model = model; }
 
   conversations(owner: string): AssistantConversation[] { return AssistantConversation.array().parse(this.store.conversations(owner)).filter(value => !this.store.trash(value.id)); }
-  private ownedConversation(id: string, owner: string): AssistantConversation {
+  ownedConversation(id: string, owner: string): AssistantConversation {
     const conversation = this.store.conversation(id);
     if (!conversation || conversation.owner !== owner) throw new AssistantError("NOT_FOUND", { key: "index.conversation_not_found", args: [] });
     if (this.store.trash(id)) throw new AssistantError("NOT_FOUND", { key: "index.conversation_not_found", args: [] }, TRASHED_REASON);

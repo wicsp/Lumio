@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { idOf, RequestId, Revision, Timestamp } from "./common.ts";
-import { ResourceRef } from "./work.ts";
+import { Id, idOf, RequestId, Revision, Timestamp } from "./common.ts";
+import { MODULE_ID_PREFIXES, ResourceRef } from "./work.ts";
 
 /**
  * 单入口助手与共用工作台（ADR 0059、0060、0061 第 1、3、4 节，A1-1）。
@@ -88,7 +88,13 @@ export const WorkbenchSearchResult = z.strictObject({
   snippet: z.string().min(1).max(500).optional(),
 });
 
+/** Source line numbers are one-based and belong to the exact note revision. */
+export const WorkbenchPassage = z.strictObject({
+  id: Id, revision: z.string().regex(/^[a-f0-9]{64}$/),
+  line: z.number().int().positive(), count: z.number().int().min(1).max(20),
+}).refine(ref => MODULE_ID_PREFIXES.knowledge.some(prefix => ref.id.startsWith(prefix + "_")));
 export const WorkbenchPanel = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("passages"), title: Note.optional(), sources: z.array(WorkbenchPassage).min(1).max(4) }),
   z.strictObject({ kind: z.literal("refs"), title: Note.optional(), refs: z.array(ResourceRef).min(1).max(WORKBENCH_LIMITS.max_refs) }),
   z.strictObject({ kind: z.literal("search"), title: Note.optional(), results: z.array(WorkbenchSearchResult).min(1).max(WORKBENCH_LIMITS.max_search_results) }),
   z.strictObject({ kind: z.literal("dependency_graph"), project: ResourceRef.refine((ref) => ref.id.startsWith("prj_"), "必须是项目") }),

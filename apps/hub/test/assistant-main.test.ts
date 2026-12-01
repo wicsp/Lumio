@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AssistantModel } from "@lumio/assistant";
 import { parseFrontmatter } from "@lumio/knowledge";
 import {
-  AI_NOTE_CAPABILITY_NAMES, AiNote, ApiError, AssistantChatResult, AssistantConversationDetail, AssistantEvent,
+  AI_NOTE_CAPABILITY_NAMES, AssistantEvaluation, AiNote, ApiError, AssistantChatResult, AssistantConversationDetail, AssistantEvent,
   AssistantMain, AssistantMessagePage, AssistantModelRequest, KnowledgeAiNoteResult, ResourceRef, WorkCommandRequest, WorkCommandResult,
   WorkTaskDetail, toolName, type WorkCommand,
 } from "@lumio/schema";
@@ -54,6 +54,26 @@ async function fixture(model: AssistantModel, authorizeRead = authorize) {
 }
 
 const reply = { content: "Synthetic reply", tool_calls: [] };
+
+test("evaluation export counts failed turns and omits source text and private identifiers", async () => {
+  const f = await fixture({ async complete() { throw new Error("Synthetic private failure reason"); } });
+  try {
+    const { conversation } = AssistantMain.parse(await (await f.ensure()).json());
+    const original = "  Synthetic user's exact words.\n";
+    await f.chat({ conversation, message: original });
+    const detail = AssistantConversationDetail.parse(await (await f.api(`/v2/assistant/conversations/${conversation}`, "GET")).json());
+    expect(detail.messages.find(m => m.role === "user")?.content).toBe(original);
+    const path = `/v2/assistant/conversations/${conversation}/evaluation`;
+    const response = await f.api(path, "GET");
+    expect(response.status).toBe(200);
+    const serialized = await response.text();
+    const metrics = AssistantEvaluation.parse(JSON.parse(serialized));
+    expect(metrics.rows[0]).toMatchObject({ turn: 1, status: "failed", effective_model: null, cost: null });
+    for (const omitted of ["Synthetic", conversation, detail.turns[0]!.id]) expect(serialized).not.toContain(omitted);
+    expect((await f.api(path, "GET", undefined, f.credential("other").token)).status).toBe(404);
+    expect((await f.api(path, "GET", undefined, f.credential("review-agent", "agent").token)).status).toBe(403);
+  } finally { await f.close(); }
+});
 
 test("message pages bound dock history, preserve insertion order and enforce conversation visibility", async () => {
   const f = await fixture({ async complete() { return reply; } });

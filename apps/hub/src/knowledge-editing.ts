@@ -8,6 +8,7 @@ import { text as msg } from "./messages.ts";
 import type { HubStore, Identity } from "./store.ts";
 import type { HubConfig } from "./config.ts";
 export const EDITING_ROUTES = [
+    { operation: "knowledge.history", method: "GET", pattern: /^\/v2\/knowledge\/notes\/([^/]+)\/history$/ },
     { operation: "knowledge.document", method: "GET", pattern: /^\/v2\/knowledge\/notes\/([^/]+)\/document$/ },
     { operation: "knowledge.update", method: "PUT", pattern: /^\/v2\/knowledge\/notes\/([^/]+)\/document$/ },
     { operation: "knowledge.related", method: "POST", pattern: /^\/v2\/knowledge\/related$/ },
@@ -63,8 +64,20 @@ export class KnowledgeEditing {
                 this.store.audit(identity, operation, "allow");
                 return Response.json(result);
             }
-            const raw = /\/notes\/([^/]+)\/document$/.exec(new URL(request.url).pathname)?.[1];
+            const raw = /\/notes\/([^/]+)\/(?:document|history)$/.exec(new URL(request.url).pathname)?.[1];
             const id = Id.parse(decodeURIComponent(raw ?? ""));
+            if (operation === "knowledge.history") {
+                const cursor = new URL(request.url).searchParams.get("older_than");
+                if (cursor !== null && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) {
+                    throw new HubError("INVALID", { key: "editing.invalid", args: [] });
+                }
+                return this.exclusive(async () => {
+                    assertNoteVisible(this.store.db, id);
+                    const result = await this.edits.history(identity.actor.id, id, cursor === null ? undefined : Number(cursor));
+                    this.store.audit(identity, operation, "allow");
+                    return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+                });
+            }
             if (operation === "knowledge.document") {
                 assertNoteVisible(this.store.db, id);
                 const result = await readKnowledgeDocument(this.config.vault, id, options);

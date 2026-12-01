@@ -11,7 +11,7 @@ import type { Identity } from "./store.ts";
 const descriptions = {
   navigate: "Navigate the user's workbench to a section or a visible object in that section.",
   highlight: "Highlight visible objects on the user's current page.",
-  show: "Open a workbench panel with visible objects, a project's dependency graph, or search cards returned by a tool this turn.",
+  show: "Open a workbench panel with visible objects, a project's dependency graph, or search cards returned by a tool this turn. For a workbench supporting passages, compare up to four source passages using the exact revision returned by knowledge.note.show, one-based line and line count.",
   clear: "Close the workbench panel and clear highlights.",
 } satisfies Record<WorkbenchAction["action"], string>;
 
@@ -51,6 +51,7 @@ interface ActionContext {
   tool: string;
   identity: Identity;
   returnedTools: ReadonlyMap<string, string>;
+  passages?: boolean;
   active: () => boolean;
   emit?: Stream;
 }
@@ -73,6 +74,7 @@ function actionRefs(action: WorkbenchAction): ResourceRef[] {
       action.refs = action.refs.map(idOnly);
       return action.refs;
     case "show":
+      if (action.panel.kind === "passages") return action.panel.sources.map(({ id }) => ({ id, module: "knowledge" }));
       if (action.panel.kind === "refs") {
         action.panel.refs = action.panel.refs.map(idOnly);
         return action.panel.refs;
@@ -120,6 +122,7 @@ export class WorkbenchTools {
       throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
     }
     if (!emit || !available()) throw unavailable();
+    if (action.action === "show" && action.panel.kind === "passages" && !context.passages) throw invalid();
     for (const ref of actionRefs(action)) {
       // Display always uses the tool agent's access. The chat's private-read exception does not apply.
       if ((await this.resources.resolve(ref.id, identity)).status !== "visible") {

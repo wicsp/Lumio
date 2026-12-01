@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
+import { AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
 import { ASSISTANT_FRAGMENT_MAX_ATTEMPTS, AssistantError, type AssistantFragment, type AssistantFragmentSource, type AssistantStore } from "@lumio/assistant";
 import { StorageError } from "./errors.ts";
 
@@ -273,6 +273,29 @@ export class SqliteAssistantStore implements AssistantStore {
   turn(id: string): AssistantTurn | undefined {
     const row = this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_turns WHERE id=?").get(id);
     return row ? AssistantTurn.parse(JSON.parse(row.record)) : undefined;
+  }
+  evaluation(conversation: string): AssistantEvaluation {
+    // Select metadata at the SQLite boundary. Message bodies, raw errors and tool arguments never enter this result.
+    const rows = this.db.query<AssistantEvaluation["rows"][number], [string]>(`
+      WITH attempts AS (
+        SELECT id, ROW_NUMBER() OVER (ORDER BY rowid) AS ordinal, status, record
+        FROM assistant_turns WHERE conversation=?
+      )
+      SELECT t.ordinal AS turn, c.step, t.status,
+        MAX(0,ROUND((julianday(json_extract(t.record,'$.finished'))-julianday(json_extract(t.record,'$.created')))*86400000)) AS duration_ms,
+        json_extract(c.request,'$.model') AS requested_model, json_extract(c.request,'$.reasoning_effort') AS requested_effort,
+        NULL AS effective_model, NULL AS effective_effort, NULL AS cost
+      FROM attempts t LEFT JOIN assistant_contexts c ON c.turn=t.id ORDER BY t.ordinal,c.step`).all(conversation);
+    return AssistantEvaluation.parse({ format: "lumio.assistant-evaluation", version: 1, fields: {
+      turn: "Ordinal inside this conversation export. Count distinct turns for the outcome denominator.",
+      step: "Recorded pre-call snapshot ordinal. Null means no observable request snapshot.",
+      status: "Turn outcome at export time. A snapshot alone does not confirm a provider call.",
+      duration_ms: "Elapsed time of the whole turn, repeated across its steps. Null while unfinished.",
+      requested_model: "Model identifier visible in the prepared request; null if unavailable.",
+      requested_effort: "Reasoning effort visible in the prepared request; null if unavailable.",
+      effective_model: "Provider confirmation unavailable.", effective_effort: "Provider confirmation unavailable.",
+      cost: "Per-call billing unavailable.",
+    }, rows });
   }
   turns(conversation?: string): AssistantTurn[] {
     const rows = conversation === undefined ? this.db.query<{ record: string }, []>("SELECT record FROM assistant_turns ORDER BY rowid").all()

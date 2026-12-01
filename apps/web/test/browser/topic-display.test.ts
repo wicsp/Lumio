@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { AssistantChatRequest, AssistantEvent, PersonalProposal, type WorkbenchAction } from "@lumio/schema";
 import { AnswerChoices } from "../../src/client/answer-choices.ts";
-import type { HubExtras } from "../../src/client/api.ts";
+import type { Client, HubExtras } from "../../src/client/api.ts";
+import { WorkbenchRenderer } from "../../src/client/workbench-renderer.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
 import { PersonalTodoApprovals } from "../../src/client/personal-todo-approvals.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
@@ -34,21 +35,22 @@ const navigation: WorkbenchAction = { action: "navigate", section: "knowledge", 
 function dockFixture(hub: Pick<HubExtras, "personalDecide"> = {}) {
   let focus: FocusInput = { section: "work", id: task };
   const applied: unknown[] = [], navigated: unknown[] = [];
-  const panel = new ElementStub(), text = new ElementStub(); text.value = "Return to the education topic";
+  const renderer = new WorkbenchRenderer({} as Client, (...args) => { navigated.push(args); }, async () => undefined, () => {});
+  const panel = renderer.element as unknown as ElementStub, text = new ElementStub(); text.value = "Return to the education topic";
   const choices = new AnswerChoices(text as unknown as HTMLTextAreaElement, true);
   const conversation = "conv_00000000000000000000000001";
   const messages = new ElementStub();
   const personalApprovals = new PersonalTodoApprovals(hub, () => {});
   personalApprovals.open(conversation);
-  const dock = Object.assign(Object.create(MainDock.prototype), { mode: "auto", panelGeneration: 0, panel, titles: new Map(),
+  const dock = Object.assign(Object.create(MainDock.prototype), { mode: "auto", renderer, titles: new Map(),
     text, choices, conversation, start: async () => {}, setBusy() {},
     element: new ElementStub(), personalApprovals,
     notice: new ElementStub(), messages, scroller: new ElementStub(),
     host: { focus: () => focus, apply: (action: unknown, at: number) => { applied.push({ action, at }); return "applied"; },
       navigate: (...args: unknown[]) => navigated.push(args), clearHighlights() {} },
   }) as unknown as { act(action: WorkbenchAction, where: ElementStub, origin?: { requestedAt: number; page: FocusInput }): void;
-    show(panel: unknown): Promise<void>; closePanel(): void; submit(): Promise<void> };
-  return { dock, panel, text, messages, choices: choices.element as unknown as ElementStub, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
+    submit(): Promise<void> };
+  return { dock, renderer, panel, text, messages, choices: choices.element as unknown as ElementStub, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
 }
 
 test("chat navigation follows pre-message activity but never later interaction, edits or an inactive tab", () => {
@@ -145,12 +147,12 @@ test("repeated navigation to the current object is a no-op", () => {
 
 test("late related-panel work cannot resurrect a closed or replaced topic", async () => {
   const f = dockFixture(); let finish!: (tasks: unknown[]) => void;
-  Object.assign(f.dock, { client: { workTasks: () => new Promise(resolve => { finish = resolve; }) } });
-  const pending = f.dock.show({ kind: "dependency_graph", project: { module: "work", id: "prj_00000000000000000000000001" } });
-  f.dock.closePanel(); finish([]); await pending;
+  Object.assign(f.renderer, { client: { workTasks: () => new Promise(resolve => { finish = resolve; }) } });
+  const pending = f.renderer.show({ kind: "dependency_graph", project: { module: "work", id: "prj_00000000000000000000000001" } });
+  f.renderer.close(); finish([]); await pending;
   expect(f.panel.hidden).toBe(true); expect(f.panel.children).toEqual([]);
-  const old = f.dock.show({ kind: "dependency_graph", project: { module: "work", id: "prj_00000000000000000000000001" } });
-  await f.dock.show({ kind: "search", title: "New topic", results: [{ title: "Synthetic article", url: "https://example.com/article" }] });
+  const old = f.renderer.show({ kind: "dependency_graph", project: { module: "work", id: "prj_00000000000000000000000001" } });
+  await f.renderer.show({ kind: "search", title: "New topic", results: [{ title: "Synthetic article", url: "https://example.com/article" }] });
   const current = f.panel.children.slice(); finish([]); await old;
   expect(f.panel.children).toEqual(current); expect(JSON.stringify(current)).toContain("Synthetic article");
 });

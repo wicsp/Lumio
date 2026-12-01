@@ -103,6 +103,8 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 
 ## 4. 分册
 
+下一版 Agent 工作台的跨模块契约已获批准，涉及原稿修订、证据定位、项目内委派及评估导出。生效范围以各分册现行规则为准。见 [ADR 0094](adr/0094-agent-workbench-contracts.md)。网页可按对话导出评估元数据。
+
 | 分册 | 内容 |
 |---|---|
 | [`design/knowledge.md`](design/knowledge.md) | vault 目录、实体类型、元数据补全、citekey、链接与 AI 区块、外部资料与 Inbox、自动提交、搜索 |

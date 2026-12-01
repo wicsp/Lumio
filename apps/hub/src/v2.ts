@@ -65,6 +65,7 @@ export const V2_ROUTES = [
   { operation: "assistant.config", method: "PUT", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
   { operation: "assistant.config", method: "DELETE", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/tools$/, path: "/v2/assistant/conversations/<id>/tools" },
+  { operation: "assistant.evaluation", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/evaluation$/, path: "/v2/assistant/conversations/<id>/evaluation" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/messages$/, path: "/v2/assistant/conversations/<id>/messages" },
   { operation: "assistant.undo", method: "POST", pattern: /^\/v2\/assistant\/tools\/(tool_[0-9A-HJKMNP-TV-Z]{26})\/undo$/, path: "/v2/assistant/tools/<id>/undo" },
   ...(["GET", "PUT"] as const).map(method => ({ operation: "project-operation.policy" as const, method,
@@ -335,6 +336,10 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       const requestId = RequestId.safeParse(body && typeof body === "object" && "request_id" in body ? body.request_id : undefined);
       if (!requestId.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
       return Response.json(await modules.undo(id!, identity, requestId.data));
+    }
+    if (route.operation === "assistant.evaluation") {
+      modules.assistant.ownedConversation(id!, identity.actor.id);
+      return Response.json(modules.assistantStore.evaluation(id!), { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "assistant.read" && url.pathname.endsWith("/tools")) {
       const detail = modules.assistant.detail(id!, identity.actor.id);

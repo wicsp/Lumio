@@ -1,10 +1,16 @@
 /** ADR 0035, approved including the task-specific Codex authorship override. */
 import { z } from "zod";
-import { Id, RequestId } from "./common.ts";
+import { Id, RequestId, Timestamp } from "./common.ts";
 import { NoteDetail, NoteRef } from "./query.ts";
 import { KnowledgeNoteKind } from "./knowledge-authoring.ts";
 export const KnowledgeRevision = z.string().regex(/^[a-f0-9]{64}$/);
 export const KnowledgeDocument = z.strictObject({ document: NoteDetail, revision: KnowledgeRevision });
+const SavedNoteText = z.strictObject({ revision: KnowledgeRevision, title: z.string(), body: z.string() });
+export const KnowledgeEditHistory = z.strictObject({
+    change: z.strictObject({ saved_at: Timestamp, before: SavedNoteText, after: SavedNoteText }).nullable(),
+    older_than: z.number().int().positive().optional(),
+});
+export type KnowledgeEditHistory = z.infer<typeof KnowledgeEditHistory>;
 export const KnowledgeUpdateRequest = z.strictObject({ request_id: RequestId, expected_revision: KnowledgeRevision, title: z.string().trim().min(1).max(500), body: z.string().max(500000) });
 export const KnowledgeUpdateResult = KnowledgeDocument.extend({ request_id: RequestId });
 export const KnowledgeContext = z.strictObject({ title: z.string().max(500), text: z.string().max(20000), focus: z.string().max(4000) });

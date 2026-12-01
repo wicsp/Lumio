@@ -1,7 +1,7 @@
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "./image-hosting.ts";
 import { AIQuotaSnapshot, AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate, ClaudeQuotaBindings, ClaudeQuotaSample, ClaudeBackgroundResult } from "./ai-usage.ts";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIUsageBinding,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIConfiguration,AIConfigurationDelete,AIConfigurationDeleted,AIModel,AIRuntime,NativeAccountBinding,NativeConnectionAction,NativeConnectionView,NativeSession,NativeRuntimeView,NativeApproval,NativeAction,NativeCreate,NativeEventData,NativeEventRecord,NativeRuntimeCommand,NativeRuntimeMessage,NativeMCPRequest,NativeMCPResult} from "./ai.ts";
-import { KnowledgeDocument, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeContext, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "./knowledge-editing.ts";
+import { KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeContext, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "./knowledge-editing.ts";
 /**
  * @lumio/schema —— Lumio 的契约，唯一事实来源（ADR 0003）。
  *
@@ -46,7 +46,7 @@ import {
   TrashRestoreRequest, TrashRestoreResult, TrashResult,
 } from "./trash.ts";
 import {
-  AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantConversationDetail, AssistantEvent,
+  AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantConversationDetail, AssistantEvaluation, AssistantEvent,
   AssistantMemoryCommandRequest, AssistantMemoryCommandResult, AssistantMessagePage, AssistantMessagePageQuery,
   AssistantMemory, AssistantMessage, AssistantModelRequest, AssistantModelResponse, AssistantToolCall, AssistantTurn,
   AssistantConfigUpdate, AssistantConfigView,
@@ -94,6 +94,7 @@ export const CONTRACTS = {
   "knowledge-graph": KnowledgeGraph,
   "knowledge-graph-edge": KnowledgeGraphEdge,
   "knowledge-document": KnowledgeDocument,
+  "knowledge-edit-history": KnowledgeEditHistory,
   "knowledge-update-request": KnowledgeUpdateRequest,
   "knowledge-update-result": KnowledgeUpdateResult,
   "knowledge-context": KnowledgeContext,
@@ -225,6 +226,7 @@ export const CONTRACTS = {
   "assistant-memory": AssistantMemory,
   "assistant-chat-request": AssistantChatRequest,
   "assistant-conversation-detail": AssistantConversationDetail,
+  "assistant-evaluation": AssistantEvaluation,
   "assistant-message-page-query": AssistantMessagePageQuery,
   "assistant-message-page": AssistantMessagePage,
   "assistant-chat-result": AssistantChatResult,

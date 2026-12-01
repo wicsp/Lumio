@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { join, basename } from "node:path";
 import type { Database } from "bun:sqlite";
-import { AiNote, KnowledgeAiNoteUpdateArgs, KnowledgeAiNoteResult, RequestId, KnowledgeDocument, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult, type NoteDetail } from "@lumio/schema";
+import { AiNote, KnowledgeAiNoteUpdateArgs, KnowledgeAiNoteResult, RequestId, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult, type NoteDetail } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
 import { editableMetadata, editKnowledgeDocument, parseFrontmatter, lexicalTerms, searchableText, rankRelated, referenceText, entityDirectory, aiNoteSources, type KnowledgeMetadataEdits } from "@lumio/knowledge";
 import { withIndex, noteRef, type NoteRow, type IndexOptions } from "./index/store.ts";
@@ -58,7 +58,33 @@ interface AiNoteEdit {
 export class KnowledgeEditingStore {
     constructor(private db: Database, private root: string, private options: IndexOptions = {}) {
         db.exec(`CREATE TABLE IF NOT EXISTS knowledge_edits(actor TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,path TEXT NOT NULL,before TEXT NOT NULL,after TEXT NOT NULL,result TEXT NOT NULL,ready INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(actor,request_id));
-   CREATE UNIQUE INDEX IF NOT EXISTS knowledge_edit_pending ON knowledge_edits(path) WHERE ready=0;`);
+   CREATE UNIQUE INDEX IF NOT EXISTS knowledge_edit_pending ON knowledge_edits(path) WHERE ready=0;
+   CREATE TABLE IF NOT EXISTS knowledge_edit_versions(seq INTEGER PRIMARY KEY,root TEXT NOT NULL,note TEXT NOT NULL,actor TEXT NOT NULL,request TEXT NOT NULL,saved_at TEXT NOT NULL,UNIQUE(actor,request));
+   CREATE INDEX IF NOT EXISTS knowledge_edit_versions_lookup ON knowledge_edit_versions(root,note,actor,seq);`);
+    }
+    static purgeHistory(db: Database, root: string, note: string): void {
+        db.query(`DELETE FROM knowledge_edits WHERE (actor,request_id) IN
+            (SELECT actor,request FROM knowledge_edit_versions WHERE root=? AND note=?)`).run(root, note);
+        db.query("DELETE FROM knowledge_edit_versions WHERE root=? AND note=?").run(root, note);
+    }
+    async history(actor: string, id: string, olderThan?: number): Promise<KnowledgeEditHistory> {
+        const root = await realpath(this.root);
+        // Recheck the current file, its ID and its visibility before serving old bytes.
+        const row = await indexed(root, id, this.options);
+        document(row, await bytesAt(root, row.path));
+        const records = this.db.query<{ seq: number; saved_at: string; before: string; after: string }, [string, string, string, number]>(`
+            SELECT v.seq,v.saved_at,e.before,e.after FROM knowledge_edit_versions v
+            JOIN knowledge_edits e ON e.actor=v.actor AND e.request_id=v.request
+            WHERE v.root=? AND v.note=? AND v.actor=? AND v.seq<? AND e.ready=1
+            ORDER BY v.seq DESC LIMIT 2`).all(root, id, actor, olderThan ?? Number.MAX_SAFE_INTEGER);
+        const entry = records[0];
+        if (!entry) return { change: null };
+        const snapshot = (raw: string) => {
+            const saved = document(row, Buffer.from(raw));
+            return { revision: saved.revision, title: saved.document.note.title, body: saved.document.body };
+        };
+        return KnowledgeEditHistory.parse({ change: { saved_at: entry.saved_at, before: snapshot(entry.before), after: snapshot(entry.after) },
+            ...(records.length > 1 ? { older_than: entry.seq } : {}) });
     }
     async update(actor: string, id: string, input: KnowledgeUpdateRequest, hooks: EditingHooks): Promise<KnowledgeUpdateResult> {
         return this.save(actor, id, KnowledgeUpdateRequest.parse(input), hooks);
@@ -131,7 +157,12 @@ export class KnowledgeEditingStore {
             ]>("SELECT * FROM knowledge_edits WHERE path=? AND ready=0").get(row.path);
             if (stale)
                 await this.settle(stale, before, hooks);
-            this.db.query("INSERT INTO knowledge_edits(actor,request_id,fingerprint,path,before,after,result) VALUES (?,?,?,?,?,?,?)").run(actor, request.request_id, fingerprint, row.path, before.toString("utf8"), after.toString("utf8"), JSON.stringify(result));
+            this.db.transaction(() => {
+                this.db.query("INSERT INTO knowledge_edits(actor,request_id,fingerprint,path,before,after,result) VALUES (?,?,?,?,?,?,?)").run(actor, request.request_id, fingerprint, row.path, before.toString("utf8"), after.toString("utf8"), JSON.stringify(result));
+                if (!ai && !before.equals(after)) this.db.query(
+                    "INSERT INTO knowledge_edit_versions(root,note,actor,request,saved_at) VALUES(?,?,?,?,?)",
+                ).run(root, id, actor, request.request_id, hooks.now.toISOString());
+            })();
             receipt = this.db.query<Receipt, [
                 string,
                 string
