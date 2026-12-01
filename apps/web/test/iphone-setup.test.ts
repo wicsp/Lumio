@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { encode } from "uqr";
 import { IPhoneShortcutPairing } from "@lumio/schema";
-import { isIOSDevice, PAIR_SHORTCUT_NAME, pairingUrl, phoneHubDefault, shortcutInstallUrl, unreachableFromPhone } from "../src/client/iphone-setup.ts";
+import { IPHONE_SHORTCUTS, isIOSDevice, PAIR_SHORTCUT_NAME, pairingUrl, phoneHubDefault, shortcutInstallUrl, unreachableFromPhone } from "../src/client/iphone-setup.ts";
 
 describe("iPhone 快捷指令设置", () => {
   test.each(["zh", "en"] as const)("配对二维码启动“Lumio 收藏”，携带地址、配对码和 %s 界面语言", language => {
@@ -18,6 +18,7 @@ describe("iPhone 快捷指令设置", () => {
   });
 
   test("安装链接指向仓库里签名的文件，文件名就是快捷指令名", () => {
+    expect(IPHONE_SHORTCUTS.map(item => item.name)).toEqual(["Lumio 收藏", "Lumio 问一问"]);
     const url = shortcutInstallUrl("Lumio 问一问");
     expect(url.startsWith("https://raw.githubusercontent.com/wicsp/Lumio/main/apps/mobile/signed/")).toBe(true);
     expect(decodeURIComponent(url.split("/").at(-1)!)).toBe("Lumio 问一问.shortcut");

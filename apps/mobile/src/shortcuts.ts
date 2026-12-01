@@ -8,9 +8,8 @@ import { attach, asType, dictionary, f, HAS_NO_VALUE, HAS_VALUE, key, shortcutIn
  *   `shortcuts://run-shortcut?name=Lumio%20收藏&input=text&text={"hub":…,"code":…}`；
  *   相机扫码后"Lumio 收藏"收到这段输入，换取 human 令牌，存到 iCloud 云盘 `快捷指令/Lumio/config.json`，提示已配对后结束（不截屏）。
  *   快捷指令共用这份配置。
- * - **Lumio 收藏**（建议绑轻点背面）：截屏 → 本机识字 → `POST /v2/glances` → `POST /v2/inbox/captures`，等同桌面小助手的轻点。
+ * - **Lumio 收藏**（建议绑轻点背面）：截屏 → 本机识字 → `POST /v2/glances` → `POST /v2/inbox/captures`，再让主对话处理明确的个人日程或待办。
  * - **Lumio 问一问**（建议绑操作按钮）：截屏 → 听写 → 上传所见 → 发给主对话，显示回复，等同桌面小助手的按住说话。
- * - **Lumio 收藏并处理**：收藏后将通知交给同一个主对话。
  *
  * 与桌面小助手的差别（iOS 拿不到）：没有前台 App 名、网址、选中文字和光标，识字没有位置。
  * 所以 `app.name` 固定为 "iPhone"，识字作为一块覆盖整张截图的文字送出，Hub 按"没有指向"（`pointing: none`）用整屏文字。
@@ -20,7 +19,8 @@ import { attach, asType, dictionary, f, HAS_NO_VALUE, HAS_VALUE, key, shortcutIn
 export const CONFIG_PATH = "Lumio/config.json";
 export const OCR_ENGINE = "ios-vision@1";
 export const APP_NAME = "iPhone";
-export const SHORTCUT_REVISION = 6;
+const SAVE_REVISION = 7;
+const ASK_REVISION = 6;
 /** 识字块单块上限是 5000 个 UTF-16 码元；正则按字符截，留出余量给表情等代理对。 */
 export const OCR_MAX_CHARS = 2400;
 /** 截图长边上限，与 GLANCE_LIMITS.max_image_edge 一致。 */
@@ -175,9 +175,9 @@ function postJson(w: Workflow, config: Config, path: string, body: [string, Retu
   }, "Contents of URL");
 }
 
-function captureShortcut(process: boolean): Workflow {
-  const w = new Workflow(process ? "Lumio 收藏并处理" : PAIR_SHORTCUT_NAME);
-  w.add("comment", { WFCommentActionText: `Lumio iPhone · v${SHORTCUT_REVISION}` });
+export function saveShortcut(): Workflow {
+  const w = new Workflow(PAIR_SHORTCUT_NAME);
+  w.add("comment", { WFCommentActionText: `Lumio iPhone · v${SAVE_REVISION}` });
   pairFromInput(w);
   const shot = glance(w);
   const config = loadConfig(w);
@@ -191,40 +191,37 @@ function captureShortcut(process: boolean): Workflow {
   failUnless(w, result, "capture.id", config.labels);
   w.add("vibrate", {});
   notify(w, key(config.labels, "saved"), key(config.labels, "saved_body"));
-  if (process) {
-    const instruction = "Lumio Capture Instruction";
-    const request = (message: string) => {
-      const value = w.add("gettext", { WFTextActionText: text(message) }, "Text");
-      w.add("setvariable", { WFVariableName: instruction, WFInput: attach(value) });
-    };
-    const english = w.add("text.match", { WFMatchTextPattern: "^en-US$", WFMatchTextCaseSensitive: true, text: text(config.language) }, "Matches");
-    w.when(english, HAS_VALUE, () => request("Process the saved notification for any clearly stated calendar events or to-dos."),
-      () => request("处理这条已收藏的通知。如果通知有明确的日程或待办，请处理这些事项。"));
-    const main = postJson(w, config, "/v2/assistant/main", [["request_id", f.text(base.id, "-m")]]);
-    failUnless(w, main, "conversation", config.labels);
-    const reply = postJson(w, config, "/v2/assistant/chat", [
-      ["request_id", f.text("capture-", key(result, "capture.id"))],
-      ["conversation", f.text(key(main, "conversation"))],
-      ["message", f.text(variable(instruction))],
-      ["glance", f.text(id)],
-      ["capture", f.text(key(result, "capture.id"))],
-    ]);
-    failUnless(w, reply, "turn.id", config.labels);
-    w.when(key(reply, "turn.error"), HAS_VALUE, () => {
-      w.add("showresult", { Text: text(key(config.labels, "saved"), "\n\n", key(reply, "turn.error")) });
-      w.add("exit", {});
-    });
-    showReply(w, reply);
-  }
+
+  const instruction = "Lumio Capture Instruction";
+  const request = (message: string) => {
+    const value = w.add("gettext", { WFTextActionText: text(message) }, "Text");
+    w.add("setvariable", { WFVariableName: instruction, WFInput: attach(value) });
+  };
+  const english = w.add("text.match", { WFMatchTextPattern: "^en-US$", WFMatchTextCaseSensitive: true, text: text(config.language) }, "Matches");
+  w.when(english, HAS_VALUE, () => request("The screenshot is already saved. Consider only this screenshot. Use my personal settings to process clearly stated calendar events with a title and time, or to-dos with a concrete action. If anything is unclear or this is only reference material, leave it saved. Do not infer a commitment, ask follow-up questions, or take other actions."),
+    () => request("截图已经收藏。只判断这张截图，按我的个人设置处理标题和时间明确的日程，或行动明确的待办。信息不明确或只是参考资料，就只保留收藏。不要推测我会参加、追问或执行其他操作。"));
+  const main = postJson(w, config, "/v2/assistant/main", [["request_id", f.text(base.id, "-m")]]);
+  failUnless(w, main, "conversation", config.labels);
+  const reply = postJson(w, config, "/v2/assistant/chat", [
+    ["request_id", f.text("capture-", key(result, "capture.id"))],
+    ["conversation", f.text(key(main, "conversation"))],
+    ["message", f.text(variable(instruction))],
+    ["glance", f.text(id)],
+    ["capture", f.text(key(result, "capture.id"))],
+  ]);
+  failUnless(w, reply, "turn.id", config.labels);
+  w.when(key(reply, "turn.error"), HAS_VALUE, () => {
+    w.add("showresult", { Text: text(key(config.labels, "saved"), "\n\n", key(reply, "turn.error")) });
+    w.add("exit", {});
+  });
+  const summary = key(reply, "personal_summary");
+  w.when(summary, HAS_VALUE, () => { w.add("showresult", { Text: text(summary) }); });
   return w;
 }
 
-export function saveShortcut(): Workflow { return captureShortcut(false); }
-export function processShortcut(): Workflow { return captureShortcut(true); }
-
 export function askShortcut(): Workflow {
   const w = new Workflow("Lumio 问一问");
-  w.add("comment", { WFCommentActionText: `Lumio iPhone · v${SHORTCUT_REVISION}` });
+  w.add("comment", { WFCommentActionText: `Lumio iPhone · v${ASK_REVISION}` });
   pairFromInput(w);
   const shot = glance(w);
   const config = loadConfig(w);
@@ -279,5 +276,4 @@ function showReply(w: Workflow, reply: Ref) {
 export const SHORTCUTS = [
   { file: "Lumio 收藏.shortcut", build: saveShortcut, icon: { glyph: 59777, color: 4282601983 } },
   { file: "Lumio 问一问.shortcut", build: askShortcut, icon: { glyph: 59766, color: 4271458815 } },
-  { file: "Lumio 收藏并处理.shortcut", build: processShortcut, icon: { glyph: 59777, color: 4271458815 } },
 ] as const;
