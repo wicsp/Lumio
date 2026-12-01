@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { InstanceGitHub, pairingReference } from "./instance-github.ts";
 import { HubGitDelivery } from "./hub-git-delivery.ts";
 import { ProjectOperations } from "./project-operations.ts";
 import { ProjectDeliverySetup } from "./project-delivery-setup.ts";
@@ -89,6 +91,7 @@ export class BusinessModules {
   readonly workCommands: WorkCommands;
   readonly projectOperations: ProjectOperations;
   readonly hubGitDelivery: HubGitDelivery;
+  readonly instanceGitHub: InstanceGitHub;
   readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
   readonly assistantMain: AssistantMainConversations;
@@ -185,10 +188,22 @@ export class BusinessModules {
     });
     this.projectOperations = new ProjectOperations(store, this.work);
     const installer = URL.parse(process.env.LUMIO_DELIVERY_MAC_INSTALLER_URL ?? "");
-    this.projectDeliverySetup = new ProjectDeliverySetup(store, this.work, this.projectOperations,
-      options.githubProjectApp ? () => options.githubProjectApp : projectGitHubAppSource(process.env, config.publicUrl),
+    const externalApp = projectGitHubAppSource(process.env, config.publicUrl);
+    const managedPath = join(config.stateDir, "instance-github-app.json");
+    const managedApp = projectGitHubAppSource({ LUMIO_GITHUB_APP_CONFIG_FILE: managedPath }, config.publicUrl);
+    const githubApp = () => options.githubProjectApp ?? externalApp() ?? managedApp();
+    const externalPath = process.env.LUMIO_GITHUB_APP_CONFIG_FILE;
+    this.instanceGitHub = new InstanceGitHub(config.publicUrl, managedPath, () => !!githubApp(), identity => {
+      const token = store.db.query<{ created: string }, [string, string]>(
+        "SELECT created FROM tokens WHERE label=? AND actor_id=? AND revoked IS NULL").get(identity.label, identity.actor.id);
+      return token && !(externalPath && existsSync(externalPath)) ? pairingReference(identity, token.created) : undefined;
+    }, () => {
+      if (process.env.LUMIO_GITHUB_APP_ADMIN_PAIRING) return process.env.LUMIO_GITHUB_APP_ADMIN_PAIRING;
+      try { return externalPath && readFileSync(externalPath + ".administrator", "utf8").trim(); } catch { return undefined; }
+    });
+    this.projectDeliverySetup = new ProjectDeliverySetup(store, this.work, this.projectOperations, githubApp,
       installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined,
-      process.env.LUMIO_GITHUB_APP_CONFIG_FILE === "/etc/lumio-mio-trial/github-app.json" && config.publicUrl?.startsWith("https://") === true);
+      this.instanceGitHub);
     this.hubGitDelivery = new HubGitDelivery(store, this.projectOperations, this.projectDeliverySetup, now, options.githubDeliveryProvider);
     this.workCommands = new WorkCommands(store, this.work, this.workStore, options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));

@@ -175,6 +175,11 @@ async function startHubInstance(config: HubConfig, options: {
             status = 101;
             return undefined;
           }
+          if (url.pathname === "/github-app/register" && request.method === "GET") {
+            const response = modules!.instanceGitHub.registrationPage(url.searchParams.get("state"), (options.now ?? (() => new Date()))());
+            status = response.status;
+            return response;
+          }
           if (file) {
             status = 200;
             return webFileResponse(file, request.method, options.web!.csp, modules!.imageHosting.previewOrigins());

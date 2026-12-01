@@ -14,7 +14,7 @@ export * from "./entities.ts";
 export * from "./job.ts";
 export * from "./project-operation.ts";
 export * from "./project-delivery-setup.ts";
-import { ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectGitHubCredential } from "./project-delivery-setup.ts";
+import { InstanceGitHubCommand, InstanceGitHubView, ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectGitHubCredential } from "./project-delivery-setup.ts";
 import { ProjectCheckArchive, ProjectHubDeliveryRequest, ProjectOperationStartResult, ProjectDeploymentApproval, ProjectOperationContext, ProjectOperationPolicy, ProjectOperationReceipt, ProjectOperationRequest, ProjectOperationRegistration, ProjectOperationPolicyUpdate, ProjectOperationStart, ProjectOperationSettings, ProjectDeploymentView } from "./project-operation.ts";
 export * from "./job-activity.ts";
 export * from "./execution-overview.ts";
@@ -132,6 +132,8 @@ export const CONTRACTS = {
   "project-operation-start": ProjectOperationStart,
   "project-operation-start-result": ProjectOperationStartResult,
   "project-delivery-setup-command": ProjectDeliverySetupCommand,
+  "instance-github-command": InstanceGitHubCommand,
+  "instance-github-view": InstanceGitHubView,
   "project-delivery-setup-view": ProjectDeliverySetupView,
   "project-delivery-device-probe": ProjectDeliveryDeviceProbe,
   "project-delivery-device-report": ProjectDeliveryDeviceReport,

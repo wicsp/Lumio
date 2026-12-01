@@ -7,6 +7,7 @@ import { githubProjectRepo, setupError, type GitHubProjectApp, type GitHubProjec
 import { deliveryDeviceEntries, isDeliveryDevelopmentDevice, type DeliveryRunner } from "./project-delivery-device.ts";
 import type { ProjectOperations } from "./project-operations.ts";
 import type { HubStore, Identity } from "./store.ts";
+import type { InstanceGitHub } from "./instance-github.ts";
 import { HubError } from "./errors.ts";
 
 const roles = ["commit", "publish", "check"] as const;
@@ -22,7 +23,7 @@ const denied = () => new HubError("FORBIDDEN", { key: "server.request_not_author
 
 export class ProjectDeliverySetup {
   constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly operations: ProjectOperations,
-    private readonly app: () => GitHubProjectApp | undefined, private readonly installer?: string, private readonly macRegistration = false) {
+    private readonly app: () => GitHubProjectApp | undefined, private readonly installer?: string, private readonly instance?: InstanceGitHub) {
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS project_delivery_oauth(id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS project_delivery_setup(
@@ -64,7 +65,7 @@ export class ProjectDeliverySetup {
     const devices = this.devices(now).filter(isDeliveryDevelopmentDevice)
       .map(runtime => ({ id: runtime.actor, name: runtime.registration.name, online: runtime.online }));
     return ProjectDeliverySetupView.parse({
-      ...(this.macRegistration && !app && repo ? { register_on_mac: true } : {}),
+      ...(!app && repo ? this.instance?.access(identity) : {}),
       github: available ? connected ? "connected" : "disconnected" : "unavailable",
       repository: connected ? "https://github.com/" + binding.repo : repo ? "https://github.com/" + repo : undefined,
       install_url: available ? app?.installationUrl : undefined,
@@ -90,6 +91,9 @@ export class ProjectDeliverySetup {
     }
     if (!app || !repo) throw setupError("unavailable");
     if (command.action === "connect") {
+      if (app.installed && !await app.installed(repo, now)) {
+        return ProjectDeliverySetupView.parse({ ...this.view(project, identity, now), installation_required: true });
+      }
       const state = nonce(), verifier = nonce(), expires = now.valueOf() + 10 * 60_000;
       this.store.db.transaction(() => {
         this.store.db.query("DELETE FROM project_delivery_oauth WHERE expires<=? OR (json_extract(payload,'$.project')=? AND json_extract(payload,'$.owner')=?)")

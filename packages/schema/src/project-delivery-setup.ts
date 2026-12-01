@@ -15,10 +15,33 @@ export const ProjectDeliverySetupCommand = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("enable"), auto_merge: z.boolean(), merge_stage: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).optional() }),
   z.strictObject({ action: z.literal("disconnect") }),
 ]);
+const opaque = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+const githubOwner = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i);
+const appSlug = z.string().regex(/^[a-z0-9-]{1,100}$/);
+export const GitHubAppImport = z.strictObject({
+  slug: appSlug, client: opaque, secret: opaque, pem: z.string().min(1).max(16384),
+});
+export const InstanceGitHubCommand = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("register"), owner: githubOwner, organization: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("finish"), state, code: opaque }),
+  z.strictObject({ action: z.literal("cancel"), state }),
+  z.strictObject({ action: z.literal("import"), owner: githubOwner, credentials: GitHubAppImport }),
+  z.strictObject({ action: z.literal("retry") }),
+]);
+export type InstanceGitHubCommand = z.infer<typeof InstanceGitHubCommand>;
+export const InstanceGitHubView = z.strictObject({
+  status: z.enum(["unconfigured", "waiting", "exchange-failed", "verify-failed", "save-pending", "configured", "busy"]),
+  authorize_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
+  registration_state: state.optional(),
+});
+export type InstanceGitHubView = z.infer<typeof InstanceGitHubView>;
 export const ProjectDeliverySetupView = z.strictObject({
   github: z.enum(["unavailable", "disconnected", "connected"]),
   repository: ProjectOperationRepository.optional(),
+  instance_setup: z.literal(true).optional(),
+  pairing_reference: z.string().regex(/^[a-f0-9]{32}$/).optional(),
   register_on_mac: z.literal(true).optional(),
+  installation_required: z.literal(true).optional(),
   install_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
   authorize_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
   device_install_url: z.url({ protocol: /^https$/ }).optional(),

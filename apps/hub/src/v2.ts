@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
 import { WorkError } from "@lumio/work";
 import type { BusinessModules } from "./modules.ts";
+import { boundedText } from "./bounded-body.ts";
 import { readHubDeliveryRequest } from "./hub-git-delivery.ts";
 import { HubError } from "./errors.ts";
 import type { HubStore, Identity } from "./store.ts";
@@ -77,6 +78,8 @@ export const V2_ROUTES = [
   { operation: "project-operation.request", method: "GET", pattern: /^\/v2\/work\/project-operations\/([A-Za-z0-9._:-]{16,128})$/, path: "/v2/work/project-operations/<id>" },
   { operation: "project-operation.policy", method: "GET", pattern: /^\/v2\/work\/project-deployments\/(prop_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/work/project-deployments/<id>" },
   { operation: "project-operation.start", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/start$/, path: "/v2/runtime/project-operations/start" },
+  ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
+    pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/instance-github$/, path: "/v2/work/projects/<id>/instance-github" })),
   ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
     pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/delivery-setup$/, path: "/v2/work/projects/<id>/delivery-setup" })),
   { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/delivery-setup\/report$/, path: "/v2/runtime/delivery-setup/report" },
@@ -155,6 +158,18 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     if (route.operation === "delivery-setup.owner") {
       const project = route.pattern.exec(new URL(request.url).pathname)![1]!;
       const service = modules.projectDeliverySetup;
+      if (route.path.endsWith("/instance-github")) {
+        service.view(project, identity, now);
+        const setup = modules.instanceGitHub;
+        let view = setup.view(identity, now);
+        if (route.method === "POST") {
+          let body: unknown;
+          try { body = JSON.parse(await boundedText(request.body, 24000)); }
+          catch { throw new HubError("INVALID", { key: "runtime.request_body_must_be_json", args: [] }); }
+          view = await setup.command(project, body, identity, request.headers.get("origin"), now);
+        }
+        return Response.json(view, { headers: { "Cache-Control": "no-store" } });
+      }
       const view = route.method === "GET" ? service.view(project, identity, now) : await service.command(project, await json(request), identity, now);
       return Response.json(view, { headers: { "Cache-Control": "no-store" } });
     }

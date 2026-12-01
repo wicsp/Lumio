@@ -112,7 +112,10 @@ export class App {
     if (!callback) return;
     let message: string | undefined;
     try {
-      if (callback.command) await session.client.projectDeliverySetupCommand(callback.project, callback.command);
+      if (callback.instance) {
+        await session.client.instanceGitHub(callback.project, callback.command ?? { action: "cancel", state: callback.state });
+        if (!callback.command) message = t("GitHub authorization was canceled.");
+      } else if (callback.command) await session.client.projectDeliverySetupCommand(callback.project, callback.command);
       else message = t("GitHub authorization was canceled.");
     } catch (cause) { message = errorText(cause); }
     if (generation === this.generation) await openProjectDeliverySetup(session.client, callback.project, message);

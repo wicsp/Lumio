@@ -320,7 +320,7 @@ export class WorkEditor {
           row(t("Default plan"), "route", this.defaultPlanControl(r)),
           row(t("Project operations"), "check", h("div", { class: "button-row" },
             h("button", { type: "button", class: "prop-btn",
-              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Set up managed delivery")),
+              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Connect GitHub")),
             h("button", { type: "button", class: "prop-btn",
               onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Advanced")))),
           row(t("Helper permissions"), "bot", h("button", { type: "button", class: "prop-btn", onclick: async () => {

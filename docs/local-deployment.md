@@ -173,11 +173,13 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 
 ### 网页开通受管交付（ADR 0092、0095）
 
-在能管理 Mio 且装有新版 Lumio Capture 的 Mac 上，进入「项目操作 → 设置受管交付」。首次点「在这台 Mac 上注册 GitHub App」，核对实例和 GitHub 账户，在 GitHub 命名并创建 App。回到向导点「刷新」，安装应用、选择当前仓库、连接 GitHub。随后选择 macsp，检查设备并启用。一个在线 Runtime 负责本地开发与检查，Hub 负责 GitHub 操作。已配对设备需支持 `hub_git_delivery`；仓库 checkout 的 origin 必须与项目匹配。
+在网页「项目操作 → 连接 GitHub」打开当前项目的向导。首次由管理员接入已有 App 或注册新 App，GitHub 返回同一项目。已有 App 可在其 GitHub 设置中生成所缺的客户端密钥及 PEM，回调地址为 Hub 的 HTTPS 根地址。网页选取文件并验证。App 需要 Contents 和 Pull requests 写权限以及 GitHub 自动授予的 metadata 读权限。之后的项目直接安装并授权仓库，然后选择设备、检查并启用。一个在线 Runtime 负责本地开发与检查，Hub 负责 GitHub 操作。已配对设备需支持 `hub_git_delivery`；仓库 checkout 的 origin 必须与项目匹配。
 
 #### 管理员部署参数
 
-部署管理员为 Hub 配置同一个 GitHub App 的 `LUMIO_GITHUB_APP_CLIENT_ID`、
+首次网页设置时，从预定管理员自己的已配对浏览器取得向导显示的「配对标识」。部署方将它指定为 `LUMIO_GITHUB_APP_ADMIN_PAIRING`，或在已有 `LUMIO_GITHUB_APP_CONFIG_FILE` 旁的同名加 `.administrator` 文件保存这一行标识。Mio 的文件是 `/etc/lumio-mio-trial/github-app.json.administrator`，由部署方写入、服务只读，立即生效。重新配对需重新指定。标识不能用于登录。Hub 将通过网页接入的配置存于私有状态目录的 `instance-github-app.json`，文件仅服务账号可读写。域名来自 `LUMIO_PUBLIC_URL`，需要 HTTPS。已有配置优先。
+
+兼容部署可继续用 GitHub App 的 `LUMIO_GITHUB_APP_CLIENT_ID`、
 `LUMIO_GITHUB_APP_CLIENT_SECRET`、`LUMIO_GITHUB_APP_SLUG` 和
 `LUMIO_GITHUB_APP_KEY_FILE`。私钥使用 Hub 可读的绝对路径，仅文件所有者有权访问。
 GitHub App 回调地址为 Hub 公网 HTTPS 地址的根路径（含末尾的 `/`），
