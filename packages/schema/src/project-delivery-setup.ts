@@ -3,6 +3,7 @@ import { Timestamp, idOf } from "./common.ts";
 import { ProjectOperationRepository } from "./project-operation.ts";
 
 export const PROJECT_DELIVERY_SETUP_FEATURE = "project_delivery_setup";
+export const HUB_GIT_DELIVERY_FEATURE = "hub_git_delivery";
 const state = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const role = z.enum(["commit", "publish", "check"]);
 const registration = z.strictObject({ entry: z.string().min(1).max(64), entry_version: z.string().min(1).max(120) });
@@ -17,6 +18,7 @@ export const ProjectDeliverySetupCommand = z.discriminatedUnion("action", [
 export const ProjectDeliverySetupView = z.strictObject({
   github: z.enum(["unavailable", "disconnected", "connected"]),
   repository: ProjectOperationRepository.optional(),
+  register_on_mac: z.literal(true).optional(),
   install_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
   authorize_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
   device_install_url: z.url({ protocol: /^https$/ }).optional(),
@@ -25,9 +27,13 @@ export const ProjectDeliverySetupView = z.strictObject({
   state: z.enum(["idle", "install-required", "probing", "failed", "ready", "enabled"]),
   checks: z.array(z.strictObject({ role, result: z.union([probeResult, z.literal("pending")]) })),
 });
+export const ProjectDeliveryBinding = z.strictObject({ project: idOf("prj"), main: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/),
+  repository: ProjectOperationRepository, workdir: z.string().min(1) });
+export type ProjectDeliveryBinding = z.infer<typeof ProjectDeliveryBinding>;
 export const ProjectDeliveryDeviceProbe = z.strictObject({
   id: state, role, repository: ProjectOperationRepository, ...registration.shape,
   workdir: z.string().min(1).optional(),
+  prepare: ProjectDeliveryBinding.pick({ project: true, main: true }).optional(),
 });
 export const ProjectDeliveryDeviceReport = z.strictObject({ id: state, result: probeResult });
 export const ProjectGitHubCredential = z.strictObject({ token: z.string().min(1).max(1024), expires_at: Timestamp });

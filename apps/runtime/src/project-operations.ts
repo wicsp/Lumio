@@ -1,11 +1,12 @@
+import { HubDeliveryDevice } from "./hub-delivery-device.ts";
 import { createHash } from "node:crypto";
 import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import { ProjectGitHubCredential, ProjectOperationEntries, ProjectOperationRegistration, ProjectOperationStartResult,
-  type ProjectDeliveryDeviceProbe, type ProjectDeliveryDeviceReport, type ProjectOperationEntry, type JobSpec, type JobResult, type ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
+import { ApiError, ProjectCheckArchive, ProjectGitHubCredential, ProjectOperationEntries, ProjectOperationRegistration, ProjectOperationStartResult,
+  type ProjectDeliveryDeviceProbe, type ProjectDeliveryDeviceReport, type ProjectOperationEntry, type JobSpec, type JobResult, ProjectOperationResult, type ProjectOperationRun } from "@lumio/schema";
 import { isolatedEnvironment, sandboxCommand } from "./native/isolation.ts";
 import { prepareProjectWorktree } from "./project-worktree.ts";
 import type { Queue } from "./queue.ts";
@@ -20,6 +21,16 @@ class ProjectOperationFailure extends Error {
   constructor(readonly reason: "unavailable" | "changed" | "unsafe_file" | "git" | "check" | "deploy" | "unknown") {
     super(reason);
   }
+}
+
+async function requireDeliveryResponse(response: Response) {
+  if (response.ok) return;
+  const body = ApiError.safeParse(await response.json().catch(() => null));
+  const reason = body.success ? body.data.error.reason : undefined;
+  for (const kind of ["changed", "conflict", "refused", "unknown"] as const) {
+    if (reason === "delivery-" + kind) throw new DeliveryError(kind);
+  }
+  throw new DeliveryError(response.status === 409 ? "changed" : response.status === 403 ? "refused" : "unknown");
 }
 
 function secureFile(file: string, executable = false): Buffer {
@@ -70,7 +81,7 @@ function createGit(cwd: string, env: NodeJS.ProcessEnv, index?: string) {
   return (args: string[], stdin?: Uint8Array) => {
     const result = Bun.spawnSync([git, "-C", cwd, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
       "-c", "commit.gpgSign=false", ...args], {
-      stdin: stdin ?? "ignore", stdout: "pipe", stderr: "ignore", env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, timeout: 20_000,
+      stdin: stdin ?? "ignore", stdout: "pipe", stderr: "ignore", env: { ...env, ...(index ? { GIT_INDEX_FILE: index } : {}) }, timeout: 20_000, maxBuffer: maxFileBytes,
     });
     if (!result.success) throw new ProjectOperationFailure("git");
     return result.stdout;
@@ -208,36 +219,42 @@ async function runProgram(argv: string[], cwd: string, env: NodeJS.ProcessEnv, l
 }
 
 export class RuntimeProjectOperations {
-  private constructor(private readonly file: string, readonly entries: RegisteredEntry[],
+  private constructor(private readonly file: string | undefined, private readonly legacy: RegisteredEntry[], private readonly hubDevice: HubDeliveryDevice,
     private readonly env: NodeJS.ProcessEnv, private readonly stateDir: string, private readonly send: (path: string, body: unknown) => Promise<Response>, private readonly healthFetch: HealthFetch) {}
 
   static open(file: string | undefined, env: NodeJS.ProcessEnv, state: string, send: (path: string, body: unknown) => Promise<Response>, healthFetch: HealthFetch = fetch) {
-    if (!file) return;
-    const entries = readRegistry(file);
+    if (!file && !Bun.which("git", { PATH: env.PATH ?? "" })) return;
+    const entries = file ? readRegistry(file) : [];
     if (entries.some(entry => entry.local.kind === "publish" && !entry.local.github_app) && !env.LUMIO_PROJECT_GITHUB_TOKEN?.trim()) {
       throw new ProjectOperationFailure("unavailable");
     }
-    return new RuntimeProjectOperations(file, entries, env, state, send, healthFetch);
+    return new RuntimeProjectOperations(file, entries, new HubDeliveryDevice(state, env), env, state, send, healthFetch);
   }
 
-  get dedicated() { return this.entries.every(entry => entry.local.kind !== "commit"); }
+  get dedicated() { return this.legacy.length > 0 && this.legacy.every(entry => entry.local.kind !== "commit"); }
+  get entries() { return [...this.legacy, ...(this.dedicated ? [] : this.hubDevice.entries())]; }
+  private registered() { return [...(this.file ? readRegistry(this.file) : []), ...(this.dedicated ? [] : this.hubDevice.entries())]; }
 
   probe(probe: ProjectDeliveryDeviceProbe): ProjectDeliveryDeviceReport["result"] {
     if (!Bun.which("git", { PATH: this.env.PATH ?? "" })) return "missing-git";
     let local: LocalEntry | undefined;
     try {
-      local = readRegistry(this.file).find(({ public: value }) => value.kind === probe.role && value.repository === probe.repository
+      if (probe.prepare && !this.dedicated) {
+        const candidate = this.hubDevice.candidate(probe);
+        if (!candidate) return probe.role === "check" ? "check-unavailable" : "entry-changed";
+        local = candidate.local;
+      } else local = this.registered().find(({ public: value }) => value.kind === probe.role && value.repository === probe.repository
         && value.entry === probe.entry && value.entry_version === probe.entry_version)?.local;
-      if (!local || (local.kind === "publish" || local.kind === "check") && !local.github_app) return "entry-changed";
+      if (!local || (local.kind === "publish" || local.kind === "check") && !local.github_app && !probe.prepare) return "entry-changed";
     } catch { return "entry-changed"; }
     try {
       const env = cloneGitEnv(this.stateDir, this.env);
       const checkout = verifyCheckout(local, env);
-      if (probe.workdir && realpathSync(probe.workdir) !== checkout) return "repository-mismatch";
+      if (probe.workdir && realpathSync(this.hubDevice.checkout(probe.workdir)) !== checkout) return "repository-mismatch";
       const git = createGit(checkout, env);
       git([...(local.kind === "publish" ? ["-c", "safe.directory=" + checkout] : []), "for-each-ref",
         "--count=1", "--format=%(objectname)", "refs/heads/lumio/"]);
-      if (local.kind === "check") {
+      if (local.kind === "check" && !probe.prepare) {
         if (process.platform !== "darwin") return "check-unavailable";
         const scratch = realpathSync(mkdtempSync(join(tmpdir(), "lumio-delivery-probe-")));
         try {
@@ -247,6 +264,10 @@ export class RuntimeProjectOperations {
           if (!bun.success || bun.stdout.toString().trim() !== Bun.version) return "check-unavailable";
         } finally { rmSync(scratch, { recursive: true, force: true }); }
       }
+      if (probe.prepare) {
+        if (this.dedicated || !probe.workdir || checkout !== this.hubDevice.checkout(probe.workdir)) return "checkout-unavailable";
+        this.hubDevice.remember(probe, this.legacy.length);
+      }
       return "ready";
     } catch (cause) {
       return cause instanceof ProjectOperationFailure && cause.reason === "changed" ? "repository-mismatch" : "checkout-unavailable";
@@ -254,7 +275,7 @@ export class RuntimeProjectOperations {
   }
 
   async execute(spec: JobSpec, run: ProjectOperationRun, queue: Pick<Queue, "jobs">, launch: Launch, signal: AbortSignal): Promise<ProjectOperationResult> {
-    const recorded = readRegistry(this.file).find(candidate => JSON.stringify(candidate.public) === JSON.stringify(run.registration));
+    const recorded = this.registered().find(candidate => JSON.stringify(candidate.public) === JSON.stringify(run.registration));
     const kind = run.request.operation.kind === "merge" ? "publish" : run.request.operation.kind;
     if (!recorded || recorded.local.kind !== kind || recorded.local.repository !== run.context.repository
       || run.branch !== `lumio/${run.context.task}`) throw new ProjectOperationFailure("changed");
@@ -276,6 +297,21 @@ export class RuntimeProjectOperations {
       signal.throwIfAborted();
       return value.token;
     };
+    if (entry.kind === "publish" && recorded.public.hub_delivery) {
+      let pack: string | undefined;
+      if (operation.kind === "publish") {
+        const git = createGit(checkout, gitEnv);
+        git(["merge-base", "--is-ancestor", operation.commit, "refs/heads/" + run.branch]);
+        const base = git(["merge-base", "refs/remotes/origin/" + entry.main, operation.commit]).toString().trim();
+        const bytes = git(["pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-delta", "--no-reuse-object"],
+          Buffer.from(operation.commit + "\n^" + base + "\n"));
+        if (!bytes.length || bytes.length > 12 * 1024 * 1024) throw new ProjectOperationFailure("unavailable");
+        pack = bytes.toString("base64");
+      }
+      const response = await this.send("/v2/runtime/project-operations/hub-delivery", { ...lease, ...(pack ? { pack } : {}) });
+      await requireDeliveryResponse(response);
+      return ProjectOperationResult.parse(await response.json());
+    }
     if (entry.kind === "publish") {
       const token = entry.github_app ? await credential() : this.env.LUMIO_PROJECT_GITHUB_TOKEN?.trim();
       if (!token) throw new ProjectOperationFailure("unavailable");
@@ -296,7 +332,15 @@ export class RuntimeProjectOperations {
       try {
         let repo = createGit(checkout, gitEnv);
         const deliveryRef = run.check_delivery ? "refs/remotes/origin/" + run.check_delivery : undefined;
-        const readToken = deliveryRef && entry.github_app ? await credential() : this.env.LUMIO_PROJECT_GITHUB_READ_TOKEN?.trim();
+        let archiveBytes: Buffer | undefined;
+        if (deliveryRef && recorded.public.hub_delivery) {
+          const response = await this.send("/v2/runtime/project-operations/hub-delivery", lease);
+          await requireDeliveryResponse(response);
+          const verified = ProjectCheckArchive.parse(await response.json());
+          if (verified.commit !== operation.commit) throw new ProjectOperationFailure("changed");
+          archiveBytes = Buffer.from(verified.archive, "base64");
+        }
+        const readToken = recorded.public.hub_delivery ? undefined : deliveryRef && entry.github_app ? await credential() : this.env.LUMIO_PROJECT_GITHUB_READ_TOKEN?.trim();
         if (deliveryRef && readToken) {
           const download = createGit(root, { ...gitEnv, ...deliveryGitAuth(readToken) });
           download(["init", "--quiet"]);
@@ -304,7 +348,7 @@ export class RuntimeProjectOperations {
             "https://github.com/" + githubRepository(entry.repository) + ".git", "refs/heads/" + run.check_delivery + ":" + deliveryRef]);
           repo = createGit(root, gitEnv);
         }
-        const known = run.check_delivery
+        const known = archiveBytes ? true : run.check_delivery
           ? repo(["rev-parse", "--verify", deliveryRef!]).toString().trim() === operation.commit
           : ["refs/heads/" + run.branch, "refs/remotes/origin/main"].some(ref => {
           try { repo(["merge-base", "--is-ancestor", operation.commit, ref]); return true; }
@@ -315,7 +359,7 @@ export class RuntimeProjectOperations {
         mkdirSync(source);
         mkdirSync(home);
         const archive = Bun.spawnSync(["tar", "-xf", "-", "-C", source], {
-          stdin: Uint8Array.from(repo(["archive", "--format=tar", operation.commit])), stdout: "ignore", stderr: "ignore", env: gitEnv, timeout: 20_000,
+          stdin: Uint8Array.from(archiveBytes ?? repo(["archive", "--format=tar", operation.commit])), stdout: "ignore", stderr: "ignore", env: gitEnv, timeout: 20_000,
         });
         if (!archive.success) throw new ProjectOperationFailure("check");
         const executable = entry.github_app ? realpathSync(entry.bun) : entry.bun;

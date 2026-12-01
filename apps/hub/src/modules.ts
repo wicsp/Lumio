@@ -1,3 +1,4 @@
+import { HubGitDelivery } from "./hub-git-delivery.ts";
 import { ProjectOperations } from "./project-operations.ts";
 import { ProjectDeliverySetup } from "./project-delivery-setup.ts";
 import { projectGitHubAppSource, type GitHubProjectApp } from "./github-project-app.ts";
@@ -87,6 +88,7 @@ export class BusinessModules {
   readonly work: WorkService;
   readonly workCommands: WorkCommands;
   readonly projectOperations: ProjectOperations;
+  readonly hubGitDelivery: HubGitDelivery;
   readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
   readonly assistantMain: AssistantMainConversations;
@@ -119,6 +121,7 @@ export class BusinessModules {
   constructor(private readonly config: HubConfig, private readonly store: HubStore, options: {
     authorize?: typeof authorize; now?: () => Date; assistantModel?: AssistantModel; assistantTools?: AssistantTool[]; pushFetch?: typeof fetch; quotaFetch?: typeof fetch; jevFetch?: JevFetch; funAsr?: FunAsrOptions;
     githubProjectApp?: GitHubProjectApp;
+  githubDeliveryProvider?: typeof import("@lumio/platform").githubDelivery;
   } = {}) {
     const now = options.now ?? (() => new Date());
     if (config.vault) this.knowledge = new KnowledgeService(new FileKnowledgeRepository(config.vault, { stateDir: config.stateDir }));
@@ -184,7 +187,9 @@ export class BusinessModules {
     const installer = URL.parse(process.env.LUMIO_DELIVERY_MAC_INSTALLER_URL ?? "");
     this.projectDeliverySetup = new ProjectDeliverySetup(store, this.work, this.projectOperations,
       options.githubProjectApp ? () => options.githubProjectApp : projectGitHubAppSource(process.env, config.publicUrl),
-      installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined);
+      installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined,
+      process.env.LUMIO_GITHUB_APP_CONFIG_FILE === "/etc/lumio-mio-trial/github-app.json" && config.publicUrl?.startsWith("https://") === true);
+    this.hubGitDelivery = new HubGitDelivery(store, this.projectOperations, this.projectDeliverySetup, now, options.githubDeliveryProvider);
     this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));
     this.resources = new Resources(this, store, config, options.authorize ?? authorize);

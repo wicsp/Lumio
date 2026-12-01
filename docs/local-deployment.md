@@ -142,7 +142,7 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 受信入口负责隔离构建状态和部署凭据，再调用仓库标准脚本 `bun run scripts/deploy-local.ts --mio --expected-main=<commit>`。
 `health` 是部署目标的 HTTPS 健康接口，用于复核实际运行版本。Runtime 重新登记后的新入口版本需要由所有者在项目设置中保存。
 
-### 受管 Git 交付（ADR 0091）
+### 手动登记的独立交付账号（既有部署，ADR 0091）
 
 在开发 Runtime 同一台机器上配对独立的交付 Runtime。由管理员给该账号只读访问开发仓库与任务分支 Git 元数据，
 使用独立的 Runtime 状态目录。给交付进程的 `LUMIO_PROJECT_OPERATIONS_FILE` 登记一个 `publish` 入口：
@@ -171,7 +171,11 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 合并使用 GitHub 的直接 squash 合并，仓库要求人工 review 或其他合并规则时由 GitHub 裁决。
 需要合并队列的仓库可保持自动合并关闭，通过 GitHub 完成合并，下一次交付会验证已合并的 PR 后复用记录。
 
-### 网页开通受管交付（ADR 0092）
+### 网页开通受管交付（ADR 0092、0095）
+
+在能管理 Mio 且装有新版 Lumio Capture 的 Mac 上，进入「项目操作 → 设置受管交付」。首次点「在这台 Mac 上注册 GitHub App」，核对实例和 GitHub 账户，在 GitHub 命名并创建 App。回到向导点「刷新」，安装应用、选择当前仓库、连接 GitHub。随后选择 macsp，检查设备并启用。一个在线 Runtime 负责本地开发与检查，Hub 负责 GitHub 操作。已配对设备需支持 `hub_git_delivery`；仓库 checkout 的 origin 必须与项目匹配。
+
+#### 管理员部署参数
 
 部署管理员为 Hub 配置同一个 GitHub App 的 `LUMIO_GITHUB_APP_CLIENT_ID`、
 `LUMIO_GITHUB_APP_CLIENT_SECRET`、`LUMIO_GITHUB_APP_SLUG` 和
@@ -192,7 +196,7 @@ Mio 使用 `--mio --recovery-file <私有路径>`，部署配置须先将 Hub �
 
 管理员将签名的 macOS 交付组件发布到可信 HTTPS 地址后，可用
 `LUMIO_DELIVERY_MAC_INSTALLER_URL` 将下载入口显示在开通向导中。
-当前向导会发现和核对已登记的执行器。首次准备独立系统账号、登记入口
+使用旧版设备协议时，向导会发现和核对已登记的执行器。旧版首次准备独立系统账号、登记入口
 及提供签名安装包仍由部署维护方完成。交付与检查分别用独立 Unix 账号和
 无通用 Agent 引擎的 Runtime，名称为开发设备名加 `-delivery` 和 `-check`。两种入口使用同一个登记仓库 URL，
 并设置 `github_app: true`。已有使用私有环境令牌登记的入口仍可手动配置。

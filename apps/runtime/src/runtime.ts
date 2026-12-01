@@ -7,7 +7,7 @@ import { SudoGate } from "./sudo.ts";
 import { privateFile } from "./service.ts";
 import { join } from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
-import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE, ProjectDeliveryDeviceProbe, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
+import { HUB_GIT_DELIVERY_FEATURE, AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE, ProjectDeliveryDeviceProbe, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
 import type { RuntimeConfig } from "./config.ts";
 import { detectEngines } from "./engines.ts";
 import { Queue } from "./queue.ts";
@@ -70,9 +70,8 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   if (projectOperations?.dedicated) config = { ...config, allowedCommands: [], sudoCommand: [] };
   const registration = RuntimeRegistration.parse({ ...config.registration, engines: projectOperations?.dedicated ? [] : await detectEngines(options.env),
     ...(platform ? { version, platform, install } : {}),
-    ...(projectOperations ? { project_operations: projectOperations.entries.map(entry => entry.public) } : {}),
     features: ["stage_permissions", "hooks", "permission_request", ...(helper && !projectOperations?.dedicated ? ["privileged_helper" as const] : []),
-      ...(platform ? ["self_update" as const] : []), ...(projectOperations ? [PROJECT_OPERATIONS_FEATURE] : [])] });
+      ...(platform ? ["self_update" as const] : [])] });
   const queue = new Queue(config.stateDir);
   const plans = new RoutinePlans(queue);
   const activity = new RuntimeJobActivity(queue, send);
@@ -92,14 +91,15 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
     await readFile(concurrencyFile, "utf8").then(value => JSON.parse(value)).catch(() => undefined));
   if (savedConcurrency.success) concurrency = { override: savedConcurrency.data, effective: executor.setConcurrency(savedConcurrency.data) };
   let managedAdmission = true;
-  const projectFeatures = `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
-    + (projectOperations ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
+  const projectFeatures = () => `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
+    + (projectOperations?.entries.length ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
+    + (projectOperations && !projectOperations.dedicated ? `, ${HUB_GIT_DELIVERY_FEATURE}` : "")
     + (Bun.which("git", { PATH: env.PATH ?? "" }) ? `, ${PROJECT_WORKTREE_FEATURE}, ${MANAGED_GIT_FEATURE}, ${PROJECT_DELIVERY_SETUP_FEATURE}` : "");
   let backoff = Math.min(config.pollSeconds, 60);
   async function send(path: string, body: unknown) {
     return fetcher(`${config.url}${path}`, {
-      method: "POST", headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json", ...(path === "/v1/runtime/sync" ? { "X-Lumio-Features": (accountNegotiated ? `job-access, ${JOB_ACCOUNT_FEATURE}` : "job-access") + projectFeatures } : path === "/v1/runtime/register" ? { "X-Lumio-Features": (accounts ? `${JOB_ACTIVITY_FEATURE}, ${JOB_ACCOUNT_FEATURE}` : JOB_ACTIVITY_FEATURE) + projectFeatures } : {}) },
-      body: JSON.stringify(body), redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      method: "POST", headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json", ...(path === "/v1/runtime/sync" ? { "X-Lumio-Features": (accountNegotiated ? `job-access, ${JOB_ACCOUNT_FEATURE}` : "job-access") + projectFeatures() } : path === "/v1/runtime/register" ? { "X-Lumio-Features": (accounts ? `${JOB_ACTIVITY_FEATURE}, ${JOB_ACCOUNT_FEATURE}` : JOB_ACTIVITY_FEATURE) + projectFeatures() } : {}) },
+      body: JSON.stringify(body), redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith("/hub-delivery") ? 210_000 : 10_000)]),
     });
   }
   async function post<T>(path: string, body: unknown, schema: { parse(value: unknown): T }): Promise<T> {
@@ -161,11 +161,18 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
       try {
         if (!registered) {
           updater?.resetNegotiation();
-          let response = await send("/v1/runtime/register", registration);
-          if (projectOperations && response.status === 400) {
+          const entries = projectOperations?.entries.map(entry => entry.public) ?? [];
+          const announce = (values: typeof entries) => values.length
+            ? { ...registration, project_operations: values, features: [...registration.features ?? [], PROJECT_OPERATIONS_FEATURE] }
+            : registration;
+          let response = await send("/v1/runtime/register", announce(entries));
+          if (entries.some(entry => entry.hub_delivery) && response.status === 400) {
             await response.body?.cancel();
-            const { project_operations: _entries, ...legacy } = registration;
-            response = await send("/v1/runtime/register", { ...legacy, features: legacy.features?.filter(feature => feature !== PROJECT_OPERATIONS_FEATURE) });
+            response = await send("/v1/runtime/register", announce(entries.filter(entry => !entry.hub_delivery)));
+          }
+          if (entries.length && response.status === 400) {
+            await response.body?.cancel();
+            response = await send("/v1/runtime/register", registration);
           }
           if (!response.ok) throw new Error(msg("selftest.hub_request_failed"));
           const info = RuntimeRegistered.parse(await response.json());
@@ -213,7 +220,13 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
               const probes = await post("/v2/runtime/delivery-setup/probes", {}, ProjectDeliveryDeviceProbe.array());
               for (const probe of probes) {
                 if (signal.aborted) break;
-                await send("/v2/runtime/delivery-setup/report", { id: probe.id, result: projectOperations.probe(probe) });
+                const prior = probe.prepare ? JSON.stringify(projectOperations.entries.map(entry => entry.public)) : undefined;
+                const result = projectOperations.probe(probe);
+                if (prior !== undefined && prior !== JSON.stringify(projectOperations.entries.map(entry => entry.public))) {
+                  registered = false;
+                  break; // Re-register before reporting a ready probe. Hub will redeliver its pending request.
+                }
+                await send("/v2/runtime/delivery-setup/report", { id: probe.id, result });
               }
             })().catch(() => {}).finally(() => { reportingProbes = undefined; });
           }

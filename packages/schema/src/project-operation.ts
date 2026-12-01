@@ -32,9 +32,11 @@ export const ProjectOperationRegistration = z.strictObject({
   target: slug.optional(),
   main: mainBranch.optional(),
   github_app: z.literal(true).optional(),
+  hub_delivery: z.literal(true).optional(),
   ready: z.boolean(),
 }).refine(value => (value.kind === "deploy") === (value.target !== undefined)
   && (value.kind === "publish") === (value.main !== undefined)
+  && (!value.hub_delivery || !value.github_app && value.kind !== "deploy")
   && (!value.github_app || value.kind === "publish" || value.kind === "check"));
 
 /** ADR 0090. An unset operation is unavailable; entry IDs refer to registered Runtime operations. */
@@ -109,6 +111,11 @@ export const ProjectOperationRun = z.strictObject({
 });
 export const ProjectOperationStart = z.strictObject({ job: idOf("job"), lease: z.string().min(16) });
 export const ProjectOperationStartResult = z.strictObject({ ready: z.literal(true), github_credential: z.literal(true).optional() });
+export const ProjectHubDeliveryRequest = ProjectOperationStart.extend({
+  // Git pack of the proposed commit relative to an ancestor of the repository main branch.
+  pack: z.base64().min(1).max(16 * 1024 * 1024).optional(),
+});
+export const ProjectCheckArchive = z.strictObject({ commit, archive: z.base64().min(1).max(64 * 1024 * 1024) });
 // Private Runtime installation file. Only the registration projection is sent over HTTP.
 const localPath = z.string().regex(/^\/.+/);
 const localEntry = { entry: slug, repository, checkout: localPath };

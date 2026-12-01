@@ -183,7 +183,7 @@ if (import.meta.main) {
   try {
     const { values } = parseArgs({ options: {
       hub: { type: "string" }, owner: { type: "string" }, output: { type: "string" }, "key-path": { type: "string" },
-      mio: { type: "boolean" }, "recovery-file": { type: "string" }, resume: { type: "boolean" },
+      mio: { type: "boolean" }, "open-browser": { type: "boolean" }, "recovery-file": { type: "string" }, resume: { type: "boolean" },
     } });
     const { owner, hub, output, "key-path": keyPath, "recovery-file": recovery } = values;
     if (!hub || (!owner && !values.resume) || (values.mio ? output || keyPath || !recovery : recovery || values.resume)) {
@@ -193,7 +193,7 @@ if (import.meta.main) {
     if (destination && values.resume) {
       await destination.resume();
       console.log("Private GitHub App configuration saved.");
-    } else serveRegistration({ owner: owner!, hub, save: destination?.save ?? await bundleWriter(output, keyPath) });
+    } else serveRegistration({ owner: owner!, hub, save: destination?.save ?? await bundleWriter(output, keyPath) }, !!values["open-browser"]);
   } catch {
     console.error("Could not start or recover GitHub App setup. Check the Hub URL, owner, and private configuration paths.");
     process.exitCode = 1;
@@ -227,9 +227,14 @@ async function mioWriter(hub: string, recovery: string, resume: boolean) {
   };
 }
 
-function serveRegistration(options: Options) {
+function serveRegistration(options: Options, openBrowser = false) {
   const wizard = registrationWizard(options);
-  console.log("Open on this Mac to prepare GitHub registration: " + wizard.url.href);
+  if (openBrowser) {
+    if (process.platform !== "darwin" || !Bun.spawnSync(["/usr/bin/open", wizard.url.href], { stdout: "ignore", stderr: "ignore" }).success) {
+      void wizard.server.stop(true);
+      throw Error("Could not open the registration page.");
+    }
+  } else console.log("Open on this Mac to prepare GitHub registration: " + wizard.url.href);
   const timer = setInterval(() => {
     const result = wizard.result();
     if (result !== "saved" && result !== "failed") return;
@@ -238,7 +243,7 @@ function serveRegistration(options: Options) {
     clearInterval(timer);
     setTimeout(() => { clearTimeout(expiry); void wizard.server.stop(); }, 15_000).unref();
   }, 1000);
-  const expiry = setTimeout(() => { clearInterval(timer); void wizard.server.stop(); }, validityMs);
+  const expiry = setTimeout(() => { clearInterval(timer); if (openBrowser) process.exitCode = 1; void wizard.server.stop(); }, validityMs);
 }
 
 async function bundleWriter(output?: string, keyPath?: string) {

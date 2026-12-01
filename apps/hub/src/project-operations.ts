@@ -1,3 +1,4 @@
+import { hubProjectEntries } from "@lumio/platform";
 import { MANAGED_GIT_FEATURE, PROJECT_OPERATIONS_FEATURE, ProjectDeploymentView, ProjectOperationSettings, ProjectOperationPolicy, ProjectOperationPolicyUpdate, ProjectOperationReceipt,
   ProjectOperationRequest, ProjectOperationRun, ProjectOperationStart, type Job, type ProjectOperationRegistration,
   type Proposal } from "@lumio/schema";
@@ -184,6 +185,11 @@ export class ProjectOperations {
       let previousPublishes: ProjectOperationRun["previous_publishes"];
       if (operation.kind === "commit") {
         const run = source.job.spec.run;
+        const dir = this.work.project(source.project).workdir;
+        if (policy.delivery && dir) {
+          const builtins = hubProjectEntries(source.project, policy.repository, dir, policy.delivery.main);
+          if (policy.delivery.entry === builtins.publish.entry) preferred = builtins.commit;
+        }
         if (!policy.allow_task_commit || run.kind !== "agent" || run.engine !== "codex"
           || run.permissions?.access === "read" || run.permissions?.access === "full" || run.permissions?.git) throw denied();
       } else if (operation.kind === "publish" || operation.kind === "merge") {
@@ -343,7 +349,7 @@ export class ProjectOperations {
           .all(id, run.context.repository, run.request.operation.target);
         if (others.some(value => ["running", "unknown"].includes(this.receipt(value).status))) throw unavailable();
       } else if (run.request.operation.kind === "commit" && !this.jobs.live(run.context.runtime, run.context.job)) throw denied();
-      if (run.registration.github_app) requireConnection?.(this.githubTarget(run, identity.actor.id));
+      if (run.registration.github_app || run.registration.hub_delivery && run.registration.kind !== "commit") requireConnection?.(this.githubTarget(run, identity.actor.id));
       if (!row.started) {
         this.store.db.query("UPDATE project_operation_requests SET started=? WHERE job=?").run(now.toISOString(), id);
         this.store.audit(identity, JSON.stringify({ operation: "project-operation.start", job: id, context: run.context }), "allow", run.approval, "started");
@@ -352,21 +358,21 @@ export class ProjectOperations {
     }).immediate();
   }
 
-  githubScope(raw: unknown, identity: Identity, now: Date) {
+  githubScope(raw: unknown, identity: Identity, now: Date, mode: "device" | "hub" = "device") {
     if (identity.actor.role !== "runtime") throw denied();
     const parsed = ProjectOperationStart.safeParse(raw);
     if (!parsed.success) throw invalid();
     const { job: id, lease } = parsed.data;
     const job = this.store.executionStore.get(id);
     const run = job?.spec.run;
-    if (!job || run?.kind !== "project-operation" || !run.registration.github_app
+    if (!job || run?.kind !== "project-operation" || (mode === "device" ? !run.registration.github_app : !run.registration.hub_delivery || !["publish", "check"].includes(run.registration.kind))
       || job.spec.lease !== lease || !this.jobs.live(identity.actor.id, id)) throw denied();
     const row = this.row(run.context.requester, run.request.request_id);
     const policy = this.policy(run.context.project);
     const task = this.work.task(run.context.task);
     const registration = this.entry(identity.actor.id, run.registration.kind, run.context.repository, now, run.registration);
     if (!row?.started || row.job !== id || policy?.revision !== run.context.policy_revision
-      || task.outcome !== "open" || task.project !== run.context.project || !registration.github_app) throw changed();
+      || task.outcome !== "open" || task.project !== run.context.project || JSON.stringify(registration) !== JSON.stringify(run.registration)) throw changed();
     if (run.registration.kind === "publish" && !this.jobs.live(run.context.runtime, run.context.job)) throw denied();
     return this.githubTarget(run, identity.actor.id);
   }

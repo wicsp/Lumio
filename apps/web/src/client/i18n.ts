@@ -705,6 +705,7 @@ export const ZH: Record<string, string> = {
   "GitHub returned an invalid connection request.": "GitHub 连接请求无效。",
   "Allow this site to save session data and try again.": "请允许本站保存会话数据，然后重试。",
   "Set a GitHub repository in the project settings.": "请在项目设置中填写 GitHub 仓库。",
+  "Register GitHub App on this Mac": "在这台 Mac 上注册 GitHub App",
   "A Lumio administrator must connect the GitHub App.": "当前实例需要管理员先配置 Lumio 的 GitHub App。",
   "Install for this repository": "为这个仓库安装应用",
   "Reconnect GitHub": "重新连接 GitHub",

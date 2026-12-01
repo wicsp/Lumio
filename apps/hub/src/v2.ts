@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
 import { WorkError } from "@lumio/work";
 import type { BusinessModules } from "./modules.ts";
+import { readHubDeliveryRequest } from "./hub-git-delivery.ts";
 import { HubError } from "./errors.ts";
 import type { HubStore, Identity } from "./store.ts";
 import type { authorize } from "./authorize.ts";
@@ -78,6 +79,7 @@ export const V2_ROUTES = [
     pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/delivery-setup$/, path: "/v2/work/projects/<id>/delivery-setup" })),
   { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/delivery-setup\/report$/, path: "/v2/runtime/delivery-setup/report" },
   { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/delivery-setup\/probes$/, path: "/v2/runtime/delivery-setup/probes" },
+  { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/hub-delivery$/, path: "/v2/runtime/project-operations/hub-delivery" },
   { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/github-credential$/, path: "/v2/runtime/project-operations/github-credential" },
   { operation: "work.read", method: "GET", pattern: /^\/v2\/work\/attention$/, path: "/v2/work/attention" },
   { operation: "work.plan_templates.read", method: "GET", pattern: /^\/v2\/work\/plan-templates$/, path: "/v2/work/plan-templates" },
@@ -155,6 +157,11 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       return Response.json(view, { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "delivery-setup.device") {
+      if (route.path === "/v2/runtime/project-operations/hub-delivery") {
+        server.timeout(request, 240);
+        return Response.json(await modules.hubGitDelivery.execute(await readHubDeliveryRequest(request), identity, request.signal),
+          { headers: { "Cache-Control": "no-store" } });
+      }
       const service = modules.projectDeliverySetup;
       if (route.path.endsWith("/probes")) return Response.json(service.poll(identity, now));
       const body = await json(request);
