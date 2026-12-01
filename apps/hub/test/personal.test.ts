@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
-  PersonalView, PersonalChatResult, PersonalProposal, PersonalJournalEntry, PersonalCommandResult, PersonalSettings, WorkCommandResult,
+  PersonalWorkLink, PersonalView, PersonalChatResult, PersonalProposal, PersonalJournalEntry, PersonalCommandResult, PersonalSettings, WorkCommandResult,
   type AssistantModelRequest, type AssistantModelResponse,
 } from "@lumio/schema";
 import { CaldavCollection } from "../src/personal-caldav.ts";
@@ -138,6 +138,27 @@ test("owner chat proposes, explicit approval writes, and Apple transitions appen
     expect(initial.events[0]).toMatchObject({ title: "跑步", schedule: { timezone, start: "2026-11-19T10:00:00.000Z", end: "2026-11-19T10:45:00.000Z" } });
     expect(initial.todos[0]).toMatchObject({ title: "报销", due: { kind: "date", date: "2026-11-20" }, status: "open" });
     expect(initial.journal).toEqual([]);
+    const project = WorkCommandResult.parse(await (await request("/v2/work/commands", { request_id: "create-test-project-0094",
+      operation: { op: "work.project.create", args: { title: "Shared work" } } })).json());
+    if (project.kind !== "project") throw Error("expected project");
+    const todo = initial.todos[0]!;
+    const promotion = { todo: todo.id, expected_revision: todo.revision, project: project.project.id,
+      request_id: "fixture-promote-0001", summary: "Prepare the public activity report" };
+    const promote = (input: typeof promotion) => request("/v2/personal/work", input);
+    expect((await request("/v2/personal/work", promotion, "stranger")).status).toBe(404);
+    expect((await request("/v2/personal/work", promotion, "agent")).status).toBe(403);
+    expect((await promote({ ...promotion, expected_revision: todo.revision + 1 })).status).toBe(409);
+    const link = PersonalWorkLink.parse(await (await promote(promotion)).json());
+    expect(await (await promote(promotion)).json()).toEqual(link);
+    expect(await (await promote({ ...promotion, request_id: "fixture-promote-0002" })).json()).toEqual(link);
+    expect((await promote({ ...promotion, summary: "different" })).status).toBe(409);
+    expect((await view()).work_links).toBeUndefined();
+    expect(PersonalView.parse(await (await request("/v2/personal?work_links=1")).json()).work_links).toEqual([link]);
+    const shared = await (await request("/v2/work/tasks")).text();
+    expect(JSON.parse(shared)).toHaveLength(1);
+    expect(shared).toContain(promotion.summary);
+    expect(shared).not.toContain(todo.id);
+    expect(shared).not.toContain(todo.title);
     const [href, row] = [...calendar.items].find(([path]) => path.includes("/todos/"))!;
     expect(row.value).toContain("STATUS:NEEDS-ACTION");
     const alarm = ["BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER;RELATED=END:-PT15M", "DESCRIPTION:Fixture reminder", "END:VALARM", ""].join("\r\n");
@@ -155,6 +176,8 @@ test("owner chat proposes, explicit approval writes, and Apple transitions appen
     expect((await view()).journal).toEqual([expect.objectContaining({
       kind: "todo_completed", occurred_at: "2026-11-18T08:16:30.000Z", source: expect.objectContaining({ kind: "caldav" }),
     })]);
+    const taskAfterAppleCompletion = await (await request("/v2/work/tasks")).json();
+    expect(taskAfterAppleCompletion).toEqual([expect.objectContaining({ id: link.task, outcome: "open" })]);
     const completion = (await view()).journal[0]!;
     calendar.update(href, withAlarm);
     personal.tick(true);

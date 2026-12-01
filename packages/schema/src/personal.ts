@@ -85,6 +85,13 @@ export const PersonalTodo = z.strictObject({
   ({ completed_at, status }) => completed_at === undefined || status === "completed",
   { path: ["completed_at"], message: "Only a completed to-do can have a completion time" },
 );
+/** The owner supplies exactly the text that may enter the shared project. */
+export const PersonalPromotionRequest = z.strictObject({
+  request_id: RequestId, todo: idOf("ptd"), expected_revision: Revision,
+  project: idOf("prj"), summary: z.string().trim().min(1).max(500),
+});
+export const PersonalWorkLink = z.strictObject({ todo: idOf("ptd"), task: idOf("task") });
+
 export const PersonalTodoListArgs = z.strictObject({
   range: DateRange.optional(),
   status: TodoStatus.optional(),
@@ -238,6 +245,7 @@ export const PersonalJournalCommand = z.strictObject({
 });
 
 export const PersonalView = z.strictObject({
+  work_links: z.array(PersonalWorkLink).optional(),
   timezone: TimeZone,
   model_ready: z.boolean(),
   events: z.array(PersonalEvent),

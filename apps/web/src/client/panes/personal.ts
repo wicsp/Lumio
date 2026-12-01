@@ -1,7 +1,7 @@
 import type { AssistantChatRequest, PersonalAssistantReceipt, PersonalDateTime, PersonalSettings, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
-import type { HubExtras } from "../api.ts";
+import { errorText, type HubExtras } from "../api.ts";
 import { newRequestId } from "../commands.ts";
-import { clear, h, icon } from "../dom.ts";
+import { clear, field, h, icon, openDialog, select } from "../dom.ts";
 import { locale, t } from "../i18n.ts";
 
 type View = NonNullable<Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>>;
@@ -43,6 +43,7 @@ export class PersonalPane {
   private disposed = false;
   private settings?: PersonalSettings;
   private receipts: PersonalAssistantReceipt[] = [];
+  private promotion?: HTMLDialogElement;
   private journalEditor?: HTMLDialogElement;
   private signature?: string;
   private readonly pendingItems = new Set<string>();
@@ -68,7 +69,7 @@ export class PersonalPane {
     void this.refresh();
   }
 
-  dispose() { this.disposed = true; this.journalEditor?.remove(); }
+  dispose() { this.disposed = true; this.journalEditor?.remove(); this.promotion?.remove(); }
   resume() { void this.refresh(); }
   liveRefresh() { void this.refresh(); }
 
@@ -149,7 +150,46 @@ export class PersonalPane {
         todo.read_only && t("Read only"),
       ].filter(Boolean).join(" · ")),
       todo.read_only ? null : h("button", { type: "button", class: "btn btn-small", onclick: click }, completed ? t("Reopen") : t("Mark complete")),
-      this.editWithAssistant(todo));
+      this.workAction(todo), this.editWithAssistant(todo));
+  }
+
+  private workAction(todo: PersonalTodo) {
+    if (!this.view?.work_links) return null;
+    const linked = this.view.work_links.find(link => link.todo === todo.id);
+    if (linked) return h("a", { href: "#work/" + linked.task, class: "btn btn-small" }, t("Open project task"));
+    return h("button", { type: "button", class: "btn btn-small", onclick: () => void this.promote(todo) }, t("Create project task"));
+  }
+
+  private async promote(todo: PersonalTodo) {
+    if (this.promotion || !this.api.personalPromote || !this.api.ai) return;
+    const projects = select("project", [["", t("Choose a project")]]);
+    const summary = h("input", { type: "text", maxlength: 500, required: true, name: "summary" });
+    const status = h("p", { class: "form-message form-error", role: "alert" });
+    const submit = h("button", { type: "submit", class: "btn btn-primary", disabled: true }, t("Create project task"));
+    let sending = false;
+    const update = () => { submit.disabled = sending || !projects.value || !summary.value.trim(); };
+    const form = h("form", { class: "form-stack", oninput: update }, field(t("Project"), projects), field(t("Summary shared with the project"), summary), status, submit);
+    const dialog = this.promotion = openDialog(t("Create project task"), form, []);
+    dialog.addEventListener("close", () => { this.promotion = undefined; }, { once: true });
+    const request_id = newRequestId();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled || !this.api.personalPromote) return;
+      sending = true;
+      update();
+      try {
+        await this.api.personalPromote({ request_id, todo: todo.id, expected_revision: todo.revision, project: projects.value, summary: summary.value.trim() });
+        dialog.close();
+        await this.refresh();
+      } catch (cause) { status.textContent = errorText(cause); }
+      finally { sending = false; update(); }
+    };
+    try {
+      for (const project of await this.api.ai.workProjects()) {
+        if (project.status !== "done") projects.add(new Option(project.title, project.id));
+      }
+      if (projects.length === 1) status.textContent = t("Create a project first.");
+    } catch (cause) { status.textContent = errorText(cause); }
   }
 
   private entry(entry: PersonalJournalEntry, timezone: string, amended: boolean) {
