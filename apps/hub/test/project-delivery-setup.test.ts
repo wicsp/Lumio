@@ -52,6 +52,7 @@ test("GitHub proves ownership and mints grants for the verified repository with 
   const auth = new URL(app.authorizationUrl("fixture-state", "fixture-challenge"));
   expect(auth.searchParams.get("code_challenge")).toBe("fixture-challenge");
   expect(auth.searchParams.get("code_challenge_method")).toBe("S256");
+  expect(await app.installed(binding.repo, now)).toBe(true);
   expect(await app.connect(binding.repo, "fixture-code", "fixture-verifier", now)).toEqual(binding);
   expect(await app.credential(binding, "write", now)).toMatchObject({ token: "fictional-short-token" });
   expect(permissions).toEqual([
@@ -109,8 +110,10 @@ test("browser setup is bound to the human and paired workers; only a started mat
   const exchanges: string[] = [];
   const grants: string[] = [];
   const logs: string[] = [];
+  let installed = false;
   const app: GitHubProjectApp = {
     installationUrl: "https://github.com/apps/test-app/installations/new",
+    installed: async () => installed,
     authorizationUrl: (state, challenge) => "https://github.com/login/oauth/authorize?" + new URLSearchParams({ state, challenge }),
     async connect(repo, code, verifier) {
       expect(repo).toBe(binding.repo);
@@ -157,6 +160,11 @@ test("browser setup is bound to the human and paired workers; only a started mat
     const command = (body: unknown, actor: Name = "owner") => call(endpoint, actor, body);
     const read = async () => ProjectDeliverySetupView.parse((await call(endpoint, "owner")).data);
     const policy = async () => ProjectOperationSettings.parse((await call(`/v2/work/projects/${id}/operations`, "owner")).data).policy;
+    const missing = ProjectDeliverySetupView.parse((await command({ action: "connect" })).data);
+    expect(missing.installation_required).toBe(true);
+    expect(missing.install_url).toBe(app.installationUrl);
+    expect(missing.authorize_url).toBeUndefined();
+    installed = true;
     const connect = async () => {
       const started = await command({ action: "connect" });
       expect(started.cache).toBe("no-store");

@@ -27,6 +27,7 @@ export type GitHubProjectBinding = {
 
 export interface GitHubProjectApp {
   readonly installationUrl: string;
+  installed?(repo: string, now: Date): Promise<boolean>;
   authorizationUrl(state: string, challenge: string): string;
   connect(repo: string, code: string, verifier: string, now: Date): Promise<GitHubProjectBinding>;
   credential(binding: GitHubProjectBinding, scope: "write" | "read", now: Date): Promise<ProjectGitHubCredential>;
@@ -78,7 +79,7 @@ export function projectGitHubAppSource(env: NodeJS.ProcessEnv, publicUrl?: strin
   };
 }
 
-export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubFetch): GitHubProjectApp {
+export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubFetch) {
   const key = createPrivateKey(config.privateKey);
   if (key.asymmetricKeyType !== "rsa") throw setupError("unavailable");
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -111,21 +112,41 @@ export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubF
     if (!result.success || Date.parse(result.data.expires_at) <= now.valueOf()) throw setupError("github");
     return result.data;
   };
+  const userToken = async (code: string, verifier: string) => {
+    const response = await request("https://github.com/login/oauth/access_token", undefined, {
+      client_id: config.client, client_secret: config.secret, code, code_verifier: verifier, redirect_uri: config.callback,
+    }) as { access_token?: unknown } | null;
+    if (typeof response?.access_token !== "string" || !response.access_token) throw setupError("github");
+    return response.access_token;
+  };
   return {
+    userToken,
+    async installed(repo: string, now: Date) {
+      try {
+        const response = await fetcher("https://api.github.com/repos/" + repo + "/installation", {
+          redirect: "error", signal: AbortSignal.timeout(15_000),
+          headers: { Accept: "application/json", Authorization: "Bearer " + jwt(now) },
+        });
+        if (response.status === 404) return false;
+        if (response.ok) {
+          const data = await response.json() as { id?: number; suspended_at?: string };
+          if (Number.isSafeInteger(data?.id) && !data.suspended_at) return true;
+        }
+      } catch { /* Report a sanitized provider failure. */ }
+      throw setupError("github");
+    },
+    registration: (now: Date) => api("/app", jwt(now)),
     installationUrl: "https://github.com/apps/" + config.slug + "/installations/new",
-    authorizationUrl(state, challenge) {
+    authorizationUrl(state: string, challenge: string) {
       const url = new URL("https://github.com/login/oauth/authorize");
       url.search = new URLSearchParams({ client_id: config.client, redirect_uri: config.callback, state,
         code_challenge: challenge, code_challenge_method: "S256" }).toString();
       return url.href;
     },
-    async connect(repo, code, verifier, now) {
-      const response = await request("https://github.com/login/oauth/access_token", undefined, {
-        client_id: config.client, client_secret: config.secret, code, code_verifier: verifier, redirect_uri: config.callback,
-      }) as { access_token?: unknown } | null;
-      if (typeof response?.access_token !== "string" || !response.access_token) throw setupError("github");
+    async connect(repo: string, code: string, verifier: string, now: Date) {
+      const token = await userToken(code, verifier);
       const [visible, installation] = await Promise.all([
-        api("/repos/" + repo, response.access_token),
+        api("/repos/" + repo, token),
         api("/repos/" + repo + "/installation", jwt(now)),
       ]);
       const target = visible as { full_name?: unknown; id?: number; default_branch?: unknown; permissions?: { admin?: unknown } } | null;
