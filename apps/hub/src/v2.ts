@@ -1,5 +1,5 @@
 import type { Language } from "@lumio/platform";
-import { ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec } from "@lumio/schema";
+import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec } from "@lumio/schema";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
 import { AssistantConversation, AssistantMain, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
@@ -67,6 +67,7 @@ export const V2_ROUTES = [
   { operation: "assistant.config", method: "PUT", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
   { operation: "assistant.config", method: "DELETE", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/tools$/, path: "/v2/assistant/conversations/<id>/tools" },
+  { operation: "assistant.presentation", method: "POST", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/presentations$/, path: "/v2/assistant/conversations/<id>/presentations" },
   { operation: "assistant.evaluation", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/evaluation$/, path: "/v2/assistant/conversations/<id>/evaluation" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})\/messages$/, path: "/v2/assistant/conversations/<id>/messages" },
   { operation: "assistant.undo", method: "POST", pattern: /^\/v2\/assistant\/tools\/(tool_[0-9A-HJKMNP-TV-Z]{26})\/undo$/, path: "/v2/assistant/tools/<id>/undo" },
@@ -352,9 +353,20 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       if (!requestId.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
       return Response.json(await modules.undo(id!, identity, requestId.data));
     }
+    if (route.operation === "assistant.presentation") {
+      const receipt = WorkbenchReceipt.safeParse(await json(request));
+      if (!receipt.success) throw new HubError("INVALID", { key: "workbench.invalid_action", args: [] });
+      modules.assistant.ownedConversation(id!, identity.actor.id);
+      const call = modules.assistantStore.call(receipt.data.tool);
+      if (!call || call.turn !== receipt.data.turn || modules.assistantStore.turn(call.turn)?.conversation !== id
+        || !WORKBENCH_TOOLS.some(name => toolName(name) === call.name) || !["running", "succeeded"].includes(call.status))
+        throw new HubError("CONFLICT", { key: "workbench.invalid_action", args: [] });
+      modules.workbench.recordPresentation(receipt.data);
+      return Response.json(receipt.data, { headers: { "Cache-Control": "no-store" } });
+    }
     if (route.operation === "assistant.evaluation") {
       modules.assistant.ownedConversation(id!, identity.actor.id);
-      return Response.json(modules.assistantStore.evaluation(id!), { headers: { "Cache-Control": "no-store" } });
+      return Response.json(modules.assistantStore.evaluation(id!, url.searchParams.get("presentations") === "1"), { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "assistant.read" && url.pathname.endsWith("/tools")) {
       const detail = modules.assistant.detail(id!, identity.actor.id);

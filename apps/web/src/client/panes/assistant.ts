@@ -332,7 +332,7 @@ export class AssistantPane {
     const conversation = this.current;
     if (!conversation) return;
     try {
-      const { rows, ...manifest } = await this.client.conversationEvaluation(conversation);
+      const { rows, ...manifest } = await this.client.conversationEvaluation(conversation, true);
       if (!this.active || conversation !== this.current) return;
       const jsonl = [JSON.stringify({ ...manifest, count: rows.length }), ...rows.map(row => JSON.stringify(row))].join("\n") + "\n";
       const url = URL.createObjectURL(new Blob([jsonl], { type: "application/x-ndjson" }));

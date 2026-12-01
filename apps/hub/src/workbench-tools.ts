@@ -1,6 +1,6 @@
 import {
   AssistantEvent, ID_PREFIXES, MODULE_ID_PREFIXES, WorkbenchAction, WorkbenchSearchResult, toolName,
-  type ResourceRef, type WorkbenchSection,
+  type ResourceRef, type WorkbenchPresentation, type WorkbenchReceipt, type WorkbenchSection,
 } from "@lumio/schema";
 import type { SqliteAssistantStore } from "@lumio/storage";
 import type { AssistantMainConversations } from "./assistant-main.ts";
@@ -52,6 +52,7 @@ interface ActionContext {
   identity: Identity;
   returnedTools: ReadonlyMap<string, string>;
   passages?: boolean;
+  receipts?: boolean;
   active: () => boolean;
   emit?: Stream;
 }
@@ -104,10 +105,17 @@ function searchCards(content: string): WorkbenchSearchResult[] {
 }
 
 export class WorkbenchTools {
+  private readonly waiting = new Map<string, (value: WorkbenchPresentation) => void>();
+
+  recordPresentation(receipt: WorkbenchReceipt) {
+    this.assistant.recordPresentation(receipt);
+    this.waiting.get(receipt.tool)?.(receipt.outcome);
+  }
+
   constructor(private readonly main: AssistantMainConversations, private readonly assistant: SqliteAssistantStore,
     private readonly resources: Resources) {}
 
-  async execute(name: string, args: Record<string, unknown>, context: ActionContext): Promise<{ displayed: true }> {
+  async execute(name: string, args: Record<string, unknown>, context: ActionContext): Promise<{ requested: true; outcome?: WorkbenchPresentation } | { displayed: true }> {
     const spec = workbenchToolSpecs.find(spec => spec.name === name);
     if (!spec) throw invalid();
     const parsed = WorkbenchAction.safeParse({ action: spec.operation, ...args });
@@ -141,7 +149,18 @@ export class WorkbenchTools {
     }
     if (!available()) throw unavailable();
     const event = AssistantEvent.parse({ type: "ui", turn, tool, action });
-    try { emit(event); } catch { throw unavailable(); }
-    return { displayed: true };
+    if (!context.receipts) {
+      try { emit(event); } catch { throw unavailable(); }
+      return { displayed: true };
+    }
+    const acknowledgment = Promise.withResolvers<WorkbenchPresentation | undefined>();
+    this.waiting.set(tool, acknowledgment.resolve);
+    const deadline = setTimeout(() => acknowledgment.resolve(undefined), 350);
+    try {
+      emit(event);
+      const outcome = await acknowledgment.promise;
+      return outcome ? { requested: true, outcome } : { requested: true };
+    } catch { throw unavailable(); }
+    finally { clearTimeout(deadline); this.waiting.delete(tool); }
   }
 }

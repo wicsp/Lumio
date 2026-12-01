@@ -73,6 +73,13 @@ export const FocusSnapshot = z
 export const WORKBENCH_TOOLS = ["ui.navigate", "ui.highlight", "ui.show", "ui.clear"] as const;
 export const WorkbenchToolName = z.enum(WORKBENCH_TOOLS);
 
+export const WorkbenchPresentation = z.enum(["presented", "deferred", "stale"]);
+export type WorkbenchPresentation = z.infer<typeof WorkbenchPresentation>;
+export const WorkbenchReceipt = z.strictObject({
+  tool: idOf("tool"), turn: idOf("turn"), client: RequestId, outcome: WorkbenchPresentation,
+});
+export type WorkbenchReceipt = z.infer<typeof WorkbenchReceipt>;
+
 export const WORKBENCH_LIMITS = {
   max_refs: 20,
   max_search_results: 10,

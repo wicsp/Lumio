@@ -1,4 +1,4 @@
-import type { ClaimEvidence, WorkbenchPanel, WorkTask } from "@lumio/schema";
+import type { ClaimEvidence, WorkbenchPanel, WorkbenchPresentation, WorkTask } from "@lumio/schema";
 import type { Client } from "./api.ts";
 import { errorText } from "./api.ts";
 import { clear, failure, h, icon } from "./dom.ts";
@@ -18,10 +18,10 @@ export async function sourcePassage(client: Client, target: ClaimEvidence[number
     const first = target.line - 1;
     const valid = saved.revision === target.revision && first + target.count <= lines.length;
     const link = h("button", { type: "button", class: "btn btn-quiet", onclick: () => open(target.id) }, saved.document.note.title);
-    return h("section", {}, link, valid
+    return h("section", { "data-passage-status": valid ? "presented" : "stale" }, link, valid
       ? h("pre", { class: "revision-text" }, lines.slice(first, first + target.count).join("\n"))
       : h("p", { class: "muted" }, t("Source changed or passage unavailable.")));
-  } catch { return h("p", { class: "muted" }, t("Source unavailable")); }
+  } catch { return h("p", { class: "muted", "data-passage-status": "stale" }, t("Source unavailable")); }
 }
 
 export class WorkbenchRenderer {
@@ -35,7 +35,7 @@ export class WorkbenchRenderer {
     this.element.hidden = true;
     this.clearHighlights();
   }
-  async show(panel: WorkbenchPanel): Promise<void> {
+  async show(panel: WorkbenchPanel): Promise<WorkbenchPresentation> {
     const generation = ++this.generation;
     const current = () => generation === this.generation;
     const close = h("button", { type: "button", class: "icon-btn", "aria-label": t("Close"), onclick: () => this.close() }, icon("close"));
@@ -46,8 +46,9 @@ export class WorkbenchRenderer {
     if (panel.kind === "passages") {
       const sources = await Promise.all(panel.sources.map(target =>
         sourcePassage(this.client, target, id => this.navigate("knowledge", id))));
-      if (current()) clear(body, ...sources);
-      return;
+      if (!current()) return "deferred";
+      clear(body, ...sources);
+      return sources.every(source => source.dataset.passageStatus === "presented") ? "presented" : "stale";
     }
     if (panel.kind === "search") {
       clear(body, ...panel.results.map(result => {
@@ -55,7 +56,7 @@ export class WorkbenchRenderer {
         return h("a", { class: "panel-card", href: result.url, target: "_blank", rel: "noopener noreferrer" },
           h("strong", {}, result.title), h("span", { class: "muted" }, host), result.snippet && h("span", {}, result.snippet));
       }));
-      return;
+      return "presented";
     }
     if (panel.kind === "refs") {
       const rows = panel.refs.map(ref => {
@@ -64,21 +65,22 @@ export class WorkbenchRenderer {
         return h("button", { type: "button", class: "panel-card", onclick: () => void openResource(this.client, this.navigate, ref.id) }, label);
       });
       clear(body, ...rows);
-      return;
+      return "presented";
     }
     clear(body, h("p", { class: "muted" }, t("Loading…")));
     try {
       const all = await this.client.workTasks();
-      if (!current()) return;
+      if (!current()) return "deferred";
       const tasks = all.filter(task => task.project === panel.project.id);
       const open = tasks.filter(task => task.outcome === "open");
-      if (!open.length) { clear(body, h("p", { class: "muted" }, t("No unfinished tasks to draw."))); return; }
-      if (open.length > MAX_TASK_NODES) { clear(body, h("p", { class: "muted" }, t("This project has {0} unfinished tasks — too many for a readable graph. Use the list instead.", open.length))); return; }
+      if (!open.length) { clear(body, h("p", { class: "muted" }, t("No unfinished tasks to draw."))); return "presented"; }
+      if (open.length > MAX_TASK_NODES) { clear(body, h("p", { class: "muted" }, t("This project has {0} unfinished tasks — too many for a readable graph. Use the list instead.", open.length))); return "presented"; }
       const { nodes, edges } = taskGraph(tasks, all, (task: WorkTask) => {
         const group = turnGroup(task);
         return { state: group, sub: group === "blocked" ? t("Waiting on {0}", task.blocked_by!.length) : group === "todo" ? t("Ready to start") : turnText(task) };
       });
       clear(body, dependencyGraph(nodes, edges, id => this.navigate("work", id)));
-    } catch (cause) { if (current()) clear(body, failure(errorText(cause))); }
+      return "presented";
+    } catch (cause) { if (current()) clear(body, failure(errorText(cause))); return "stale"; }
   }
 }

@@ -47,8 +47,8 @@ function dockFixture(hub: Pick<HubExtras, "personalDecide"> = {}) {
     element: new ElementStub(), personalApprovals,
     notice: new ElementStub(), messages, scroller: new ElementStub(),
     host: { focus: () => focus, apply: (action: unknown, at: number) => { applied.push({ action, at }); return "applied"; },
-      navigate: (...args: unknown[]) => navigated.push(args), clearHighlights() {} },
-  }) as unknown as { act(action: WorkbenchAction, where: ElementStub, origin?: { requestedAt: number; page: FocusInput }): void;
+      navigate: (section: FocusInput["section"], id?: string) => { navigated.push([section, id]); focus = { section, id }; }, clearHighlights() {} },
+  }) as unknown as { act(action: WorkbenchAction, where: ElementStub, origin: { requestedAt: number; page: FocusInput }, report: (outcome: string) => void): Promise<string>;
     submit(): Promise<void> };
   return { dock, renderer, panel, text, messages, choices: choices.element as unknown as ElementStub, applied, navigated, focus: () => focus, move: (next: FocusInput) => { focus = next; } };
 }
@@ -62,25 +62,28 @@ test("chat navigation follows pre-message activity but never later interaction, 
   expect(canNavigateNow({ ...idle, attentive: false })).toBe(false);
 });
 
-test("actual workbench navigation protects dirty editors and propagates the message timestamp", () => {
+test("actual workbench navigation protects dirty editors and propagates the message timestamp", async () => {
   const routes: unknown[] = [];
   const view = Object.assign(Object.create(WorkbenchView.prototype), { lastActivity: 100, main: { contains: () => false },
+    section: "knowledge", waitForObject: async (section: string, id: string) => section === "knowledge" && id === note,
     current: { pane: { dirty: true } }, go: (...args: unknown[]) => routes.push(args),
-  }) as unknown as { applyAction(action: WorkbenchAction, at: number): string; current: { pane: { dirty: boolean } }; lastActivity: number };
-  expect(view.applyAction(navigation, 110)).toBe("deferred");
+  }) as unknown as { applyAction(action: WorkbenchAction, at: number): Promise<string>; current: { pane: { dirty: boolean } }; lastActivity: number };
+  expect(await view.applyAction(navigation, 110)).toBe("deferred");
   view.current.pane.dirty = false;
-  expect(view.applyAction(navigation, 110)).toBe("applied");
+  expect(await view.applyAction(navigation, 110)).toBe("applied");
   expect(routes).toEqual([["knowledge", note]]);
   view.lastActivity = 120;
-  expect(view.applyAction(navigation, 110)).toBe("deferred");
+  expect(await view.applyAction(navigation, 110)).toBe("deferred");
 });
 
 test("a streamed display opens its subject and clears the old related panel", async () => {
   const f = dockFixture(); f.panel.append("Old topic cards");
-  Object.assign(f.dock, { client: { async *assistantEvents() {
+  const receipts: unknown[] = [];
+  Object.assign(f.dock, { client: { recordPresentation: async (_: string, receipt: unknown) => { receipts.push(receipt); }, async *assistantEvents() {
     yield AssistantEvent.parse({ type: "ui", turn: "turn_00000000000000000000000001", tool: "tool_00000000000000000000000001", action: navigation });
   } } });
   await f.dock.submit();
+  expect(receipts).toEqual([expect.objectContaining({ outcome: "presented", tool: "tool_00000000000000000000000001" })]);
   expect(f.applied).toHaveLength(1);
   expect(f.applied[0]).toMatchObject({ action: navigation, at: expect.any(Number) });
   expect(f.panel.hidden).toBe(true); expect(f.panel.children).toEqual([]);
@@ -128,20 +131,23 @@ test("a saved chat question offers draft choices, and the next reply replaces th
   expect(f.choices.hidden).toBe(true);
 });
 
-test("a task/section change during the round defers the stale navigation to a clickable action", () => {
+test("a task/section change during the round defers the stale navigation to a clickable action", async () => {
   const f = dockFixture(), where = new ElementStub();
   const origin = { requestedAt: 100, page: f.focus() };
   f.move({ section: "work", id: "task_00000000000000000000000002" });
-  f.dock.act(navigation, where, origin);
+  const outcomes: string[] = [];
+  expect(await f.dock.act(navigation, where, origin, outcome => outcomes.push(outcome))).toBe("deferred");
   expect(f.applied).toEqual([]); expect(where.children).toHaveLength(1);
   const button = where.children[0] as ElementStub;
   button.dispatchEvent(new Event("click"));
+  await Promise.resolve();
   expect(f.navigated).toEqual([["knowledge", note]]);
+  expect(outcomes).toEqual(["presented"]);
 });
 
-test("repeated navigation to the current object is a no-op", () => {
+test("repeated navigation to the current object is a no-op", async () => {
   const f = dockFixture(); f.move({ section: "knowledge", id: note });
-  f.dock.act(navigation, new ElementStub(), { requestedAt: 100, page: { section: "work", id: task } });
+  expect(await f.dock.act(navigation, new ElementStub(), { requestedAt: 100, page: { section: "work", id: task } }, () => {})).toBe("presented");
   expect(f.applied).toEqual([]);
 });
 

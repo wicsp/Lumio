@@ -4,7 +4,7 @@
  * 跳转与高亮由工作台执行（views/workbench.ts）；人正在操作时跳转降级为「带我过去」。
  */
 import { WORKBENCH_TOOLS, toolName } from "@lumio/schema";
-import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction } from "@lumio/schema";
+import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction, WorkbenchPresentation } from "@lumio/schema";
 import { errorText, type Client, type HubExtras } from "./api.ts";
 import { newRequestId } from "./commands.ts";
 import { autosize, clear, failure, h, icon, toast } from "./dom.ts";
@@ -32,7 +32,7 @@ export interface DockHost {
   focus(): FocusInput;
   navigate: Navigate;
   /** 跳转与高亮；人正在操作时跳转返回 deferred。 */
-  apply(action: Extract<WorkbenchAction, { action: "navigate" | "highlight" }>, requestedAt?: number): "applied" | "deferred";
+  apply(action: Extract<WorkbenchAction, { action: "navigate" | "highlight" }>, requestedAt?: number): Promise<"applied" | "deferred" | "stale"> | "applied" | "deferred" | "stale";
   clearHighlights(): void;
   latestNotices(): LiveSnapshot | undefined;
   refreshNotices(): void;
@@ -48,6 +48,7 @@ export class MainDock {
   private scroller = h("div", { class: "dock-scroll" });
   private messages = h("div", { class: "messages dock-messages", role: "log", "aria-label": t("Main conversation") });
   private renderer: WorkbenchRenderer;
+  private readonly presentationClient = newRequestId("view");
   private notice = h("div", { role: "status" });
   private chip = h("div", { class: "dock-focus" });
   private personalChip = h("div", { class: "dock-focus", hidden: true });
@@ -318,7 +319,7 @@ export class MainDock {
     const personal = this.personalContext;
     await this.start();
     if (!this.conversation) return;
-    const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message, workbench_passages: true,
+    const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message, workbench_passages: true, workbench_receipts: true,
       ...(focus ? { focus } : {}), ...personal };
     if (personal && personal === this.personalContext) {
       this.personalContext = undefined;
@@ -371,7 +372,16 @@ export class MainDock {
           this.streamedNotices.set(event.notice.id, event.notice);
           noticesChanged = true;
         }
-        else if (event.type === "ui") this.act(event.action, extras, origin);
+        else if (event.type === "ui") {
+          const conversation = request.conversation!;
+          const report = (outcome: WorkbenchPresentation) => {
+            if (this.disposed) return;
+            const observed = outcome === "presented" && document.visibilityState !== "visible" ? "deferred" : outcome;
+            void this.client.recordPresentation(conversation, { tool: event.tool, turn: event.turn,
+              client: this.presentationClient, outcome: observed }).catch(() => {});
+          };
+          void this.act(event.action, extras, origin, report).then(report, () => report("stale"));
+        }
         else if (event.type === "result") {
           // 以保存的最终回复为准：模型没有逐字输出（或只在工具调用后才回复）时也能显示出来。
           const replies = event.messages.filter(message => message.role === "assistant" && message.content.trim());
@@ -421,20 +431,29 @@ export class MainDock {
   }
 
   /** 执行一个展示动作。面板在这里画；跳转与高亮交给工作台。 */
-  private act(action: WorkbenchAction, where: HTMLElement, origin?: { requestedAt: number; page: FocusInput }): void {
-    if (action.action === "show") { void this.renderer.show(action.panel); return; }
-    if (action.action === "clear") { this.renderer.close(); return; }
+  private async act(action: WorkbenchAction, where: HTMLElement, origin: { requestedAt: number; page: FocusInput },
+    report: (outcome: WorkbenchPresentation) => void): Promise<WorkbenchPresentation> {
+    if (action.action === "show") {
+      const result = await this.renderer.show(action.panel);
+      return this.element.hidden ? "deferred" : result;
+    }
+    if (action.action === "clear") { this.renderer.close(); return "presented"; }
     const current = this.host.focus();
-    if (action.action === "navigate" && current.section === action.section && current.id === action.target?.id) return;
+    if (action.action === "navigate" && current.section === action.section && current.id === action.target?.id) return "presented";
     const moved = action.action === "navigate" && origin && (current.section !== origin.page.section || current.id !== origin.page.id);
-    const outcome = moved ? "deferred" : this.host.apply(action, origin?.requestedAt);
+    const outcome = moved ? "deferred" : await this.host.apply(action, origin?.requestedAt);
     if (outcome === "applied" && action.action === "navigate") this.renderer.close();
     if (outcome === "deferred" && action.action === "navigate") {
       const [section, id] = navigateRoute(action);
       where.append(h("button", { type: "button", class: "btn btn-small take-me", onclick: (event: Event) => {
-        (event.currentTarget as HTMLElement).remove(); this.host.navigate(section as Section, id);
+        (event.currentTarget as HTMLElement).remove();
+        void Promise.resolve(this.host.navigate(section as Section, id)).then(() => {
+          const page = this.host.focus();
+          report(page.section === section && (!id || page.id === id) ? "presented" : "deferred");
+        });
       } }, icon("route"), t("Take me there")));
     }
+    return outcome === "applied" ? "presented" : outcome;
   }
 
 }
