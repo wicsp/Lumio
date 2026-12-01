@@ -13,6 +13,7 @@ const digest = (value: string | Buffer) => createHash("sha256").update(value).di
 function conflict(code: string): never { throw new CoreError(code, { key: "create.could_not_create_note_check_that_vault_directory_exists_and_is_writa", args: [] }); }
 
 interface CreationHooks<Result> {
+  validateNew?(): Promise<void>;
   published?(result: Result): Promise<void>;
   validate?(note: NewNote): void;
   finalize(result: Result, content: Buffer): Promise<void>;
@@ -101,6 +102,7 @@ export class KnowledgeCreationStore {
           if (!(await this.existing(pending.path))) this.db.query("UPDATE knowledge_creations SET ready=-1 WHERE actor=? AND request_id=?").run(pending.actor, pending.request_id);
         } catch { /* An unrelated unsafe file stays reserved for manual inspection. */ }
       }
+      await hooks.validateNew?.();
       await operation.checkDuplicates?.(root);
       for (const suffix of operation.suffixes) {
         const rendered = operation.render(suffix);

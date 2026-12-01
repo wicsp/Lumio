@@ -1,4 +1,4 @@
-import type { WorkbenchPanel, WorkTask } from "@lumio/schema";
+import type { ClaimEvidence, WorkbenchPanel, WorkTask } from "@lumio/schema";
 import type { Client } from "./api.ts";
 import { errorText } from "./api.ts";
 import { clear, failure, h, icon } from "./dom.ts";
@@ -8,6 +8,21 @@ import { t } from "./i18n.ts";
 import type { Navigate } from "./navigation.ts";
 import { openResource } from "./resources.ts";
 import { turnGroup, turnText } from "./turn.ts";
+
+/** Resolve with the active client's access every time the reader opens the evidence. */
+export async function sourcePassage(client: Client, target: ClaimEvidence[number]["sources"][number],
+  open: (id: string) => void): Promise<HTMLElement> {
+  try {
+    const saved = await client.knowledgeDocument(target.id);
+    const lines = saved.document.body.split(/\r\n|\r|\n/);
+    const first = target.line - 1;
+    const valid = saved.revision === target.revision && first + target.count <= lines.length;
+    const link = h("button", { type: "button", class: "btn btn-quiet", onclick: () => open(target.id) }, saved.document.note.title);
+    return h("section", {}, link, valid
+      ? h("pre", { class: "revision-text" }, lines.slice(first, first + target.count).join("\n"))
+      : h("p", { class: "muted" }, t("Source changed or passage unavailable.")));
+  } catch { return h("p", { class: "muted" }, t("Source unavailable")); }
+}
 
 export class WorkbenchRenderer {
   readonly element = h("section", { class: "dock-panel", hidden: true, "aria-label": t("Shown by the assistant") });
@@ -29,18 +44,8 @@ export class WorkbenchRenderer {
     clear(this.element, h("div", { class: "dock-panel-head" }, h("strong", {}, heading), close), body);
     this.element.hidden = false;
     if (panel.kind === "passages") {
-      const sources = await Promise.all(panel.sources.map(async target => {
-        try {
-          const saved = await this.client.knowledgeDocument(target.id);
-          const lines = saved.document.body.split(/\r\n|\r|\n/);
-          const first = target.line - 1;
-          const valid = saved.revision === target.revision && first + target.count <= lines.length;
-          const open = h("button", { type: "button", class: "btn btn-quiet", onclick: () => this.navigate("knowledge", target.id) }, saved.document.note.title);
-          return h("section", {}, open, valid
-            ? h("pre", { class: "revision-text" }, lines.slice(first, first + target.count).join("\n"))
-            : h("p", { class: "muted" }, t("Source changed or passage unavailable.")));
-        } catch { return h("p", { class: "muted" }, t("Source unavailable")); }
-      }));
+      const sources = await Promise.all(panel.sources.map(target =>
+        sourcePassage(this.client, target, id => this.navigate("knowledge", id))));
       if (current()) clear(body, ...sources);
       return;
     }

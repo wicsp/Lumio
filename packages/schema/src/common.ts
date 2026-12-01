@@ -77,6 +77,19 @@ export function idOfLumioLink(href: string): string | undefined {
  * 知识的来源（ADR 0051 第 2 节）：Lumio ID（任何模块，粒度可到消息 `amsg_`、Job、日志事件）或 http(s) URL。
  * 只说明"从哪里来"，不计入链接图。
  */
+export const KNOWLEDGE_ID_PREFIXES = [ID_PREFIXES.paper, ID_PREFIXES.idea, ID_PREFIXES.source, ID_PREFIXES.experiment, ID_PREFIXES.post, ID_PREFIXES.asset, ID_PREFIXES.report, ID_PREFIXES["ai-note"]] as const;
+export const KnowledgePassage = z.strictObject({
+  id: Id.refine(id => KNOWLEDGE_ID_PREFIXES.some(prefix => id.startsWith(prefix + "_"))),
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  line: z.number().int().positive(), count: z.number().int().min(1).max(20),
+});
+export const ClaimEvidence = z.array(z.strictObject({
+  claim: z.string().min(1).max(500).describe("An exact excerpt of this AI note's body"),
+  kind: z.enum(["quotation", "summary", "inference", "hypothesis"]),
+  sources: z.array(KnowledgePassage).min(1).max(4),
+})).max(32).describe("Link individual claims to versioned source lines; line numbers start at one");
+export type ClaimEvidence = z.infer<typeof ClaimEvidence>;
+
 export const DerivedFrom = z
   .union([Id, z.url({ protocol: /^https?$/ })])
   .describe("Lumio ID（如 amsg_…、job_…、src_…）或 http(s) URL");

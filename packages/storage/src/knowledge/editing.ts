@@ -43,6 +43,7 @@ interface Receipt {
     ready: number;
 }
 interface EditingHooks {
+    validateNew?(): Promise<void>;
     now: Date;
     validate?(bytes: Buffer): void;
     finalize(note: NoteDetail, bytes: Buffer, actor: string): Promise<void>;
@@ -50,6 +51,7 @@ interface EditingHooks {
     beforeWrite?(): Promise<void>;
 }
 interface AiNoteEdit {
+    evidence?: KnowledgeAiNoteUpdateArgs["evidence"];
     currentSource?: string;
     tags?: string[];
     sources?: string[];
@@ -93,9 +95,9 @@ export class KnowledgeEditingStore {
         actor: string, requestId: string, input: KnowledgeAiNoteUpdateArgs,
         hooks: EditingHooks & Pick<AiNoteEdit, "validateSources">, currentSource?: string,
     ): Promise<KnowledgeAiNoteResult> {
-        const { note, tags, derived_from, ...request } = KnowledgeAiNoteUpdateArgs.parse(input);
+        const { note, tags, evidence, derived_from, ...request } = KnowledgeAiNoteUpdateArgs.parse(input);
         const result = await this.save(actor, note, { request_id: RequestId.parse(requestId), ...request }, hooks, {
-            tags, sources: derived_from, currentSource, validateSources: hooks.validateSources,
+            tags, evidence, sources: derived_from, currentSource, validateSources: hooks.validateSources,
         });
         return KnowledgeAiNoteResult.parse({ note: result.document.note, revision: result.revision });
     }
@@ -138,13 +140,16 @@ export class KnowledgeEditingStore {
         if (!receipt) {
             if (current.revision !== request.expected_revision)
                 fail("REVISION_CONFLICT");
+            await hooks.validateNew?.();
             const { note, body, frontmatter } = current.document;
             const metadata: KnowledgeMetadataEdits = {};
             if (ai) {
-                const stored = AiNote.parse(frontmatter).derived_from;
-                const sources = aiNoteSources(ai.sources ?? stored, ai.currentSource);
+                const previous = AiNote.parse(frontmatter);
+                const stored = previous.derived_from;
+                const sources = aiNoteSources(ai.sources ?? stored, ai.currentSource, ai.evidence ?? previous.evidence);
                 if (sources !== stored)
                     metadata.derived_from = sources;
+                if (ai.evidence !== undefined) metadata.evidence = ai.evidence;
                 if (ai.tags !== undefined)
                     metadata.tags = ai.tags;
                 await validateSources?.(sources ?? []);

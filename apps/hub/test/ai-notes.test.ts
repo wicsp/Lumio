@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { AssistantModel } from "@lumio/assistant";
 import { parseFrontmatter } from "@lumio/knowledge";
 import {
-  AI_NOTE_CAPABILITY_NAMES, AiNote, ApiError, AssistantChatResult, KnowledgeAiNoteResult,
+  AI_NOTE_CAPABILITY_NAMES, AiNote, ApiError, AssistantChatResult, KnowledgeDocument, KnowledgeAiNoteResult,
   AIConnection, AIProfile, KnowledgeUpdateResult, NativeMCPResult, NativeRuntimeCommand, NativeSession, NoteDetail, ResourceSummary, RunLogEvent, TrashResult, WorkCommandResult, toolName,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
@@ -47,7 +47,7 @@ async function fixture(model?: AssistantModel) {
     return ResourceSummary.parse(await response.json());
   };
   const metadata = async (path: string) => AiNote.parse(parseFrontmatter(await readFile(join(vault, path))).data);
-  return { hub, owner, agent, credential, api, note, command, resource, metadata,
+  return { hub, vault, owner, agent, credential, api, note, command, resource, metadata,
     async close() { await hub.stop(); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -95,6 +95,43 @@ test("agents write versioned AI notes and can only use visible sources", async (
     const audits = f.hub.store.db.query("SELECT actor_id,operation,authorization,execution_result FROM audit WHERE operation LIKE 'knowledge.ainote.%'").all();
     expect(audits).toContainEqual({ actor_id: f.agent.actor.id, operation: create, authorization: "allow", execution_result: `applied:${id}` });
     expect(audits).toContainEqual({ actor_id: f.agent.actor.id, operation: create, authorization: "deny", execution_result: "FORBIDDEN" });
+  } finally { await f.close(); }
+});
+
+test("claim evidence is versioned, checked under caller access and keeps its original commit on retry", async () => {
+  const f = await fixture();
+  try {
+    const sourcePath = `/v2/knowledge/notes/${publicNote}/document`;
+    const original = KnowledgeDocument.parse(await (await f.api(sourcePath, f.owner.token)).json());
+    const lines = original.document.body.split("\n");
+    const line = lines.findIndex(text => text.includes("AI digest")) + 1;
+    const claim = "AI digest", pointer = { id: publicNote, revision: original.revision, line, count: 1 };
+    const args = { title: "Evidence trial", body: claim, evidence: [{ claim, kind: "quotation", sources: [pointer] }] };
+    const request = randomUUID();
+    const save = await f.note(create, args, f.agent.token, request);
+    expect(save.status).toBe(201);
+    const saved = KnowledgeAiNoteResult.parse(await save.json());
+    expect(await f.metadata(saved.note.path)).toMatchObject({ evidence: args.evidence, derived_from: [publicNote] });
+    const submit = (id: string, revision = pointer.revision, at = line, quote = claim) => f.note(create, {
+      ...args, body: quote, evidence: [{ claim: quote, kind: "quotation", sources: [{ id, revision, line: at, count: 1 }] }],
+    });
+    expect((await submit(privateNote)).status).toBe(403);
+    expect((await submit(publicNote, "a".repeat(64))).status).toBe(409);
+    expect((await submit(publicNote, original.revision, lines.length + 2)).status).toBe(409);
+    expect((await submit(publicNote, original.revision, line, "invented quote")).status).toBe(400);
+    expect((await f.api(sourcePath, f.owner.token, "PUT", { request_id: randomUUID(), expected_revision: original.revision, title: original.document.note.title, body: "Corrected source" })).status).toBe(200);
+    expect(KnowledgeAiNoteResult.parse(await (await f.note(create, args, f.agent.token, request)).json())).toEqual(saved);
+    expect((await f.note(create, args)).status).toBe(409);
+    const location = join(f.vault, original.document.note.path);
+    await rename(location, location + ".outside");
+    expect(await f.resource(saved.note.id!, f.agent.token)).toEqual({ id: saved.note.id!, status: "unavailable" });
+    expect((await f.api(`/v2/knowledge/notes/${saved.note.id}/document`, f.owner.token)).status).toBe(400);
+    await rename(location + ".outside", location);
+    expect(await f.resource(saved.note.id!, f.agent.token)).toMatchObject({ status: "visible", title: saved.note.title });
+    expect((await f.api(`/v2/knowledge/notes/${saved.note.id}/document`, f.owner.token, "PUT", {
+      request_id: randomUUID(), expected_revision: saved.revision, title: saved.note.title, body: "Replaced by the owner",
+    })).status).toBe(200);
+    expect(await f.metadata(saved.note.path)).toMatchObject({ evidence: [] });
   } finally { await f.close(); }
 });
 

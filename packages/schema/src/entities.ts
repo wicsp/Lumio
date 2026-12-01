@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Base, DerivedFrom, Timestamp, idOf, optional, withDefault } from "./common.ts";
+import { ClaimEvidence, Base, DerivedFrom, Timestamp, idOf, optional, withDefault } from "./common.ts";
 
 /**
  * 论文 citekey：`<第一作者姓>_<年份>_<标题缩写>`，例如 `He_2020_LightGCN`。
@@ -176,6 +176,7 @@ export const Asset = Base.extend({
  */
 export const AiNote = Base.extend({
   type: z.literal("ai-note"),
+  evidence: optional(ClaimEvidence),
   id: idOf("ain"),
   generated_by: optional(idOf("act")).describe("写入者身份，由 Hub 填写；手放进目录的文件可以缺失"),
   model: optional(z.string().min(1)).describe("生成所用模型，可选"),
