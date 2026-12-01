@@ -4,7 +4,7 @@ import { CapabilityChange, CapabilityName } from "./capabilities.ts";
 import { RequestId, Revision, Timestamp, idOf } from "./common.ts";
 import { ResourceRef } from "./work.ts";
 import { PersonalAssistantReceipt, PersonalAssistantReceipts, PersonalDateRange, PersonalEditTarget } from "./personal.ts";
-import { FocusSnapshot, Notice, WorkbenchAction } from "./workbench.ts";
+import { FocusSnapshot, Notice, WorkbenchAction, WorkbenchPresentation } from "./workbench.ts";
 
 /**
  * Assistant 模块契约 v2（ADR 0025 第 1、3、7 节，R0-1）。
@@ -64,6 +64,8 @@ export const AssistantTurn = z.strictObject({
 export const AssistantEvaluation = z.strictObject({
   format: z.literal("lumio.assistant-evaluation"), version: z.literal(1),
   fields: z.record(z.string(), z.string()),
+  presentations: z.array(z.strictObject({ turn: z.number().int().positive(), tool: z.number().int().positive(),
+    action: z.enum(["navigate", "highlight", "show", "clear"]), outcome: WorkbenchPresentation.nullable() })).optional(),
   rows: z.array(z.strictObject({
     turn: z.number().int().positive(), step: z.number().int().nonnegative().nullable(),
     status: TurnStatus, duration_ms: z.number().nonnegative().nullable(),
@@ -192,6 +194,7 @@ export const AssistantChatRequest = z.strictObject({
   request_id: RequestId,
   conversation: idOf("conv").optional().describe("缺省时创建新对话"),
   message: z.string().min(1).describe("用户输入"),
+  workbench_receipts: z.literal(true).optional(),
   workbench_passages: z.literal(true).optional().describe("本客户端支持带版本与行号的证据面板"),
   profile: idOf("aip").optional(),
   effort: z.string().min(1).max(32).optional(),

@@ -236,7 +236,7 @@ export class WorkbenchView {
     const shell = h("div", { class: "shell" }, sidebar, this.main);
     this.dock = new MainDock(session.client, {
       focus: () => this.focusInput(),
-      navigate: (section, id, intent) => void this.go(section, id, intent),
+      navigate: (section, id, intent) => this.go(section, id, intent),
       apply: (action, requestedAt) => this.applyAction(action, requestedAt),
       clearHighlights: () => this.clearHighlights(),
       latestNotices: () => this.live.latest,
@@ -425,7 +425,7 @@ export class WorkbenchView {
   }
 
   /** 助手的跳转与高亮（ADR 0060 第 2、3 节）。人正在操作页面时不跳转，交给面板显示「带我过去」。 */
-  private applyAction(action: Extract<WorkbenchAction, { action: "navigate" | "highlight" }>, requestedAt?: number): "applied" | "deferred" {
+  private async applyAction(action: Extract<WorkbenchAction, { action: "navigate" | "highlight" }>, requestedAt?: number): Promise<"applied" | "deferred" | "stale"> {
     if (action.action === "navigate") {
       const active = document.activeElement;
       const editing = !!this.current?.pane.dirty || !!document.querySelector("dialog[open]") || (!!active && this.main.contains(active) &&
@@ -433,21 +433,40 @@ export class WorkbenchView {
       const attentive = document.visibilityState === "visible" && document.hasFocus();
       if (!canNavigateNow({ now: Date.now(), lastActivity: this.lastActivity, requestedAt, editing, attentive })) return "deferred";
       const [section, id] = navigateRoute(action);
-      void this.go(section, id);
+      await this.go(section, id);
+      if (this.section !== section) return "deferred";
+      if (id && (section === "work" || section === "knowledge")) {
+        if (!await this.waitForObject(section, id)) return "stale";
+      } else if (id && this.parseHash(this.currentHash).id !== id) return "stale";
       return "applied";
     }
     this.clearHighlights();
     const target = this.current?.target;
     let first: HTMLElement | undefined;
+    const matched = new Set<string>();
     for (const ref of action.refs) {
       for (const element of target?.querySelectorAll<HTMLElement>(`[data-id="${CSS.escape(ref.id)}"]`) ?? []) {
         element.classList.add("assist-highlight");
         if (action.note) element.dataset.assistNote = action.note;
         first ??= element;
+        matched.add(ref.id);
       }
     }
     first?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    return "applied";
+    return action.refs.every(ref => matched.has(ref.id)) ? "applied" : "stale";
+  }
+
+  private waitForObject(section: Section, id: string): Promise<boolean> {
+    const loaded = () => this.section === section && this.current?.pane.focus?.id === id;
+    if (loaded()) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const done = (result: boolean) => { clearTimeout(timer); observer.disconnect(); resolve(result); };
+      const observer = new MutationObserver(() => {
+        if (loaded() || this.section !== section) done(loaded());
+      });
+      const timer = setTimeout(() => done(loaded()), 5000);
+      observer.observe(this.main, { subtree: true, childList: true, attributes: true });
+    });
   }
 
   private clearHighlights(): void {

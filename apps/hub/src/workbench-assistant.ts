@@ -14,6 +14,7 @@ type Context = AssistantContext & { native?: {
 } };
 interface WorkbenchChat {
   passages?: boolean;
+  receipts?: boolean;
   conversation: string;
   request: string;
   owner: string;
@@ -74,7 +75,7 @@ export class WorkbenchAssistant extends AssistantService {
           throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
         }
         return workbench.execute(name, args, {
-          passages: scope.passages, owner: scope.owner, conversation: scope.conversation, turn, tool: tool.request,
+          receipts: scope.receipts, passages: scope.passages, owner: scope.owner, conversation: scope.conversation, turn, tool: tool.request,
           identity: { actor, label: "assistant-tools" }, returnedTools: scope.returnedTools,
           active: () => !tool.signal?.aborted, emit: scope.event,
         });
@@ -98,7 +99,7 @@ export class WorkbenchAssistant extends AssistantService {
     if (!conversation || !this.main.isMain(owner, conversation)) {
       return this.scope.run({}, () => super.chat(input, owner, options));
     }
-    return this.scope.run({ workbench: { passages: parsed.data.workbench_passages, conversation, owner, request: request_id, event: options.event, returnedTools: new Map() } },
+    return this.scope.run({ workbench: { receipts: parsed.data.workbench_receipts, passages: parsed.data.workbench_passages, conversation, owner, request: request_id, event: options.event, returnedTools: new Map() } },
       () => this.mainChat.chat(parsed.data, owner, options));
   }
 

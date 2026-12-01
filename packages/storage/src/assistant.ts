@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
+import { WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
 import { ASSISTANT_FRAGMENT_MAX_ATTEMPTS, AssistantError, type AssistantFragment, type AssistantFragmentSource, type AssistantStore } from "@lumio/assistant";
 import { StorageError } from "./errors.ts";
 
@@ -43,6 +43,10 @@ export class SqliteAssistantStore implements AssistantStore {
       CREATE INDEX IF NOT EXISTS assistant_turns_conversation ON assistant_turns(conversation);
       CREATE TABLE IF NOT EXISTS assistant_calls(id TEXT PRIMARY KEY,turn TEXT NOT NULL REFERENCES assistant_turns(id),
         status TEXT NOT NULL CHECK(status IN ('prepared','running','succeeded','failed','unknown')),record TEXT NOT NULL CHECK(json_valid(record)));
+      CREATE TABLE IF NOT EXISTS assistant_presentations(
+        tool TEXT NOT NULL REFERENCES assistant_calls(id) ON DELETE CASCADE, client TEXT NOT NULL, outcome TEXT NOT NULL,
+        PRIMARY KEY(tool,client,outcome)
+      );
       CREATE TABLE IF NOT EXISTS assistant_messages(id TEXT PRIMARY KEY,conversation TEXT NOT NULL REFERENCES assistant_conversations(id),
         turn TEXT REFERENCES assistant_turns(id),record TEXT NOT NULL CHECK(json_valid(record)));
       CREATE INDEX IF NOT EXISTS assistant_messages_conversation ON assistant_messages(conversation);
@@ -274,7 +278,12 @@ export class SqliteAssistantStore implements AssistantStore {
     const row = this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_turns WHERE id=?").get(id);
     return row ? AssistantTurn.parse(JSON.parse(row.record)) : undefined;
   }
-  evaluation(conversation: string): AssistantEvaluation {
+  recordPresentation(input: WorkbenchReceipt) {
+    this.db.query("INSERT OR IGNORE INTO assistant_presentations(tool,client,outcome) VALUES(?,?,?)")
+      .run(input.tool, input.client, input.outcome);
+  }
+
+  evaluation(conversation: string, withPresentations = false): AssistantEvaluation {
     // Select metadata at the SQLite boundary. Message bodies, raw errors and tool arguments never enter this result.
     const rows = this.db.query<AssistantEvaluation["rows"][number], [string]>(`
       WITH attempts AS (
@@ -286,7 +295,14 @@ export class SqliteAssistantStore implements AssistantStore {
         json_extract(c.request,'$.model') AS requested_model, json_extract(c.request,'$.reasoning_effort') AS requested_effort,
         NULL AS effective_model, NULL AS effective_effort, NULL AS cost
       FROM attempts t LEFT JOIN assistant_contexts c ON c.turn=t.id ORDER BY t.ordinal,c.step`).all(conversation);
-    return AssistantEvaluation.parse({ format: "lumio.assistant-evaluation", version: 1, fields: {
+    const presentations = withPresentations ? this.db.query<NonNullable<AssistantEvaluation["presentations"]>[number], [string]>(`
+      WITH turns AS (SELECT id,ROW_NUMBER() OVER (ORDER BY rowid) AS seq FROM assistant_turns WHERE conversation=?),
+      actions AS (SELECT c.id,t.seq AS turn,ROW_NUMBER() OVER(PARTITION BY t.id ORDER BY c.rowid) AS tool,
+        substr(json_extract(c.record,'$.name'),5) AS action FROM assistant_calls c JOIN turns t ON c.turn=t.id
+        WHERE json_extract(c.record,'$.name') IN ('ui__navigate','ui__highlight','ui__show','ui__clear'))
+      SELECT a.turn,a.tool,a.action,p.outcome FROM actions a LEFT JOIN assistant_presentations p ON a.id=p.tool
+      ORDER BY a.turn,a.tool,p.rowid`).all(conversation) : undefined;
+    return AssistantEvaluation.parse({ ...(presentations ? { presentations } : {}), format: "lumio.assistant-evaluation", version: 1, fields: {
       turn: "Ordinal inside this conversation export. Count distinct turns for the outcome denominator.",
       step: "Recorded pre-call snapshot ordinal. Null means no observable request snapshot.",
       status: "Turn outcome at export time. A snapshot alone does not confirm a provider call.",
@@ -294,6 +310,7 @@ export class SqliteAssistantStore implements AssistantStore {
       requested_model: "Model identifier visible in the prepared request; null if unavailable.",
       requested_effort: "Reasoning effort visible in the prepared request; null if unavailable.",
       effective_model: "Provider confirmation unavailable.", effective_effort: "Provider confirmation unavailable.",
+      ...(withPresentations ? { presentations: "Browser reports per display request. Null means no receipt. Outcomes record a client observation; they cannot confirm understanding or approval." } : {}),
       cost: "Per-call billing unavailable.",
     }, rows });
   }

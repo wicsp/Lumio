@@ -4,7 +4,7 @@ import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lu
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
-import { AssistantEvaluation, AssistantMain, AssistantMainEnsure, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs } from "@lumio/schema";
+import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
@@ -301,7 +301,10 @@ export function createClient(options: { url: string; token?: string; language?: 
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
     assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input), undefined, undefined, { "X-Lumio-Personal-Receipts": "1" }); },
     conversations() { return request("/v2/assistant/conversations", {}, AssistantConversation.array()); },
-    conversationEvaluation(id: string) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}/evaluation`, {}, AssistantEvaluation); },
+    recordPresentation(id: string, receipt: WorkbenchReceipt) {
+      return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}/presentations`, {}, WorkbenchReceipt, validate(WorkbenchReceipt, receipt));
+    },
+    conversationEvaluation(id: string, withPresentations = false) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}/evaluation`, withPresentations ? { presentations: "1" } : {}, AssistantEvaluation); },
     conversation(id: string) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}`, {}, AssistantConversationDetail); },
     conversationMessages(id: string, query: AssistantMessagePageQuery = {}) {
       const { limit, before } = validate(AssistantMessagePageQuery, query);

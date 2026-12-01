@@ -8,7 +8,7 @@ import { newId } from "@lumio/foundation";
 import {
   AIConnection, AIProfile, ApiError, AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantEvent,
   CAPABILITIES, NativeMCPRequest, NativeMCPResult, NativeRuntimeCommand, NativeRuntimeMessage, ResourceRef, ResourceSummary,
-  WORKBENCH_TOOLS, WorkCommandResult, WorkbenchSearchResult, toolName,
+  AssistantEvaluation, WorkbenchReceipt, WORKBENCH_TOOLS, WorkCommandResult, WorkbenchSearchResult, toolName,
   type AssistantModelRequest, type AssistantModelResponse,
 } from "@lumio/schema";
 import { authorize } from "../src/authorize.ts";
@@ -74,6 +74,57 @@ test("passage panels are negotiated and check the tool actor's access to each so
       .toEqual({ action: "show", panel: { kind: "passages", sources: [passage] } });
     source = { ...passage, id: privateRef.id };
     expect(ui(await stream(await f.chat(main, { workbench_passages: true })))).toHaveLength(0);
+  } finally { await f.close(); }
+});
+
+test("browser presentation receipts distinguish missing, deferred and displayed actions and stay scoped to their conversation", async () => {
+  const f = await fixture({ complete: async input => input.messages.at(-1)?.role === "tool" ? done : call(tool("ui.clear")) });
+  try {
+    const main = f.seed();
+    const events = await stream(await f.chat(main, { workbench_receipts: true }));
+    const event = ui(events)[0]!;
+    const path = "/v2/assistant/conversations/" + main;
+    const metrics = async () => AssistantEvaluation.parse(await (await f.api(path + "/evaluation?presentations=1")).json());
+    expect((await metrics()).presentations).toEqual([{ turn: 1, tool: 1, action: "clear", outcome: null }]);
+    expect(events.some(e => e.type === "tool" && e.tool.status === "succeeded" &&
+      JSON.stringify(e.tool.result).includes("requested"))).toBe(true);
+    const receipt = WorkbenchReceipt.parse({ tool: event.tool, turn: event.turn, client: randomUUID(), outcome: "deferred" });
+    const post = (body: WorkbenchReceipt, token?: string) => f.api(path + "/presentations", body, token);
+    expect((await post(receipt, f.credential("other").token)).ok).toBe(false);
+    expect((await post(receipt, f.credential("reader", "agent").token)).status).toBe(403);
+    expect((await post({ ...receipt, tool: newId("tool", new Date(), randomBytes) })).status).toBe(409);
+    expect(WorkbenchReceipt.parse(await (await post(receipt)).json())).toEqual(receipt);
+    expect((await post(receipt)).ok).toBe(true);
+    expect((await post({ ...receipt, outcome: "presented" })).ok).toBe(true);
+    const exportData = await metrics();
+    expect(exportData.presentations?.map(row => row.outcome)).toEqual(["deferred", "presented"]);
+    expect(JSON.stringify(exportData)).not.toContain(receipt.client);
+    expect(AssistantEvaluation.parse(await (await f.api(path + "/evaluation")).json()).presentations).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+test("a prompt browser acknowledgment reaches the tool result before the assistant replies", async () => {
+  const f = await fixture({ complete: async input => input.messages.at(-1)?.role === "tool" ? done : call(tool("ui.clear")) });
+  try {
+    const main = f.seed(), client = randomUUID();
+    const response = await f.chat(main, { workbench_receipts: true });
+    expect(response.ok).toBe(true);
+    let pending = "", result: unknown;
+    for await (const part of response.body!.pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + part).split("\n");
+      pending = lines.pop()!;
+      for (const line of lines.filter(Boolean)) {
+        const event = AssistantEvent.parse(JSON.parse(line));
+        if (event.type === "ui") {
+          const receipt = await f.api("/v2/assistant/conversations/" + main + "/presentations", {
+            tool: event.tool, turn: event.turn, client, outcome: "deferred",
+          });
+          expect(receipt.ok).toBe(true);
+        }
+        if (event.type === "tool" && event.tool.status === "succeeded") result = event.tool.result;
+      }
+    }
+    expect(result).toMatchObject({ requested: true, outcome: "deferred" });
   } finally { await f.close(); }
 });
 
