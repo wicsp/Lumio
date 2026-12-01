@@ -108,17 +108,40 @@ test("configured Hub uses a local compatible model service without injected mode
   } finally { await hub?.stop(); await provider.stop(true); await rm(temp, { recursive: true, force: true }); }
 });
 
-for (const activeModel of ["deepseek-flash", "deepseek-v4-pro"]) test(`the Hub uses the correct search for ${activeModel} and returns the cited answer`, async () => {
+for (const [activeModel, clientSearch] of [
+  ["deepseek-flash", false], ["deepseek-flash", true], ["deepseek-v4-pro", true],
+] as const) test(`the Hub returns a cited answer for ${activeModel} with ${clientSearch ? "a client search call" : "direct built-in search"}`, async () => {
   const temp = await mkdtemp(join(tmpdir(), "lumio-web-search-"));
   const source = "https://example.com/release";
   const native = activeModel === "deepseek-flash";
-  const answer = native ? `合成版本已发布。\n\n- [发布公告](${source})` : `合成版本已发布。[发布公告](${source})`;
+  const answer = clientSearch ? `合成版本已发布。[发布公告](${source})` : `合成版本已发布。\n\n- [发布公告](${source})`;
   const localTool = toolName("work.task.list");
-  const executedTool = native ? localTool : WEB_SEARCH_TOOL;
+  const executedTool = clientSearch ? WEB_SEARCH_TOOL : localTool;
   let searches = 0;
-  const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com/v1", model: activeModel, credential: () => "synthetic-key" }, fake((url, init) => {
+  // The resolved per-turn model, not the connection default, chooses the search API.
+  const defaultModel = native && clientSearch ? "deepseek-v4-pro" : activeModel;
+  const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com/v1", model: defaultModel, credential: () => "synthetic-key" }, fake((url, init) => {
     const body = JSON.parse(String(init?.body));
+    if (body.stream !== true && String(url) === "https://api.deepseek.com/v1/chat/completions") {
+      expect(native && clientSearch).toBe(true);
+      searches++;
+      expect(body.model).toBe("deepseek-flash");
+      expect(body.thinking).toEqual({ type: "enabled" });
+      expect(body.tools).toEqual([{ type: "deepseek_web_search" }]);
+      expect(body.messages.map(({ role }: { role: string }) => role)).toEqual(["system", "user"]);
+      expect(body.messages[1].content).toBe('Search the public web now for this query: "synthetic release"');
+      return Response.json({ choices: [{ finish_reason: "stop", message: { server_tool_calls: [{ calls: [
+        { type: "deepseek_web_search", action: { type: "open_page" }, status: "completed", sources: [{ url: "https://example.com/not-a-search" }] },
+        { type: "deepseek_web_search", action: { type: "search" }, status: "failed" },
+        { type: "deepseek_web_search", action: { type: "search" }, status: "completed", sources: [
+          { url: source, title: "Release", snippet: "Synthetic release notes", published_at: "2026-11-29T00:00:00Z" },
+          { url: source, title: "Duplicate" },
+          { url: "javascript:example", title: "Unsafe result" },
+        ] },
+      ] }] } }] });
+    }
     if (String(url) === "https://api.deepseek.com/v1/tools/search") {
+      expect(native).toBe(false);
       searches++;
       expect(init?.method).toBe("POST");
       expect(init?.redirect).toBe("error");
@@ -136,12 +159,12 @@ for (const activeModel of ["deepseek-flash", "deepseek-v4-pro"]) test(`the Hub u
     } else {
       const tools = body.tools as { type: string; function?: { name: string } }[];
       expect(tools.some(tool => tool.type === "deepseek_web_search")).toBe(native);
-      expect(tools.some(tool => tool.function?.name === WEB_SEARCH_TOOL)).toBe(!native);
+      expect(tools.some(tool => tool.function?.name === WEB_SEARCH_TOOL)).toBe(true);
       expect(tools.some(tool => tool.function?.name === localTool)).toBe(true);
       if (last.role !== "tool") return streamed(chunk({ tool_calls: [
-        { index: 0, id: "fixture-call", type: "function", function: { name: executedTool, arguments: native ? "{}" : '{"query":" synthetic release "}' } },
+        { index: 0, id: "fixture-call", type: "function", function: { name: executedTool, arguments: clientSearch ? '{"query":" synthetic release "}' : "{}" } },
       ] }, "tool_calls") + "data: [DONE]\n\n");
-      if (native) {
+      if (!clientSearch) {
         expect(JSON.parse(last.content)).toEqual([]);
         return streamed(chunk({ content: "合成版本已发布。" }) + chunk({
           annotations: [{ type: "url_citation", url_citation: { url: source, title: "发布公告" } }],
@@ -161,7 +184,7 @@ for (const activeModel of ["deepseek-flash", "deepseek-v4-pro"]) test(`the Hub u
     const token = hub.store.createToken("search-owner", "search-owner");
     const chat = async (request: AssistantChatRequest) => {
       const response = await fetch(new URL("/v2/assistant/chat", hub!.server.url), {
-        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(AssistantChatRequest.parse(request)),
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(AssistantChatRequest.parse({ ...request, model: activeModel })),
       });
       expect(response.status).toBe(200);
       const result = AssistantChatResult.parse(await response.json());
@@ -174,7 +197,7 @@ for (const activeModel of ["deepseek-flash", "deepseek-v4-pro"]) test(`the Hub u
     hub.modules.assistantMain.bindMain(owner.id, first.conversation.id);
     await chat({ request_id: "fixture-search-main", conversation: first.conversation.id, message: "再联网查一次" });
     await chat({ request_id: "fixture-search-rewrite", conversation: first.conversation.id, message: "简单点" });
-    expect(searches).toBe(native ? 0 : 2);
+    expect(searches).toBe(clientSearch ? 2 : 0);
   } finally { await hub?.stop(); await rm(temp, { recursive: true, force: true }); }
 });
 
@@ -188,7 +211,10 @@ test("native DeepSeek search streams all visible thinking, holds the last step f
   const reason: string[] = [], tokens: string[] = [];
   const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro", credential: () => "synthetic-key" }, fake((_url, init) => {
     const body = JSON.parse(String(init?.body));
-    expect(body.tools).toEqual([{ type: "deepseek_web_search" }]);
+    expect(body.tools).toEqual([
+      { type: "function", function: { name: WEB_SEARCH_TOOL, description: "Synthetic search", parameters: { type: "object" } } },
+      { type: "deepseek_web_search" },
+    ]);
     expect(body.messages[0].content).toContain("Keep queries public");
     return streamed(chunk({ reasoning_content: "Search thought. " })
       + chunk({}, null, { type: "step_reasoning_done", step: 0 })
@@ -249,10 +275,10 @@ test("native search failures are surfaced in both formats and a completed search
   expect(await model.complete(request, { token() {} })).toEqual({ content: "Synthetic reply", tool_calls: [] });
 });
 
-test("native DeepSeek does not execute a standalone search function omitted from its request", async () => {
+test("native DeepSeek does not accept an undeclared search function", async () => {
   const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" }, fake(() =>
     Response.json({ choices: [{ message: { role: "assistant", tool_calls: [
-      { id: "invalid", type: "function", function: { name: WEB_SEARCH_TOOL, arguments: '{"query":"public facts"}' } },
+      { id: "invalid", type: "function", function: { name: "deepseek_web_search", arguments: '{"query":"public facts"}' } },
     ] }, finish_reason: "tool_calls" }] })));
   await expect(model.complete({ ...input, tools: [{ name: WEB_SEARCH_TOOL, description: "Synthetic search", input_schema: {} }] }, { token() {} }))
     .rejects.toMatchObject({ code: "INVALID" });
@@ -275,9 +301,21 @@ test("DeepSeek search rejects incompatible endpoints and redacts upstream error 
   const incompatible = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com.example.com", model: "deepseek-flash", credential }, fetcher);
   await expect(incompatible.searchWeb("synthetic query")).rejects.toMatchObject({ params: { key: "assistant.web-search.unavailable" } });
   expect(requests).toBe(0);
-  const official = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential }, fetcher);
+  const official = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro", credential }, fetcher);
   await expect(official.searchWeb("synthetic query")).rejects.toMatchObject({ params: { key: "assistant.web-search.rejected", args: [429] } });
   expect(requests).toBe(1);
+});
+
+test("the Flash client search rejects answers without a completed upstream search", async () => {
+  const config = { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-flash", credential: () => "synthetic-key" };
+  for (const server_tool_calls of [undefined, [{ calls: [
+    { type: "deepseek_web_search", action: { type: "search" }, status: "failed" },
+  ] }]]) {
+    const model = new ChatCompletionsModel(config, fake(() => Response.json({
+      choices: [{ finish_reason: "stop", message: { content: "Unverified reply", server_tool_calls } }],
+    })));
+    await expect(model.searchWeb("synthetic query")).rejects.toMatchObject({ params: { key: "assistant.web-search.failed" } });
+  }
 });
 
 test("chat returns JSON and NDJSON after a model is silent past the server idle timeout", async () => {

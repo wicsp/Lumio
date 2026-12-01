@@ -1,6 +1,6 @@
 import { AssistantError, type AssistantModel } from "@lumio/assistant";
 import { AssistantModelRequest, AssistantModelResponse } from "@lumio/schema";
-import { DEEPSEEK_ORIGIN, WEB_SEARCH_TOOL, deepSeekCitationLinks, deepSeekSearchFailed, deepSeekWebSearchInstructions, searchDeepSeekWeb } from "./assistant-web-search.ts";
+import { DEEPSEEK_FLASH, DEEPSEEK_ORIGIN, WEB_SEARCH_TOOL, deepSeekCitationLinks, deepSeekSearchFailed, deepSeekWebSearchInstructions, searchDeepSeekWeb } from "./assistant-web-search.ts";
 
 export interface ModelConfiguration {
   baseUrl: string;
@@ -64,9 +64,9 @@ export class ChatCompletionsModel implements AssistantModel {
   supportsImages(model = this.config.model): boolean {
     return new URL(this.config.baseUrl).origin === DEEPSEEK_ORIGIN && DEEPSEEK_IMAGE_MODELS.has(model);
   }
-  searchWeb(query: string, signal?: AbortSignal) {
+  searchWeb(query: string, signal?: AbortSignal, model = this.config.model) {
     const key = new URL(this.config.baseUrl).origin === DEEPSEEK_ORIGIN ? this.config.credential() : undefined;
-    return searchDeepSeekWeb(query, key, this.fetcher, signal);
+    return searchDeepSeekWeb(query, key, this.fetcher, signal, model === DEEPSEEK_FLASH);
   }
   async complete(raw: AssistantModelRequest, options: Parameters<AssistantModel["complete"]>[1]): Promise<AssistantModelResponse> {
     const input = AssistantModelRequest.parse(raw);
@@ -76,13 +76,12 @@ export class ChatCompletionsModel implements AssistantModel {
     const officialDeepSeek = url.origin === DEEPSEEK_ORIGIN;
     const showReasoning = officialDeepSeek && input.thinking === "on";
     // The foreground tool catalog controls whether this request may search at all.
-    const nativeSearch = officialDeepSeek && model === "deepseek-flash" && input.tools.some(tool => tool.name === WEB_SEARCH_TOOL);
-    const functions = nativeSearch ? input.tools.filter(tool => tool.name !== WEB_SEARCH_TOOL) : input.tools;
+    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH && input.tools.some(tool => tool.name === WEB_SEARCH_TOOL);
     const tools = [
-      ...functions.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })),
+      ...input.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })),
       ...(nativeSearch ? [{ type: "deepseek_web_search" }] : []),
     ];
-    const allowedCalls = new Set(functions.map(tool => tool.name));
+    const allowedCalls = new Set(input.tools.map(tool => tool.name));
     const images = options.screenImages ?? [];
     const screenMessage = images.length && this.supportsImages(input.model)
       ? input.messages.findLastIndex(message => message.role === "user") : -1;
