@@ -37,7 +37,7 @@ If a proposal is wrong, submit a corrected proposal directly: it automatically s
 
 - Tasks have an outcome and a turn: there is no status or assignee. New tasks start with the human's todo turn.
 - You may create tasks and projects, update fields, comment, and hand tasks to the human or to external waiting (with a note). You cannot hand a task to nobody.
-- Delegation (`task continue`) and setting a handoff plan only create proposals for the user to approve. They never start work without approval. Keep the original request ID; changed revisions require a new proposal.
+- A running root task can delegate a child in the same project to an explicitly preauthorized target. Set the child's parent, estimated time limit and GPU indices. The Hub checks the project's remaining budget and returns a job or an approval proposal. A helper reports its results and cannot delegate further through Lumio. Setting a handoff plan still requires approval. Keep the original request ID; changed revisions require a new proposal.
 - Only the user decides completion, cancellation, reopening and checkpoints. An agent can propose saving a plan template. Only the user can approve the proposal or delete a template. Do not create or modify routines, approve or reject proposals, delete or archive records.
 - Never read private content or use `--include-private`. Never bypass a denial by reading files or using another credential.
 - Never edit, rename or move vault files or write links on the user's behalf. Recommend links and let the user decide.

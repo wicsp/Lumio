@@ -66,8 +66,10 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const heartbeat = RuntimeHeartbeat.parse(body), runtime = store.runtimes(now).find(value => value.actor === identity.actor.id);
       if (runtime) store.runtimeUpdates.report(runtime, heartbeat.update);
       const managedRoutines = runtime?.registration.features?.includes(AGENT_ADMISSION_FEATURE) === true && features.includes(AGENT_ADMISSION_FEATURE);
+      store.reconcileHelpers?.(identity.actor.id);
       const sync = jobs.sync(identity.actor.id, heartbeat, now, {
-        eligible: job => (!job.spec.worktree || runtime?.registration.features?.includes(PROJECT_WORKTREE_FEATURE) === true && features.includes(PROJECT_WORKTREE_FEATURE))
+        eligible: job => (!store.requiresHelperAccess?.(job.spec.id) || features.includes("job-access") && !store.executionStore.cancelRequested(job.spec.id))
+          && (!job.spec.worktree || runtime?.registration.features?.includes(PROJECT_WORKTREE_FEATURE) === true && features.includes(PROJECT_WORKTREE_FEATURE))
           && (job.spec.run.kind !== "project-operation" || features.includes(PROJECT_OPERATIONS_FEATURE)
             && (!job.spec.run.registration.hub_delivery || runtime?.registration.features?.includes(HUB_GIT_DELIVERY_FEATURE) === true && features.includes(HUB_GIT_DELIVERY_FEATURE))
             && (!job.spec.run.registration.github_app || runtime?.registration.features?.includes(PROJECT_DELIVERY_SETUP_FEATURE) === true

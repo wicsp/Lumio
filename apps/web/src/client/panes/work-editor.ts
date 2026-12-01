@@ -1,3 +1,4 @@
+import { editProjectHelpers } from "../project-helpers.ts";
 import { openProjectDeliverySetup } from "../project-delivery-setup.ts";
 import { editProjectOperations } from "../project-operation-controls.ts";
 import { artifactRow } from "../artifact-row.ts";
@@ -322,6 +323,15 @@ export class WorkEditor {
               onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Set up managed delivery")),
             h("button", { type: "button", class: "prop-btn",
               onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Advanced")))),
+          row(t("Helper permissions"), "bot", h("button", { type: "button", class: "prop-btn", onclick: async () => {
+            try {
+              if (!await this.flush() || this.record.type !== "project") return;
+              await editProjectHelpers(this.client, this.record, project => {
+                if (!this.active || this.record.id !== project.id) return;
+                this.record = project; this.writer.accept(project); this.renderMeta(); this.renderProps(); this.hooks.changed();
+              });
+            } catch (cause) { this.showFailure(cause); }
+          } }, r.helpers ? t("Edit limits") : t("Require individual approval"))),
           row(t("Project concurrency"), "clock", this.textInput("max_concurrent", r.max_concurrent?.toString(), "1", "number"))),
         group(t("Repository and worktrees"),
           row(t("Repository"), "link", this.textInput("repo", r.repo, t("URL or path, for reference"))),

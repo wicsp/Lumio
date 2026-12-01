@@ -1,18 +1,27 @@
+import { Jobs } from "./jobs.ts";
 import { executionTargets } from "./targets.ts";
 import { text as msg } from "./messages.ts";
-import { WorkCommandRequest, WorkCommandResult, WorkCommandProposal, DispatchTargetSource } from "@lumio/schema";
-import { WorkService } from "@lumio/work";
+import { type Job, type WorkProject, WorkCommandRequest, WorkCommandResult, WorkCommandProposal, DispatchTargetSource } from "@lumio/schema";
+import { WorkService, type WorkStore } from "@lumio/work";
 import { authorize } from "./authorize.ts";
 import { HubError } from "./errors.ts";
 import type { HubStore, Identity } from "./store.ts";
 
 /** Shared HTTP/tool entry for Work writes. Approval never grants a human identity to the author. */
 export class WorkCommands {
-  constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly decide: typeof authorize, private readonly localRuntime?: string,
+  constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly records: WorkStore, private readonly decide: typeof authorize, private readonly localRuntime?: string,
     private readonly now = () => new Date(), private readonly managedGit = (_project: string) => false) {
     store.db.transaction(() => {
       store.db.exec(`CREATE TABLE IF NOT EXISTS work_proposal_requests(actor TEXT NOT NULL, request TEXT NOT NULL,
         operation TEXT NOT NULL, proposal TEXT NOT NULL REFERENCES proposals(id), target_source TEXT, PRIMARY KEY(actor,request))`);
+      store.db.exec(`CREATE TABLE IF NOT EXISTS work_helper_children(task TEXT PRIMARY KEY, root TEXT NOT NULL, project TEXT NOT NULL, creator_job TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS work_helper_proposals(proposal TEXT PRIMARY KEY, root TEXT NOT NULL, parent_job TEXT NOT NULL, task TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS work_helper_runs(job TEXT PRIMARY KEY, root TEXT NOT NULL, parent_job TEXT NOT NULL,
+          task TEXT NOT NULL, minutes INTEGER NOT NULL, gpu_minutes INTEGER NOT NULL, policy_revision INTEGER, project TEXT, scope TEXT,
+          settled_minutes INTEGER, settled_gpu_minutes INTEGER, active INTEGER NOT NULL DEFAULT 1);
+        CREATE INDEX IF NOT EXISTS work_helper_active ON work_helper_runs(job) WHERE scope IS NOT NULL AND active=1;
+        CREATE INDEX IF NOT EXISTS work_helper_task ON work_helper_runs(task);
+        CREATE INDEX IF NOT EXISTS work_helper_budget ON work_helper_runs(root)`);
       const columns = store.db.query<{ name: string }, []>("PRAGMA table_info(work_proposal_requests)").all();
       if (!columns.some(column => column.name === "target_source")) store.db.exec("ALTER TABLE work_proposal_requests ADD COLUMN target_source TEXT");
     }).immediate();
@@ -64,6 +73,105 @@ export class WorkCommands {
       .filter(engine => engine.sandbox === "none" && this.matchesTarget(registration.name, engine.name, targets))
       .map(engine => `${engine.name}@${registration.name}`));
   }
+  private helperScope(project: WorkProject) {
+    return JSON.stringify([project.helpers, project.workdir, project.auto_worktree, project.worktree_base]);
+  }
+
+  private activeRoot(job: string, root: string) {
+    const spec = this.store.executionStore.get(job)?.spec;
+    const source = this.records.task(root);
+    return !!source && !this.records.trash(root) && !!spec && new Jobs(this.store).live(spec.runtime, job) && source.outcome === "open" && source.turn.reason === "working"
+      && (source.turn.job === job || source.turn.parallel?.some(branch => branch.job === job));
+  }
+
+  private rememberChild(identity: Identity, result: WorkCommandResult) {
+    if (!identity.job || result.kind !== "task" || !result.task.parent || !result.task.project) return;
+    const root = this.store.executionStore.get(identity.job)?.spec.source?.task;
+    if (root !== result.task.parent || !this.activeRoot(identity.job, root) || this.work.task(root).project !== result.task.project) return;
+    this.store.db.query("INSERT INTO work_helper_children(task,root,project,creator_job) VALUES(?,?,?,?)")
+      .run(result.task.id, root, result.task.project, identity.job);
+  }
+
+  /** Reconcile queued or running automatic work with the owner's current grant. An admitted job must acknowledge cancellation. */
+  reconcileHelpers(runtime?: string) {
+    const rows = this.store.db.query<{ job: string; root: string; parent_job: string; task: string; project: string; scope: string }, []>(
+      "SELECT job,root,parent_job,task,project,scope FROM work_helper_runs WHERE scope IS NOT NULL AND active=1").all();
+    const jobs = new Jobs(this.store);
+    for (const row of rows) {
+      const job = this.store.executionStore.get(row.job);
+      if (!job || (runtime && job.spec.runtime !== runtime)) continue;
+      if (job.result) { this.settleHelper(job); continue; }
+      if (job.status === "cancelled" && !job.admitted && !job.assigned) {
+        this.store.db.query("UPDATE work_helper_runs SET settled_minutes=0,settled_gpu_minutes=0,active=0 WHERE job=?").run(row.job);
+        continue;
+      }
+      const project = this.records.project(row.project), child = this.records.task(row.task), root = this.records.task(row.root);
+      const parent = this.store.executionStore.get(row.parent_job);
+      if (!parent || this.store.executionStore.cancelRequested(row.parent_job) || ["cancelled", "failed", "unknown"].includes(parent.status)
+        || !project?.helpers || this.helperScope(project) !== row.scope || root?.outcome !== "open" || root.project !== row.project
+        || child?.outcome !== "open" || child.project !== row.project || child.parent !== row.root
+        || this.records.trash(row.task) || this.records.trash(row.root) || this.records.trash(row.project)) {
+        jobs.cancel(row.job);
+      }
+    }
+  }
+
+  settleHelper(job: Job) {
+    if (!job.result) return;
+    const run = this.store.db.query<{ root: string; task: string }, [string]>(
+      "SELECT root,task FROM work_helper_runs WHERE job=? AND active=1").get(job.spec.id);
+    if (!run) return;
+    this.store.db.query("UPDATE work_helper_runs SET active=0 WHERE job=?").run(job.spec.id);
+    const root = this.records.task(run.root), child = this.records.task(run.task);
+    if (root && child && root.project === child.project && !this.records.trash(root.id) && !this.records.trash(child.id)) {
+      this.work.command({ request_id: "helper-report-" + job.spec.id, operation: { op: "work.task.comment", args: {
+        task: root.id, body: msg("work.helper_report", child.id, job.spec.id, job.status),
+      } } }, this.store.workActor().id, undefined, { role: "agent" });
+    }
+    if (!job.assigned || job.result.status === "unknown") return;
+    const elapsed = Math.max(1, Math.ceil((this.now().getTime() - Date.parse(job.assigned)) / 60000));
+    this.store.db.query("UPDATE work_helper_runs SET settled_minutes=min(minutes,?),settled_gpu_minutes=min(gpu_minutes,?) WHERE job=? AND settled_minutes IS NULL")
+      .run(elapsed, elapsed * (job.spec.gpus?.length ?? 0), job.spec.id);
+  }
+
+  private delegation(identity: Identity, operation: WorkCommandRequest["operation"]) {
+    if (!identity.job || identity.actor.role !== "agent" || !["work.task.dispatch","work.task.plan.set","work.plan_template.save"].includes(operation.op)) return;
+    const parent = this.store.executionStore.get(identity.job);
+    if (!parent?.spec.source?.task) return;
+    const root = parent.spec.source.task;
+    if (this.store.db.query("SELECT 1 FROM work_helper_runs WHERE job=? OR task=? LIMIT 1").get(parent.spec.id, root)) {
+      throw new HubError("FORBIDDEN", { key: "work.helper_depth", args: [] }, { reason: "helper-cannot-delegate" });
+    }
+    if (!this.activeRoot(parent.spec.id, root)) throw new HubError("FORBIDDEN", { key: "work.helper_expired", args: [] });
+    if (operation.op !== "work.task.dispatch" || operation.args.task === root) return;
+    const task = this.work.task(operation.args.task);
+    const source = this.work.task(root);
+    const origin = { root, parent_job: parent.spec.id, task: task.id };
+    if (!source.project || parent.project !== source.project || task.project !== source.project || !task.project || task.parent !== root || source.outcome !== "open"
+      || !this.store.db.query("SELECT 1 FROM work_helper_children WHERE task=? AND root=? AND project=? AND creator_job=?").get(task.id, root, task.project, identity.job)
+      || parent.spec.run.kind !== "agent" || parent.spec.run.permissions?.access === "read"
+      || task.turn.reason !== "todo" || this.records.executions(task.id).length > 0 || task.plan || task.grants || task.workdir || task.model || operation.args.interaction || !operation.args.to) return { origin };
+    const project = this.work.project(task.project), policy = project.helpers;
+    const grant = policy?.targets.find(entry => entry.target === operation.args.to);
+    if (!policy || !grant || !project.workdir || !this.store.runtimes(this.now()).some(runtime => runtime.online && runtime.actor === grant.runtime
+      && runtime.registration.engines.some(engine => engine.name + "@" + runtime.registration.name === grant.target))) return { origin };
+    const used = this.store.db.query<{ jobs: number; minutes: number; gpu_minutes: number }, [string]>(
+      "SELECT count(*) jobs,COALESCE(sum(coalesce(settled_minutes,minutes)),0) minutes,COALESCE(sum(coalesce(settled_gpu_minutes,gpu_minutes)),0) gpu_minutes FROM work_helper_runs WHERE root=?"
+    ).get(root)!;
+    const minutes = task.timeout_minutes ?? Math.min(10, policy.max_minutes - used.minutes);
+    const gpus = [...new Set(task.gpus ?? [])];
+    if (minutes < 1 || used.jobs >= policy.max_jobs || minutes + used.minutes > policy.max_minutes
+      || gpus.some(id => !policy.gpu_ids.includes(id)) || used.gpu_minutes + gpus.length * minutes > policy.max_gpu_minutes) return { origin };
+    return { origin, limits: { timeout_minutes: minutes, gpus }, grant: { revision: project.revision, project: project.id, scope: this.helperScope(project) } };
+  }
+
+  private recordHelper(origin: { root: string; parent_job: string; task: string }, value: WorkCommandResult, grant?: { revision: number; project: string; scope: string }) {
+    if (value.kind !== "job") return;
+    const minutes = Math.ceil(value.job.spec.timeout_seconds / 60);
+    this.store.db.query("INSERT INTO work_helper_runs(job,root,parent_job,task,minutes,gpu_minutes,policy_revision,project,scope) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(value.job.spec.id, origin.root, origin.parent_job, origin.task, minutes, minutes * (value.job.spec.gpus?.length ?? 0), grant?.revision ?? null, grant?.project ?? null, grant?.scope ?? null);
+  }
+
   execute(input: WorkCommandRequest, identity: Identity): WorkCommandResult {
     const request = WorkCommandRequest.parse(input), { operation } = request;
     if ((operation.op === "work.task.delete" || operation.op === "work.project.delete") && identity.actor.role !== "human") {
@@ -86,7 +194,17 @@ export class WorkCommands {
         const project = this.work.task(operation.args.task).project;
         if (project && this.managedGit(project)) throw new HubError("FORBIDDEN", { key: "project-operation.managed-permissions", args: [] });
       }
-      if (decision.result === "needs_approval") {
+      const policy = operation.op === "work.project.create" ? operation.args.helpers
+        : operation.op === "work.project.update" ? operation.args.patch.helpers : undefined;
+      if (identity.actor.role === "human" && policy) {
+        const devices = this.store.runtimes(this.now());
+        for (const grant of policy.targets) {
+          if (!devices.some(device => device.actor === grant.runtime && device.registration.engines.some(engine =>
+            engine.name + "@" + device.registration.name === grant.target))) throw new HubError("INVALID", { key: "work.helper_target_changed", args: [] });
+        }
+      }
+      const helper = this.delegation(identity, operation);
+      if (decision.result === "needs_approval" && !helper?.limits) {
         if (operation.op !== "work.task.dispatch" && operation.op !== "work.task.plan.set" && operation.op !== "work.plan_template.save") throw new HubError("INVALID", { key: "capability.invalid", args: [] });
         const { request: frozenRequest, source } = this.work.proposalRequest(request);
         const frozen = WorkCommandProposal.parse({ op: "work.command", args: frozenRequest });
@@ -95,6 +213,8 @@ export class WorkCommands {
         const offline = this.offlineTargets(frozen.args.operation), advisory = this.advisoryTargets(frozen.args.operation);
         const planned = operation.op !== "work.task.dispatch" || !!task?.plan;
         const reason = [`${operation.op}: ${subject}`,
+          ...(helper && operation.op === "work.task.dispatch" && task ? [msg("work.helper_review", frozen.args.operation.op === "work.task.dispatch" ? frozen.args.operation.args.to ?? "—" : "—",
+            task.timeout_minutes ?? 120, task.gpus ? task.gpus.join(", ") || "∅" : msg("work.helper_gpu_default"))] : []),
           ...(offline.length ? [msg(planned ? "target.offline_planned" : "target.offline", offline.join(", "))] : []),
           ...(advisory.length ? [msg("target.advisory", advisory.join(", "))] : []),
         ].join("\n").slice(0, 2000);
@@ -109,11 +229,17 @@ export class WorkCommands {
           if (sameSubject) this.store.withdrawProposal(previous.id, identity, proposal.id);
         }
         this.store.db.query("INSERT INTO work_proposal_requests(actor,request,operation,proposal,target_source) VALUES (?,?,?,?,?)").run(identity.actor.id, request.request_id, JSON.stringify(operation), proposal.id, source ?? null);
+        if (helper) this.store.db.query("INSERT INTO work_helper_proposals(proposal,root,parent_job,task) VALUES(?,?,?,?)")
+          .run(proposal.id, helper.origin.root, helper.origin.parent_job, helper.origin.task);
         this.store.audit(identity, operation.op, decision.result, proposal.id, "pending_approval");
         return WorkCommandResult.parse({ kind: "proposal", proposal: proposal.id });
       }
       const permissionJob = operation.op === "work.task.grant" ? this.work.task(operation.args.task).turn.job : undefined;
-      const value = this.work.command(request, identity.actor.id, undefined, { role: identity.actor.role, job: identity.job });
+      const value = this.work.command(request, identity.actor.id, undefined, { role: identity.actor.role, job: identity.job, helperLimits: helper?.limits });
+      if (operation.op === "work.task.create") this.rememberChild(identity, value);
+      if (helper) this.recordHelper(helper.origin, value, helper.grant);
+      if (operation.op === "work.project.update" || operation.op === "work.project.delete" || operation.op === "work.task.finish"
+        || operation.op === "work.task.delete" || operation.op === "work.task.update") this.reconcileHelpers();
       this.store.audit(identity, operation.op === "work.task.grant" ? JSON.stringify({ ...operation, job: permissionJob }) : operation.op, "allow", undefined, "applied");
       return value;
     })();
@@ -124,7 +250,11 @@ export class WorkCommands {
       "SELECT target_source FROM work_proposal_requests WHERE actor=? AND request=? AND proposal=?"
     ).get(author.actor.id, operation.args.request_id, proposal);
     const targetSource = DispatchTargetSource.nullish().parse(saved?.target_source) ?? undefined;
+    const origin = this.store.db.query<{ root: string; parent_job: string; task: string }, [string]>(
+      "SELECT root,parent_job,task FROM work_helper_proposals WHERE proposal=?").get(proposal);
+    if (origin && !this.activeRoot(origin.parent_job, origin.root)) throw new HubError("CONFLICT", { key: "work.helper_expired", args: [] });
     const value = this.work.command(operation.args, author.actor.id, { by: approvedBy, proposal, targetSource }, { role: author.actor.role });
+    if (origin) this.recordHelper(origin, value);
     this.store.audit(author, JSON.stringify({ ...operation, approved_by: approvedBy }), "allow", proposal, "applied");
     return value;
   }

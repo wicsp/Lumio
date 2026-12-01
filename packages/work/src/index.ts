@@ -50,7 +50,7 @@ export interface WorkStore {
 }
 
 /** Trusted execution identity supplied by the application, never by command arguments. */
-export interface WorkCaller { role: ActorRole; job?: string }
+export interface WorkCaller { role: ActorRole; job?: string; helperLimits?: { timeout_minutes: number; gpus: number[] } }
 
 export interface WorkContext {
   systemActor?: string;
@@ -542,9 +542,10 @@ export class WorkService {
       let result: WorkCommandResult;
       switch (operation.op) {
         case "work.project.create": {
-          if (caller.role !== "human" && (operation.args.auto_worktree !== undefined || operation.args.worktree_base !== undefined || operation.args.max_concurrent !== undefined)) {
+          if (caller.role !== "human" && (operation.args.helpers !== undefined || operation.args.auto_worktree !== undefined || operation.args.worktree_base !== undefined || operation.args.max_concurrent !== undefined)) {
             throw new WorkError("FORBIDDEN", { key: "work.project_execution_admin", args: [] });
           }
+          for (const target of operation.args.helpers?.targets ?? []) this.context.validateTarget?.(target.target);
           if (operation.args.default_target) this.context.validateTarget?.(operation.args.default_target);
           if (operation.args.default_plan) this.requireTemplate(operation.args.default_plan);
           const project = WorkProject.parse({ schema_version: 2, type: "project", id: this.context.id("prj"),
@@ -556,10 +557,11 @@ export class WorkService {
           const current = this.project(operation.args.project);
           if (current.revision !== operation.args.expected_revision) throw new WorkError("CONFLICT", { key: "index.project_changed_reload_before_saving", args: [] });
           const fields = operation.args.patch;
-          if (caller.role !== "human" && (fields.auto_worktree !== undefined || fields.worktree_base !== undefined
-            || fields.max_concurrent !== undefined || current.auto_worktree && fields.workdir !== undefined)) {
+          if (caller.role !== "human" && (fields.helpers !== undefined || fields.auto_worktree !== undefined || fields.worktree_base !== undefined
+            || fields.max_concurrent !== undefined || (current.auto_worktree || current.helpers) && fields.workdir !== undefined)) {
             throw new WorkError("FORBIDDEN", { key: "work.project_execution_admin", args: [] });
           }
+          for (const target of fields.helpers?.targets ?? []) this.context.validateTarget?.(target.target);
           if (operation.args.patch.default_target) this.context.validateTarget?.(operation.args.patch.default_target);
           if (operation.args.patch.default_plan) this.requireTemplate(operation.args.patch.default_plan);
           const project = WorkProject.parse({ ...patch(current, operation.args.patch), revision: current.revision + 1, updated: time, updated_by: actor });
@@ -779,7 +781,7 @@ export class WorkService {
     }
     let started: ReturnType<WorkService["startRound"]>;
     try {
-      started = this.store.transaction(() => this.startRound(task, actor, at, { to, comment, interaction, account, approvedSource }));
+      started = this.store.transaction(() => this.startRound(caller.helperLimits ? { ...task, ...caller.helperLimits } : task, actor, at, { to, comment, interaction, account, approvedSource }));
     } catch (cause) {
       if (!(cause instanceof PlanDispatchUnavailable)) throw cause;
       if (task.plan) started = { turn: this.failedPlanTurn(task, task.plan.stage, at, cause, cause.code) };

@@ -212,7 +212,7 @@ export const CAPABILITIES = [
   define({ name: "work.task.comment", kind: "write", args: WorkTaskComment.shape.args, result: WorkCommandResult,
     summary: { en: "Add a comment to a task's discussion.", zh: "在任务讨论里发表评论。" } }),
   define({ name: "work.task.dispatch", kind: "write", args: WorkTaskDispatch.shape.args, result: WorkCommandResult,
-    summary: { en: "Delegate or continue a task. Agent calls propose the delegation and require user approval before it starts.", zh: "委派或继续任务。agent 调用时提交提议，用户批准后才开始执行轮次。" } }),
+    summary: { en: "Delegate or continue a task. A root agent may start its own child within project limits. Other agent dispatch requests require approval.", zh: "委派或继续任务。主 Agent 可在项目授权内派出自己的子任务；其余派工须经批准。" } }),
   define({ name: "work.task.plan.set", kind: "write", args: WorkTaskPlanSet.shape.args, result: WorkCommandResult,
     summary: { en: "Set, replace, or clear a task handoff plan. Agent calls require user approval. Saving the plan does not start a round. Use null to clear it.", zh: "设置、替换或清除任务交接计划。agent 调用时需要用户批准。保存计划后仍需另行派出执行。传 null 清除计划。" } }),
   define({ name: "work.task.hand", kind: "write", args: WorkTaskHand.shape.args, result: WorkCommandResult,

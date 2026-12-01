@@ -19,6 +19,8 @@ export class HubStore {
   readonly runtimeUpdates: RuntimeUpdates;
   readonly agentConcurrency: AgentConcurrency;
   projectForJob: (job: Job) => string | undefined = job => job.project ?? undefined;
+  reconcileHelpers?: (runtime: string) => void;
+  requiresHelperAccess?: (job: string) => boolean;
   projectConcurrency: (project: string) => number = () => 1;
   runtimeVersion = version;
   private readonly runtimeRegistry: ExecutionRuntimes;

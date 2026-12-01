@@ -377,6 +377,10 @@ select:where(:not([multiple], [size])) {
 .field-label { color: var(--ink-2); font-size: var(--fs-sm); font-weight: 500; }
 .field-hint { color: var(--ink-3); font-size: var(--fs-xs); line-height: 1.5; }
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.project-helpers fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.project-helpers legend { margin-bottom: 8px; color: var(--ink-2); font-size: var(--fs-sm); }
+.helper-choice { display: flex; align-items: center; gap: 8px; min-height: 32px; overflow-wrap: anywhere; }
+.helper-choice input { flex: none; width: 16px; height: 16px; margin: 0; }
 .form-stack { display: flex; flex-direction: column; gap: 16px; }
 .check { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: var(--fs-sm); cursor: pointer; }
 .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
