@@ -4,7 +4,7 @@
  * 跳转与高亮由工作台执行（views/workbench.ts）；人正在操作时跳转降级为「带我过去」。
  */
 import { WORKBENCH_TOOLS, toolName } from "@lumio/schema";
-import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction, WorkbenchPanel, WorkTask } from "@lumio/schema";
+import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction } from "@lumio/schema";
 import { errorText, type Client, type HubExtras } from "./api.ts";
 import { newRequestId } from "./commands.ts";
 import { autosize, clear, failure, h, icon, toast } from "./dom.ts";
@@ -16,9 +16,7 @@ import { openResource } from "./resources.ts";
 import { renderMarkdown } from "./utils/markdown.ts";
 import { AnswerChoices, questionChoices } from "./answer-choices.ts";
 import { toolCallView } from "./tool-call-view.ts";
-import { MAX_TASK_NODES, taskGraph } from "./graph/data.ts";
-import { dependencyGraph } from "./graph/view.ts";
-import { turnGroup, turnText } from "./turn.ts";
+import { WorkbenchRenderer } from "./workbench-renderer.ts";
 import { anchorLabels, buildFocus, navigateRoute, noticePreview, noticeTitle, refOf, type FocusInput } from "./workbench-assist.ts";
 import { personalReceiptLabel, type PersonalChatContext } from "./panes/personal.ts";
 import { PersonalTodoApprovals } from "./personal-todo-approvals.ts";
@@ -49,7 +47,7 @@ export class MainDock {
   readonly launcher: HTMLButtonElement;
   private scroller = h("div", { class: "dock-scroll" });
   private messages = h("div", { class: "messages dock-messages", role: "log", "aria-label": t("Main conversation") });
-  private panel = h("section", { class: "dock-panel", hidden: true, "aria-label": t("Shown by the assistant") });
+  private renderer: WorkbenchRenderer;
   private notice = h("div", { role: "status" });
   private chip = h("div", { class: "dock-focus" });
   private personalChip = h("div", { class: "dock-focus", hidden: true });
@@ -65,7 +63,7 @@ export class MainDock {
   private mode: FocusMode = "auto";
   private pinned?: FocusInput;
   private chipGeneration = 0;
-  private panelGeneration = 0;
+
   private disposed = false;
   private shown = new Set<string>();
   private noticeCards = new Map<Notice, HTMLElement>();
@@ -75,6 +73,7 @@ export class MainDock {
   private readonly personalApprovals: PersonalTodoApprovals;
 
   constructor(private client: Client, private host: DockHost, hub: HubExtras) {
+    this.renderer = new WorkbenchRenderer(client, host.navigate, id => this.title(id), () => host.clearHighlights());
     this.personalApprovals = new PersonalTodoApprovals(hub, () => this.host.refreshNotices());
     const collapse = h("button", { type: "button", class: "icon-btn", title: t("Hide the assistant"), "aria-label": t("Hide the assistant"), onclick: () => this.setOpen(false) }, icon("close"));
     const composer = h("form", { class: "dock-composer", onsubmit: (event: Event) => { event.preventDefault(); void this.submit(); } },
@@ -85,7 +84,7 @@ export class MainDock {
     this.scroller.append(this.messages, this.personalApprovals.element);
     this.element = h("aside", { class: "dock", "aria-label": t("Assistant") },
       h("header", { class: "dock-head" }, icon("assistant"), h("span", { class: "dock-title" }, t("Assistant")), collapse),
-      this.panel, this.scroller, this.notice, composer);
+      this.renderer.element, this.scroller, this.notice, composer);
     this.launcher = h("button", { type: "button", class: "dock-launcher", title: t("Ask the assistant"), "aria-label": t("Ask the assistant"), onclick: () => this.setOpen(true) }, icon("assistant"));
     // 空间足够时默认并排显示，较窄的视口按需打开抽屉。
     let open = false;
@@ -178,7 +177,7 @@ export class MainDock {
     void this.renderChip();
   }
 
-  dispose(): void { this.disposed = true; this.personalApprovals.open(); this.controller?.abort(); }
+  dispose(): void { this.disposed = true; this.renderer.close(); this.personalApprovals.open(); this.controller?.abort(); }
 
   private start(): Promise<void> {
     return this.ready ??= (async () => {
@@ -311,15 +310,15 @@ export class MainDock {
   }
 
   private async submit(): Promise<void> {
-    const message = this.text.value.trim();
-    if (!message || this.controller) return;
+    const message = this.text.value;
+    if (!message.trim() || this.controller) return;
     const origin = { requestedAt: Date.now(), page: this.host.focus() };
     const input = this.focusInput();
     const focus = input && buildFocus({ ...input, ...(input.id ? { label: input.label ?? this.titles.get(input.id) } : {}) });
     const personal = this.personalContext;
     await this.start();
     if (!this.conversation) return;
-    const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message,
+    const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message, workbench_passages: true,
       ...(focus ? { focus } : {}), ...personal };
     if (personal && personal === this.personalContext) {
       this.personalContext = undefined;
@@ -423,13 +422,13 @@ export class MainDock {
 
   /** 执行一个展示动作。面板在这里画；跳转与高亮交给工作台。 */
   private act(action: WorkbenchAction, where: HTMLElement, origin?: { requestedAt: number; page: FocusInput }): void {
-    if (action.action === "show") { void this.show(action.panel); return; }
-    if (action.action === "clear") { this.closePanel(); return; }
+    if (action.action === "show") { void this.renderer.show(action.panel); return; }
+    if (action.action === "clear") { this.renderer.close(); return; }
     const current = this.host.focus();
     if (action.action === "navigate" && current.section === action.section && current.id === action.target?.id) return;
     const moved = action.action === "navigate" && origin && (current.section !== origin.page.section || current.id !== origin.page.id);
     const outcome = moved ? "deferred" : this.host.apply(action, origin?.requestedAt);
-    if (outcome === "applied" && action.action === "navigate") this.closePanel();
+    if (outcome === "applied" && action.action === "navigate") this.renderer.close();
     if (outcome === "deferred" && action.action === "navigate") {
       const [section, id] = navigateRoute(action);
       where.append(h("button", { type: "button", class: "btn btn-small take-me", onclick: (event: Event) => {
@@ -438,46 +437,4 @@ export class MainDock {
     }
   }
 
-  private closePanel(): void { this.panelGeneration++; clear(this.panel); this.panel.hidden = true; this.host.clearHighlights(); }
-
-  private async show(panel: WorkbenchPanel): Promise<void> {
-    const generation = ++this.panelGeneration;
-    const current = () => !this.disposed && generation === this.panelGeneration;
-    const close = h("button", { type: "button", class: "icon-btn", "aria-label": t("Close"), onclick: () => this.closePanel() }, icon("close"));
-    const body = h("div", { class: "dock-panel-body" });
-    const heading = panel.kind === "dependency_graph" ? t("Dependency graph") : panel.title ?? (panel.kind === "search" ? t("Search results") : t("Related"));
-    clear(this.panel, h("div", { class: "dock-panel-head" }, h("strong", {}, heading), close), body);
-    this.panel.hidden = false;
-    if (panel.kind === "search") {
-      clear(body, ...panel.results.map(result => {
-        let host = result.url; try { host = new URL(result.url).host; } catch { /* 显示原文 */ }
-        return h("a", { class: "panel-card", href: result.url, target: "_blank", rel: "noopener noreferrer" },
-          h("strong", {}, result.title), h("span", { class: "muted" }, host), result.snippet && h("span", {}, result.snippet));
-      }));
-      return;
-    }
-    if (panel.kind === "refs") {
-      const rows = panel.refs.map(ref => {
-        const label = h("span", {}, ref.label ?? ref.id);
-        void this.title(ref.id).then(title => { if (current() && title) label.textContent = title; });
-        return h("button", { type: "button", class: "panel-card", onclick: () => void openResource(this.client, this.host.navigate, ref.id) }, label);
-      });
-      clear(body, ...rows);
-      return;
-    }
-    clear(body, h("p", { class: "muted" }, t("Loading…")));
-    try {
-      const all = await this.client.workTasks();
-      if (!current()) return;
-      const tasks = all.filter(task => task.project === panel.project.id);
-      const open = tasks.filter(task => task.outcome === "open");
-      if (!open.length) { clear(body, h("p", { class: "muted" }, t("No unfinished tasks to draw."))); return; }
-      if (open.length > MAX_TASK_NODES) { clear(body, h("p", { class: "muted" }, t("This project has {0} unfinished tasks — too many for a readable graph. Use the list instead.", open.length))); return; }
-      const { nodes, edges } = taskGraph(tasks, all, (task: WorkTask) => {
-        const group = turnGroup(task);
-        return { state: group, sub: group === "blocked" ? t("Waiting on {0}", task.blocked_by!.length) : group === "todo" ? t("Ready to start") : turnText(task) };
-      });
-      clear(body, dependencyGraph(nodes, edges, id => this.host.navigate("work", id)));
-    } catch (cause) { if (current()) clear(body, failure(errorText(cause))); }
-  }
 }

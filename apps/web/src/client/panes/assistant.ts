@@ -95,7 +95,7 @@ export class AssistantPane {
       this.updateComposer();
       if (ready && !this.sending && this.serverRunning) void this.refresh();
       if (ready && !this.sending && this.firstNativeSend?.conversation === this.current && this.firstNativeSend) {
-        const unchanged = this.text.value.trim() === this.firstNativeSend.message;
+        const unchanged = this.text.value === this.firstNativeSend.message;
         this.firstNativeSend = undefined;
         if (unchanged) void this.submit();
       }
@@ -124,7 +124,7 @@ export class AssistantPane {
         h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Conversations"), onclick: () => this.layout.classList.toggle("show-side") }, icon("assistant")),
         h("h1", { class: "bar-title" }, t("Assistant")),
         h("div", { class: "segmented", role: "group", "aria-label": t("View") }, this.segChat, this.segMemory),
-        h("span", { class: "bar-spacer" }),
+        h("span", { class: "bar-spacer" }), this.exportButton,
         h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: () => void this.refresh() }, icon("refresh"))),
       this.layout);
     this.restoreDraft();
@@ -307,6 +307,7 @@ export class AssistantPane {
     if (this.sending || mode === this.mode) return;
     this.captureDraft();
     this.mode = mode;
+    this.markCurrent();
     this.segChat.setAttribute("aria-pressed", String(mode === "chat"));
     this.segMemory.setAttribute("aria-pressed", String(mode === "memory"));
     this.generation++;
@@ -319,10 +320,26 @@ export class AssistantPane {
     else this.showWelcome();
   }
 
+  private readonly exportButton = h("button", { type: "button", class: "icon-btn", hidden: true,
+    title: t("Export conversation metrics"), "aria-label": t("Export conversation metrics"), onclick: () => void this.exportEvaluation() }, icon("download"));
+
   private markCurrent(): void {
+    this.exportButton.hidden = !this.current || this.mode !== "chat";
     this.conversations.querySelectorAll<HTMLElement>("[data-id]").forEach(el => el.classList.toggle("is-selected", el.dataset.id === this.current));
   }
 
+  private async exportEvaluation(): Promise<void> {
+    const conversation = this.current;
+    if (!conversation) return;
+    try {
+      const { rows, ...manifest } = await this.client.conversationEvaluation(conversation);
+      if (!this.active || conversation !== this.current) return;
+      const jsonl = [JSON.stringify({ ...manifest, count: rows.length }), ...rows.map(row => JSON.stringify(row))].join("\n") + "\n";
+      const url = URL.createObjectURL(new Blob([jsonl], { type: "application/x-ndjson" }));
+      h("a", { href: url, download: "lumio-evaluation.jsonl" }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) { if (this.active) toast(errorText(cause), "error"); }
+  }
   private async loadConversations(): Promise<AssistantConversation[]> {
     try {
       const conversations = (await this.client.conversations()).slice().sort((a, b) => b.updated.localeCompare(a.updated));
@@ -504,7 +521,7 @@ export class AssistantPane {
         this.nativeCreate = undefined;
         this.current = session.conversation;
         this.boundProfile = selected.id;
-        if (session.connection_auth) this.firstNativeSend = { conversation: session.conversation, message: this.text.value.trim() };
+        if (session.connection_auth) this.firstNativeSend = { conversation: session.conversation, message: this.text.value };
         this.native.bind(session.id);
         this.renderProfiles();
         this.captureDraft();
@@ -525,7 +542,7 @@ export class AssistantPane {
       if (!this.active || generation !== this.generation) return;
     }
     const input: Omit<AssistantChatRequest, "request_id"> = {
-      ...(useDefault ? {} : { profile: selected.id }), conversation, message: this.text.value.trim(),
+      ...(useDefault ? {} : { profile: selected.id }), conversation, message: this.text.value,
       ...(selected.engine === "codex" ? this.native.settings() : {
         ...(this.apiModel.value && this.apiModel.value !== selected.model ? { model: this.apiModel.value } : {}),
         ...(this.apiEffort.value ? { effort: this.apiEffort.value } : {}),

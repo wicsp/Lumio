@@ -60,6 +60,19 @@ export const AssistantTurn = z.strictObject({
   idea: idOf("idea").optional().describe("已保存的语音想法（ADR 0074）"),
 });
 
+/** Owner-selected conversation metadata. Turn numbers only correlate inside this export. */
+export const AssistantEvaluation = z.strictObject({
+  format: z.literal("lumio.assistant-evaluation"), version: z.literal(1),
+  fields: z.record(z.string(), z.string()),
+  rows: z.array(z.strictObject({
+    turn: z.number().int().positive(), step: z.number().int().nonnegative().nullable(),
+    status: TurnStatus, duration_ms: z.number().nonnegative().nullable(),
+    requested_model: z.string().nullable(), requested_effort: z.string().nullable(),
+    effective_model: z.null(), effective_effort: z.null(), cost: z.null(),
+  })),
+});
+export type AssistantEvaluation = z.infer<typeof AssistantEvaluation>;
+
 export const ToolCallStatus = z.enum(["prepared", "running", "succeeded", "failed", "unknown"]);
 
 /** 一次工具调用。同一个轮次可以有多个工具调用（并行或顺序）。 */
@@ -179,6 +192,7 @@ export const AssistantChatRequest = z.strictObject({
   request_id: RequestId,
   conversation: idOf("conv").optional().describe("缺省时创建新对话"),
   message: z.string().min(1).describe("用户输入"),
+  workbench_passages: z.literal(true).optional().describe("本客户端支持带版本与行号的证据面板"),
   profile: idOf("aip").optional(),
   effort: z.string().min(1).max(32).optional(),
   model: z.string().min(1).optional().describe("指定模型；缺省由应用决定"),

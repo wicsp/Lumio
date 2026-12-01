@@ -379,6 +379,8 @@ export class KnowledgePane {
     if (material && this.navigate && id && !note.note.path.startsWith("life/"))
       items.push({ value: "task", label: t("Create task from source"), icon: icon("plus"),
         run: () => this.navigate?.("work", "tasks", sourceTaskIntent([{ module: "knowledge", id, label: note.note.title.slice(0, 200) }])) });
+    if (id && editableId(note.note)) items.push({ value: "history", label: t("My saved edits"), icon: icon("file"),
+      run: () => void this.showEditHistory(id) });
     if (material) items.push({ value: "original", label: t("View archived text"), icon: icon("file"), run: () => void this.showOriginal(note) });
     if (this.editor && matchMedia("(max-width: 860px)").matches)
       items.push({ value: "related", label: t("Related notes"), icon: icon("knowledge"), run: () => {
@@ -421,6 +423,27 @@ export class KnowledgePane {
     } catch (cause) {
       if (this.active && generation === this.generation && dialog.open) clear(body, failure(errorText(cause)));
     }
+  }
+  private async showEditHistory(id: string): Promise<void> {
+    const generation = this.generation;
+    const body = h("div", {}, loading());
+    const dialog = openDialog(t("My saved edits"), body, [], { wide: true });
+    const load = async (cursor?: number) => {
+      clear(body, loading());
+      try {
+        const page = await this.client.knowledgeEditHistory(id, cursor);
+        if (!dialog.open || !this.active || generation !== this.generation) return;
+        if (!page.change) { clear(body, h("p", {}, t("No recorded edits yet."))); return; }
+        const { saved_at, before, after } = page.change;
+        clear(body, h("time", { datetime: saved_at }, new Date(saved_at).toLocaleString()),
+          ...([[t("Before this edit"), before], [t("After this edit"), after]] as const).map(([label, saved]) =>
+            h("section", {}, h("h3", {}, label), h("strong", {}, saved.title), h("pre", { class: "revision-text" }, saved.body))),
+          page.older_than && h("button", { class: "btn btn-small", onclick: () => void load(page.older_than) }, t("Earlier edit")));
+      } catch (cause) {
+        if (dialog.open && this.active && generation === this.generation) clear(body, failure(errorText(cause)));
+      }
+    };
+    await load();
   }
   private async copyId(id: string): Promise<void> {
     try {

@@ -4,9 +4,9 @@ import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lu
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
-import { AssistantMain, AssistantMainEnsure, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs } from "@lumio/schema";
+import { AssistantEvaluation, AssistantMain, AssistantMainEnsure, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
-import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
+import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
 import { ExecutionTarget, ExecutionTargetListArgs } from "@lumio/schema";
 import { AssistantMessagePage, AssistantMessagePageQuery } from "@lumio/schema";
@@ -187,6 +187,10 @@ export function createClient(options: { url: string; token?: string; language?: 
       body.set("image", file);
       return request("/v2/knowledge/notes/" + encodeURIComponent(validate(Id, id)) + "/images", {}, ImageUploadResult, body, "POST", signal);
     },
+    knowledgeEditHistory(id: string, olderThan?: number) {
+      const cursor = olderThan === undefined ? "" : "?" + new URLSearchParams({ older_than: String(olderThan) });
+      return request(`/v2/knowledge/notes/${encodeURIComponent(validate(Id, id))}/history${cursor}`, {}, KnowledgeEditHistory);
+    },
     knowledgeDocument(id: string) { return request(`/v2/knowledge/notes/${encodeURIComponent(validate(Id, id))}/document`, {}, KnowledgeDocument); },
     // 删除与回收站（ADR 0038）：只有人可用。任务与项目的删除走 workCommand。
     deleteNote(id: string, input: KnowledgeDeleteRequest) { return request(`/v2/knowledge/notes/${encodeURIComponent(validate(Id, id))}`, {}, TrashResult, validate(KnowledgeDeleteRequest, input), "DELETE"); },
@@ -297,6 +301,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
     assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input), undefined, undefined, { "X-Lumio-Personal-Receipts": "1" }); },
     conversations() { return request("/v2/assistant/conversations", {}, AssistantConversation.array()); },
+    conversationEvaluation(id: string) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}/evaluation`, {}, AssistantEvaluation); },
     conversation(id: string) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}`, {}, AssistantConversationDetail); },
     conversationMessages(id: string, query: AssistantMessagePageQuery = {}) {
       const { limit, before } = validate(AssistantMessagePageQuery, query);

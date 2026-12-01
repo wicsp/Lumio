@@ -3,7 +3,8 @@ import {
   type KnowledgeDeleteRequest, type TrashListArgs,
 } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
-import { KnowledgeTrashFiles, type NoteTrashMove, type SqliteWorkStore, type SqliteAssistantStore } from "@lumio/storage";
+import { realpath } from "node:fs/promises";
+import { KnowledgeEditingStore, KnowledgeTrashFiles, type NoteTrashMove, type SqliteWorkStore, type SqliteAssistantStore } from "@lumio/storage";
 import type { WorkService } from "@lumio/work";
 import type { AssistantService } from "@lumio/assistant";
 import type { HubStore, Identity } from "./store.ts";
@@ -56,7 +57,7 @@ export class Trash {
   private timer?: ReturnType<typeof setInterval>;
   private sweeping?: Promise<void>;
 
-  constructor(config: HubConfig, private readonly store: HubStore, private readonly modules: TrashModules,
+  constructor(private readonly config: HubConfig, private readonly store: HubStore, private readonly modules: TrashModules,
     private readonly exclusive: <T>(action: () => Promise<T>) => Promise<T>, private readonly now: () => Date,
     private readonly issue: (path: string, message: string) => void, private readonly captures?: CaptureTrash) {
     if (config.vault) this.files = new KnowledgeTrashFiles(config.vault, { stateDir: config.stateDir });
@@ -250,7 +251,9 @@ export class Trash {
       }
       this.store.db.query("UPDATE knowledge_trash_pending SET record=? WHERE id=?").run(JSON.stringify({ ...journal, applied: true }), item.id);
     }
+    const purgeRoot = change === "purge" ? await realpath(this.config.vault) : undefined;
     this.store.db.transaction(() => {
+      if (purgeRoot) KnowledgeEditingStore.purgeHistory(this.store.db, purgeRoot, item.id);
       if (change === "delete-note") {
         this.store.db.query("INSERT INTO knowledge_trash VALUES (?,?,?)").run(item.id, move.to!, JSON.stringify(item));
         if (companions.length) this.store.db.query("INSERT INTO knowledge_trash_companions VALUES (?,?)").run(item.id, JSON.stringify(companions));

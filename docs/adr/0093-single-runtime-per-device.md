@@ -1,6 +1,6 @@
 # 0093 一台设备配对一个 Runtime
 
-- 状态：Proposed
+- 状态：Accepted（2026-12-01，项目所有者批准实施）
 - 日期：2026-11-30
 - 领域：Execution、Hub、项目授权
 - 涉及的现行决定：[0090 项目操作批准](0090-project-operation-approval.md)、[0091 受管 Git 交付](0091-managed-project-git-delivery.md)、[0092 网页开通](0092-browser-managed-delivery-setup.md) 的设备准备部分

@@ -242,7 +242,7 @@ enum Connection: Equatable {
                 var transcript = "", speechFailure = problem
                 if let speech {
                     panel.show("正在识别…", seconds: nil)
-                    do { transcript = try await speech.finalText().trimmingCharacters(in: .whitespacesAndNewlines) }
+                    do { transcript = try await speech.finalText() }
                     catch { speechFailure = error.localizedDescription }
                 }
                 try Task.checkCancellation()
@@ -250,7 +250,7 @@ enum Connection: Equatable {
                 let attachmentNote = omittedPage ? "\nHub 未接受网页正文，已上传截图" : ""
                 uploaded = glance
                 try Task.checkCancellation()
-                if transcript.isEmpty {
+                if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let saved = try await hub.save(glance, waitForPage: page != nil)
                     savedCaptureTitle = saved.title
                     let note = speechFailure.map { "\n语音不可用 · \($0)" } ?? ""
