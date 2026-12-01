@@ -397,7 +397,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       const commandDecision = decision = decide(identity.actor, { operation: route.operation, command: operation.op, args: operation.args });
       if (commandDecision.result === "needs_approval" && route.operation === "work.command") {
         const value = modules.workCommands.execute(WorkCommandRequest.parse(body), identity);
-        audited = true; return respond(value, 202);
+        audited = true; return respond(value, value.kind === "proposal" ? 202 : 200);
       }
       if (commandDecision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: commandDecision.result === "deny" ? commandDecision.reason : msg("v2.approval_required") });
       // These Work commands already have an HTTP path with its own transactional audit.

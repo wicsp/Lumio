@@ -178,3 +178,89 @@ for (const to of ["human", "external", "nobody"] as const) test(`a human hand to
   if (result.kind !== "task") throw new Error("Expected task");
   expect(hub.modules.work.detail(task.id).turns.at(-1)).toMatchObject({ by: hub.store.authenticate(`Bearer ${human}`)!.actor.id, to: result.task.turn });
 });
+
+test("project grants allow one level of Lumio helpers on a trusted device, including parallel siblings", async () => {
+  const device = hub.store.runtimes(now)[0]!.actor;
+  hub.store.agentConcurrency.update(hub.store.actors().find(actor => actor.role === "human")!.id,
+    { target: { kind: "default", engine: "pi" }, group: null, max_concurrent: 3 });
+  const limits = { targets: [{ runtime: device, target: "pi@server" }], max_jobs: 2, max_minutes: 12, gpu_ids: [0], max_gpu_minutes: 6 };
+  const created = await command("work.project.create", { title: "Synthetic experiment", workdir: "/synthetic/experiment", max_concurrent: 3, helpers: limits });
+  if (created.kind !== "project") throw new Error("Expected project");
+  const project = created.project;
+  async function child(title: string, token: string, parent?: string) {
+    const result = await command("work.task.create", { project: project.id, title, parent, timeout_minutes: 6 }, token);
+    if (result.kind !== "task") throw new Error("Expected task");
+    return result.task;
+  }
+  const root = await child("Plan experiment", human);
+  const parent = await command("work.task.dispatch", { task: root.id, to: "pi@server" });
+  if (parent.kind !== "job") throw new Error("Expected root job");
+  const access = (await delivery()).access![0]!;
+  await ack(parent.job);
+  const raw = (op: string, args: object, token: string, id = crypto.randomUUID() as string) =>
+    api("/v2/work/commands", { request_id: id, operation: { op, args } }, token);
+  const dispatch = (task: string, token: string, id?: string) => raw("work.task.dispatch", { task, to: "pi@server" }, token, id);
+  const unrelated = await child("Owner-created task", human, root.id);
+  expect((await dispatch(unrelated.id, access.token)).status).toBe(202);
+  expect((await raw("work.project.update", { project: project.id, expected_revision: project.revision, patch: { helpers: null } }, access.token)).status).toBe(403);
+  const a = await child("Prepare a table", access.token, root.id), b = await child("Check device", access.token, root.id);
+  const c = await child("Try another run", access.token, root.id);
+  const request = crypto.randomUUID();
+  const [left, right] = await Promise.all([dispatch(a.id, access.token, request), dispatch(b.id, access.token)]);
+  expect([left.status, right.status]).toEqual([200, 200]);
+  const first = WorkCommandResult.parse(await left.json()), second = WorkCommandResult.parse(await right.json());
+  if (first.kind !== "job" || second.kind !== "job") throw new Error("Expected helper jobs");
+  expect(first.job.spec).toMatchObject({ gpus: [], timeout_seconds: 360, runtime: device });
+  expect(WorkCommandResult.parse(await (await dispatch(a.id, access.token, request)).json())).toEqual(first);
+  expect((await dispatch(c.id, access.token)).status).toBe(202);
+  expect(RuntimeSync.parse(await (await api("/v1/runtime/sync", heartbeat, runtime)).json()).jobs).toEqual([]);
+  const helpers = await delivery();
+  const helper = helpers.access!.find(item => item.job === first.job.spec.id)!;
+  await ack(first.job);
+  const grandchild = await child("Record observations", helper.token, a.id);
+  for (const task of [grandchild.id, root.id, a.id, c.id]) {
+    const denied = await dispatch(task, helper.token);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: { reason: "helper-cannot-delegate" } });
+  }
+  expect((await raw("work.task.plan.set", { task: grandchild.id, expected_revision: grandchild.revision, plan: null }, helper.token)).status).toBe(403);
+  await command("work.task.comment", { task: a.id, body: "Synthetic sample table" }, helper.token);
+  expect((await api("/v1/runtime/results", { job: first.job.spec.id, lease: first.job.spec.lease, status: "done", finished: now.toISOString(), report: "Synthetic result" }, runtime)).status).toBe(200);
+  expect(hub.modules.work.detail(a.id).comments.some(value => value.body.includes("Synthetic result"))).toBe(true);
+  expect(hub.modules.work.detail(root.id).comments.filter(value => value.body.includes(first.job.spec.id))).toHaveLength(1);
+  expect(hub.modules.work.task(root.id).outcome).toBe("open");
+  await command("work.project.update", { project: project.id, expected_revision: project.revision, patch: { helpers: null } });
+  const after = await delivery();
+  expect(after.jobs.some(job => job.id === second.job.spec.id)).toBe(false);
+  expect(after.cancel).toContain(second.job.spec.id);
+});
+
+test("a manually authorized helper remains one level deep after human handoff to another round", async () => {
+  const { job, task: root } = await round();
+  const rootAccess = (await delivery()).access![0]!;
+  await ack(job);
+  const child = await command("work.task.create", { parent: root.id, title: "Synthetic follow-up" }, rootAccess.token);
+  if (child.kind !== "task") throw new Error("Expected task");
+  const delegate = (task: string, token: string) => api("/v2/work/commands", { request_id: crypto.randomUUID(),
+    operation: { op: "work.task.dispatch", args: { task, to: "pi@server" } } }, token);
+  const asked = await delegate(child.task.id, rootAccess.token);
+  expect(asked.status).toBe(202);
+  const proposal = WorkCommandResult.parse(await asked.json());
+  if (proposal.kind !== "proposal") throw new Error("Expected one-off proposal");
+  expect((await api("/v2/approval/proposals/" + proposal.proposal + "/accept", {})).status).toBe(200);
+  // The coordinator returns its current round. One Pi slot is sufficient to run the helper.
+  expect((await api("/v1/runtime/results", { job: job.spec.id, lease: job.spec.lease, status: "done", finished: now.toISOString(), report: "Awaiting observations" }, runtime)).status).toBe(200);
+  const sync = await delivery();
+  expect(sync.jobs).toHaveLength(1);
+  const helper = sync.jobs[0]!, token = sync.access![0]!.token;
+  expect((await api("/v1/runtime/ack", { accepted: [helper.id] }, runtime)).status).toBe(200);
+  expect((await delegate(root.id, token)).status).toBe(403);
+  const result = { job: helper.id, lease: helper.lease, status: "done", finished: now.toISOString(), report: "Synthetic observations" };
+  for (let replay = 0; replay < 2; replay++) expect((await api("/v1/runtime/results", result, runtime)).status).toBe(200);
+  expect(hub.modules.work.detail(root.id).comments.filter(comment => comment.body.includes(helper.id))).toHaveLength(1);
+  const followup = await command("work.task.dispatch", { task: child.task.id, to: "pi@server" });
+  if (followup.kind !== "job") throw new Error("Expected another human-authorized round");
+  const next = (await delivery()).access![0]!;
+  await ack(followup.job);
+  expect((await delegate(root.id, next.token)).status).toBe(403);
+});

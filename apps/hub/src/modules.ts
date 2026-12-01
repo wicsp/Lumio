@@ -190,8 +190,10 @@ export class BusinessModules {
       installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined,
       process.env.LUMIO_GITHUB_APP_CONFIG_FILE === "/etc/lumio-mio-trial/github-app.json" && config.publicUrl?.startsWith("https://") === true);
     this.hubGitDelivery = new HubGitDelivery(store, this.projectOperations, this.projectDeliverySetup, now, options.githubDeliveryProvider);
-    this.workCommands = new WorkCommands(store, this.work, options.authorize ?? authorize, config.localRuntime, now,
+    this.workCommands = new WorkCommands(store, this.work, this.workStore, options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));
+    store.reconcileHelpers = runtime => this.workCommands.reconcileHelpers(runtime);
+    store.requiresHelperAccess = job => !!store.db.query("SELECT 1 FROM work_helper_runs WHERE job=?").get(job);
     this.resources = new Resources(this, store, config, options.authorize ?? authorize);
     this.capabilities = new Capabilities(this, store, config, options.authorize);
     this.assistantStore = new SqliteAssistantStore(store.db);
@@ -397,6 +399,7 @@ export class BusinessModules {
     }
   }
   runtimeRound(job: Job): void {
+    this.workCommands.settleHelper(job);
     const task = job.spec.source?.task;
     if (task && this.workStore.executions(task).some(execution => execution.job === job.spec.id)) return;
     this.notices.round(job);

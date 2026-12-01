@@ -65,6 +65,15 @@ const RunConfigShape = {
   timeout_minutes: z.number().int().positive().optional().describe("每一轮最长运行时间；缺省用执行器默认值"),
 };
 
+/** Owner opt-in. Reservations are cumulative for the root work across devices and stages. */
+export const ProjectHelperPolicy = z.strictObject({
+  targets: z.array(z.strictObject({ target: AgentTarget.refine(target => target.includes("@")), runtime: idOf("act") })).min(1).max(32),
+  max_jobs: z.number().int().min(1).max(100), max_minutes: z.number().int().min(1).max(10080),
+  gpu_ids: z.array(z.number().int().min(0).max(255)).max(16),
+  max_gpu_minutes: z.number().int().min(0).max(161280),
+}).refine(value => new Set(value.targets.map(value => value.target)).size === value.targets.length && new Set(value.gpu_ids).size === value.gpu_ids.length);
+export type ProjectHelperPolicy = z.infer<typeof ProjectHelperPolicy>;
+
 /** 项目（v2）。 */
 export const WorkProject = z.strictObject({
   schema_version: z.literal(2),
@@ -82,6 +91,7 @@ export const WorkProject = z.strictObject({
   goal: z.string().min(1).optional(),
   repo: z.string().min(1).optional().describe("关联代码仓库的 URL 或路径，只供参考；写进每一轮的输入（ADR 0033）"),
   workdir: z.string().min(1).optional().describe("项目的工作目录：任务没有自己的 workdir 时，委派那一刻用它（ADR 0033）；规则同任务 workdir"),
+  helpers: ProjectHelperPolicy.optional(),
   auto_worktree: z.boolean().optional(),
   worktree_base: GitWorktreeBase.optional(),
   max_concurrent: z.number().int().positive().optional(),
@@ -237,6 +247,7 @@ export const WorkProjectPatch = z
     goal: z.string().min(1).nullable().optional().describe("null：清空"),
     repo: z.string().min(1).nullable().optional().describe("null：清空"),
     workdir: z.string().min(1).nullable().optional().describe("null：清空（ADR 0033）"),
+    helpers: ProjectHelperPolicy.nullable().optional(),
     auto_worktree: z.boolean().nullable().optional(),
     worktree_base: GitWorktreeBase.nullable().optional(),
     max_concurrent: z.number().int().positive().nullable().optional(),
@@ -274,6 +285,7 @@ export const WorkProjectCreate = z.strictObject({
     goal: z.string().min(1).optional(),
     repo: z.string().min(1).optional(),
     workdir: z.string().min(1).optional(),
+    helpers: ProjectHelperPolicy.optional(),
     auto_worktree: z.boolean().optional(),
     worktree_base: GitWorktreeBase.optional(),
     max_concurrent: z.number().int().positive().optional(),

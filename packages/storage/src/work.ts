@@ -101,12 +101,12 @@ export class SqliteWorkStore implements WorkStore {
         status=excluded.status,updated=excluded.updated,tags=excluded.tags,goal=excluded.goal,repo=excluded.repo,workdir=excluded.workdir,default_target=excluded.default_target,default_plan=excluded.default_plan,deadline=excluded.deadline,updated_by=excluded.updated_by`).run(
         value.id, value.title, value.description, value.revision, value.status, value.created, value.updated,
         JSON.stringify(value.tags), value.goal ?? null, value.repo ?? null, value.deadline ?? null, value.created_by, value.updated_by, value.workdir ?? null, value.default_target ?? null, value.default_plan ?? null);
-      const { auto_worktree, worktree_base, max_concurrent } = value;
-      if (auto_worktree === undefined && worktree_base === undefined && max_concurrent === undefined) {
+      const { auto_worktree, worktree_base, max_concurrent, helpers } = value;
+      if (auto_worktree === undefined && worktree_base === undefined && max_concurrent === undefined && helpers === undefined) {
         this.db.query("DELETE FROM work_project_execution WHERE project=?").run(value.id);
       } else {
         this.db.query(`INSERT INTO work_project_execution(project,settings) VALUES(?,?)
-          ON CONFLICT(project) DO UPDATE SET settings=excluded.settings`).run(value.id, JSON.stringify({ auto_worktree, worktree_base, max_concurrent }));
+          ON CONFLICT(project) DO UPDATE SET settings=excluded.settings`).run(value.id, JSON.stringify({ auto_worktree, worktree_base, max_concurrent, helpers }));
       }
     });
   }
