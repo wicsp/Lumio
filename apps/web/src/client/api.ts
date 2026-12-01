@@ -2,7 +2,7 @@
  * 浏览器会话（ADR 0026）：请求会话持有令牌；保存与恢复由 App 负责。登出或 401 时中止所有未完成请求。
  */
 import { ApiClientError, createClient } from "@lumio/api-client";
-import { ApiError, PersonalAssistantReceipts, PersonalCommandResult, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalSettings, PersonalView } from "@lumio/schema";
+import { ApiError, PersonalPromotionRequest, PersonalWorkLink, PersonalAssistantReceipts, PersonalCommandResult, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalSettings, PersonalView } from "@lumio/schema";
 import type { AssistantConfigUpdate, AssistantConfigView, AssistantToolCall, SpeechBinding, SpeechBindingUpdate, SpeechVocabulary, SpeechVocabularyUpdate, WorkAttention, PersonalProposalDecision, PersonalTodoStatusCommand } from "@lumio/schema";
 import { acceptLanguage, t } from "./i18n.ts";
 
@@ -45,6 +45,7 @@ export interface HubExtras {
   personalReceipts?(): Promise<ReturnType<typeof PersonalAssistantReceipts.parse>>;
   personalDecide?(request: ReturnType<typeof PersonalProposalDecision.parse>): Promise<PersonalProposal>;
   personalJournal?(request: ReturnType<typeof PersonalJournalCommand.parse>): Promise<PersonalJournalEntry>;
+  personalPromote?(request: ReturnType<typeof PersonalPromotionRequest.parse>): Promise<ReturnType<typeof PersonalWorkLink.parse>>;
   personalTodoStatus?(request: ReturnType<typeof PersonalTodoStatusCommand.parse>): Promise<ReturnType<typeof PersonalCommandResult.parse>>;
   /** 语音（ADR 0055）：旧 Hub 没有这些接口时 speechBindings 返回 []，界面不显示麦克风。 */
   speechBindings(): Promise<SpeechBinding[]>;
@@ -93,7 +94,7 @@ export function createSession(token: string | undefined, onUnauthorized: () => v
   const hub: HubExtras = {
     ai:client,
     health,
-    personalView: () => jsonRequest("/v2/personal").then(PersonalView.parse).catch(cause => {
+    personalView: () => jsonRequest("/v2/personal?work_links=1").then(PersonalView.parse).catch(cause => {
       if (missing(cause)) return undefined;
       throw cause;
     }),
@@ -108,6 +109,7 @@ export function createSession(token: string | undefined, onUnauthorized: () => v
     }),
     personalDecide: request => jsonRequest("/v2/personal/decisions", "POST", request).then(PersonalProposal.parse),
     personalJournal: request => jsonRequest("/v2/personal/journal", "POST", request).then(PersonalJournalEntry.parse),
+    personalPromote: request => jsonRequest("/v2/personal/work", "POST", request).then(PersonalWorkLink.parse),
     personalTodoStatus: request => jsonRequest("/v2/personal/todo-status", "POST", request).then(PersonalCommandResult.parse),
     attention: () => client.workAttention().catch((cause: unknown) => { if (missing(cause)) return undefined; throw cause; }),
     assistantConfig: () => client.assistantConfig(),

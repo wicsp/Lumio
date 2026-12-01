@@ -7,6 +7,11 @@ export type Lang = "en" | "zh";
 const KEY = "lumio.web.lang";
 
 export const ZH: Record<string, string> = {
+  "Create project task": "转为项目任务",
+  "Open project task": "打开项目任务",
+  "Choose a project": "选择项目",
+  "Summary shared with the project": "共享给项目的摘要",
+  "Create a project first.": "请先创建一个项目。",
   "Saved sources": "收藏",
   "Runs and routines": "运行与例行",
   "Source: {0}": "来源：{0}",

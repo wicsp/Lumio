@@ -5,7 +5,7 @@ import { PersonalCommands, PersonalSync, type PersonalCollection, type PersonalS
 import {
   PERSONAL_CAPABILITIES, PersonalEvent, PersonalSettings,
   PersonalEventListArgs, PersonalJournalEntry, PersonalJournalCommand, PersonalJournalListArgs, PersonalProposal, PersonalProposalDecision, PersonalTodo,
-  PersonalTodoListArgs, PersonalTodoStatusCommand, PersonalView, PersonalWriteOperation, idOf,
+  PersonalPromotionRequest, PersonalWorkLink, PersonalTodoListArgs, PersonalTodoStatusCommand, PersonalView, PersonalWriteOperation, idOf,
   type AssistantChatRequest, type PersonalAssistantReceipt, type PersonalChatRequest, type PersonalChatResult, type PersonalDateTime,
 } from "@lumio/schema";
 import { SqlitePersonalStore } from "@lumio/storage";
@@ -71,12 +71,16 @@ export class Personal {
   private writeOffset = 0;
   private refreshTodoBaseline: boolean;
 
-  constructor(db: Database, private readonly config: Config, private readonly modelReady: () => boolean,
+  constructor(private readonly db: Database, private readonly config: Config, private readonly modelReady: () => boolean,
     private readonly taskExists: (id: string) => boolean, private readonly now: () => Date,
     private readonly signal: AbortSignal) {
     this.owner = config.owner;
     this.scope = { owner: config.owner, connection: config.connection };
     this.store = new SqlitePersonalStore(db);
+    db.exec(`CREATE TABLE IF NOT EXISTS personal_work_links(
+      owner TEXT NOT NULL, connection TEXT NOT NULL, todo TEXT NOT NULL, task TEXT NOT NULL,
+      request TEXT NOT NULL, digest TEXT NOT NULL, project TEXT NOT NULL, summary TEXT NOT NULL,
+      PRIMARY KEY(owner,connection,todo), UNIQUE(owner,connection,request))`);
     // Cached projections may predate support for alarms on otherwise editable to-dos.
     this.refreshTodoBaseline = this.todos().some(todo => todo.read_only);
     const id = (prefix: "pev" | "ptd" | "jrn") => this.id(prefix);
@@ -153,13 +157,41 @@ export class Personal {
       ? { ...proposal, status: "expired" } : proposal;
   }
 
-  view() {
+  promote(raw: unknown, create: (project: string, title: string) => string) {
+    const parsed = PersonalPromotionRequest.safeParse(raw);
+    if (!parsed.success) throw failure("INVALID", "invalid_reference");
+    const { todo, expected_revision, project, summary, request_id } = parsed.data;
+    const digest = fingerprint(parsed.data);
+    const { owner, connection } = this.scope;
+    return this.db.transaction(() => {
+      const rows = this.db.query<{ todo: string; task: string; request: string; digest: string; project: string; summary: string }, string[]>(
+        "SELECT todo,task,request,digest,project,summary FROM personal_work_links WHERE owner=? AND connection=? AND (todo=? OR request=?)"
+      ).all(owner, connection, todo, request_id);
+      if (rows.length) {
+        const row = rows[0]!;
+        if (rows.length !== 1 || row.todo !== todo || row.project !== project || row.summary !== summary
+          || row.request === request_id && row.digest !== digest) throw failure("CONFLICT", "promotion_changed");
+        return PersonalWorkLink.parse({ todo, task: row.task });
+      }
+      const item = this.todos().find(item => item.id === todo);
+      if (!item) throw failure("NOT_FOUND", "invalid_reference");
+      if (item.revision !== expected_revision) throw failure("CONFLICT", "promotion_changed");
+      const task = create(project, summary);
+      this.db.query("INSERT INTO personal_work_links(owner,connection,todo,task,request,digest,project,summary) VALUES(?,?,?,?,?,?,?,?)")
+        .run(owner, connection, todo, task, request_id, digest, project, summary);
+      return PersonalWorkLink.parse({ todo, task });
+    }).immediate();
+  }
+
+  view(withWork = false) {
     const timezone = this.config.timezone;
     const today = day(this.now().toISOString(), timezone);
     const end = bump(today, 7);
     const iso = (date: string) => new Date(localInstant(Date.parse(date), timezone)).toISOString();
     return PersonalView.parse({
       timezone, model_ready: this.modelReady(), sync_ok: this.syncOk,
+      ...(withWork ? { work_links: this.db.query<{ todo: string; task: string }, [string,string]>(
+        "SELECT todo,task FROM personal_work_links WHERE owner=? AND connection=? ORDER BY todo").all(this.owner, this.scope.connection) } : {}),
       events: this.listEvents({ start: iso(today), end: iso(end), timezone }).slice(0, 100).map(item => item.event),
       todos: this.todos().sort((a, b) => Number(a.status === "completed") - Number(b.status === "completed") ||
         (a.due ? dateOf(a.due, timezone) : "9999").localeCompare(b.due ? dateOf(b.due, timezone) : "9999")).slice(0, 100),

@@ -31,6 +31,7 @@ export const V2_ROUTES = [
   { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/decisions$/, path: "/v2/personal/decisions" },
   { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/todo-status$/, path: "/v2/personal/todo-status" },
   { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/journal$/, path: "/v2/personal/journal" },
+  { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/work$/, path: "/v2/personal/work" },
   ...GLANCE_ROUTES,
   ...IMAGE_HOSTING_ROUTES,
   { operation: "security.review", method: "POST", pattern: /^\/v2\/security\/review$/, path: "/v2/security/review" },
@@ -177,10 +178,17 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         throw new HubError("NOT_FOUND", { key: "personal.unavailable", args: [] });
       }
       const response = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
-      if (route.path === "/v2/personal") return response(personal.view());
+      if (route.path === "/v2/personal") return response(personal.view(new URL(request.url).searchParams.get("work_links") === "1"));
       if (route.path === "/v2/personal/receipts") return response(personal.recentAutomaticReceipts());
       if (route.path === "/v2/personal/settings" && request.method === "GET") return response(personal.settings());
       const body = await json(request);
+      if (route.path === "/v2/personal/work") return response(personal.promote(body, (project, title) => {
+        const result = modules.workCommands.execute({ request_id: crypto.randomUUID(), operation: {
+          op: "work.task.create", args: { project, title },
+        } }, identity);
+        if (result.kind !== "task") throw new HubError("CONFLICT", { key: "personal.promotion_changed", args: [] });
+        return result.task.id;
+      }));
       if (route.path === "/v2/personal/settings") return response(personal.setSettings(body));
       if (route.path === "/v2/personal/chat") {
         const input = PersonalChatRequest.parse(body);
