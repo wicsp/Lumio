@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AssistantChatRequest, CaptureCreate, ClientJoinRequest, IPhoneShortcutPairing, GLANCE_LIMITS, GlanceCreate, RequestId } from "@lumio/schema";
 import { toPlist } from "../src/plist.ts";
-import { askShortcut, processShortcut, saveShortcut, CONFIG_PATH, PAIR_SHORTCUT_NAME, SHORTCUT_REVISION } from "../src/shortcuts.ts";
+import { askShortcut, saveShortcut, CONFIG_PATH, PAIR_SHORTCUT_NAME } from "../src/shortcuts.ts";
 import type { Action, Workflow } from "../src/workflow.ts";
 
 /**
@@ -195,8 +195,8 @@ function checkGlance(request: Request) {
 }
 
 describe("iPhone 快捷指令", () => {
-  test("收藏并处理：把已收藏的通知送到主对话并呈现回执", () => {
-    const { requests, shown } = run(processShortcut(), { personalSummary: "组会 · 待日历同步" });
+  test("收藏：把已收藏的通知送到主对话并呈现回执", () => {
+    const { requests, shown } = run(saveShortcut(), { personalSummary: "组会 · 待日历同步" });
     expect(requests.map(request => new URL(request.url).pathname)).toEqual([
       "/v2/glances", "/v2/inbox/captures", "/v2/assistant/main", "/v2/assistant/chat",
     ]);
@@ -204,14 +204,17 @@ describe("iPhone 快捷指令", () => {
       request_id: `capture-${IDS.capture}`, conversation: IDS.conversation, glance: IDS.glance, capture: IDS.capture,
     });
     expect(requests[3]!.headers["X-Lumio-Personal-Receipts"]).toBe("1");
-    expect(shown).toEqual(["合成回答\n\n组会 · 待日历同步"]);
-    expect(run(processShortcut(), { chatMode: "reply-error" }).shown).toEqual(["已收藏\n\n合成模型错误"]);
+    expect(shown).toEqual(["组会 · 待日历同步"]);
+    expect(run(saveShortcut(), { chatMode: "reply-error" }).shown).toEqual(["已收藏\n\n合成模型错误"]);
   });
   test("收藏：上传所见后用它建捕获", () => {
-    const { requests, notifications } = run(saveShortcut());
-    expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/v2/glances", "/v2/inbox/captures"]);
+    const { requests, notifications, executed, shown } = run(saveShortcut(), { ocr: "合成文章摘录" });
+    expect(executed.filter(action => action === "takescreenshot")).toHaveLength(1);
+    expect(executed).not.toContain("dictatetext");
+    expect(shown).toEqual([]);
+    expect(requests[3]!.body.message).toContain("只保留收藏");
     const meta = checkGlance(requests[0]!);
-    expect(meta.ocr).toEqual([{ text: "合成屏幕文字", box: { x: 0, y: 0, w: 944, h: 2046 } }]);
+    expect(meta.ocr).toEqual([{ text: "合成文章摘录", box: { x: 0, y: 0, w: 944, h: 2046 } }]);
     expect(meta.ocr_engine).toBe("ios-vision@1");
     const capture = CaptureCreate.parse(requests[1]!.body);
     expect(capture).toMatchObject({ channel: "share", glance: IDS.glance });
@@ -348,7 +351,7 @@ describe("iPhone 快捷指令", () => {
   test("两条指令都在编辑页展示版本", () => {
     for (const shortcut of [saveShortcut(), askShortcut()]) {
       expect(shortcut.actions[0]?.WFWorkflowActionIdentifier).toBe("is.workflow.actions.comment");
-      expect(shortcut.actions[0]?.WFWorkflowActionParameters.WFCommentActionText).toBe(`Lumio iPhone · v${SHORTCUT_REVISION}`);
+      expect(shortcut.actions[0]?.WFWorkflowActionParameters.WFCommentActionText).toBe(`Lumio iPhone · v${shortcut.name === PAIR_SHORTCUT_NAME ? 7 : 6}`);
     }
   });
 

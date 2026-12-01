@@ -17,7 +17,6 @@ const SIGNED_BASE = "https://raw.githubusercontent.com/wicsp/Lumio/main/apps/mob
 export const IPHONE_SHORTCUTS = [
   { name: "Lumio 收藏", use: "save" },
   { name: "Lumio 问一问", use: "ask" },
-  { name: "Lumio 收藏并处理", use: "save" },
 ] as const;
 
 export function shortcutInstallUrl(name: string): string {
