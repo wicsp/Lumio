@@ -18,7 +18,8 @@ import { resourceStatusText } from "../resources.ts";
  * 私密内容默认隐藏，需显式打开；关闭时清空已显示的详情并丢弃迟到的私密响应。
  * 旧版任务/项目/例行笔记默认不出现在「全部」里，可在类型菜单中单独查看。
  */
-import { lumioLink, NOTE_TYPES, type NoteDetail, type LinksResult, type SearchResult } from "@lumio/schema";
+import { sourcePassage } from "../workbench-renderer.ts";
+import { ClaimEvidence, lumioLink, NOTE_TYPES, type NoteDetail, type LinksResult, type SearchResult } from "@lumio/schema";
 import { errorText, type Client } from "../api.ts";
 import { append, clear, debounce, empty, failure, h, icon, loading, openDialog, openMenu, placeholder, highlightedText, toast, type MenuItem } from "../dom.ts";
 import { noteGraph } from "../graph/data.ts";
@@ -363,7 +364,7 @@ export class KnowledgePane {
           byline, note.note.citekey && h("span", {}, note.note.citekey)),
         note.note.type === "source" && this.glanceOrigin(note, byline)),
       h("div", { class: "reader-content" }, body),
-      h("footer", { class: "reader-references" }, this.sources(fm.derived_from),
+      h("footer", { class: "reader-references" }, ai && this.evidence(fm.evidence, note.body), this.sources(fm.derived_from),
         h("div", { class: "backlinks" }, ...(links ? linkSections(links) : [])))));
     this.detail.scrollTop = 0;
     this.outlineEntries = () => renderedOutline(this.detail, body); this.outline.refresh();
@@ -457,6 +458,27 @@ export class KnowledgePane {
       toast(t("Couldn't copy ID. Check clipboard permissions and try again."), "error");
     }
   }
+  private evidence(value: unknown, body: string): HTMLElement | undefined {
+    const parsed = ClaimEvidence.safeParse(value);
+    if (!parsed.success) return;
+    const labels = { quotation: t("Quotation"), summary: t("Summary"), inference: t("Inference"), hypothesis: t("Hypothesis") };
+    const claims = parsed.data.filter(item => body.includes(item.claim));
+    if (!claims.length) return;
+    return h("section", { class: "note-sources" }, h("h3", {}, t("Claim evidence")), ...claims.map(item => {
+      const content = h("div", {});
+      let generation = 0;
+      const row = h("details", {}, h("summary", {}, h("strong", {}, labels[item.kind]), " · ", item.claim), content);
+      row.addEventListener("toggle", async () => {
+        const token = ++generation;
+        if (!row.open) { clear(content); return; }
+        clear(content, loading());
+        const sources = await Promise.all(item.sources.map(target => sourcePassage(this.client, target, id => void this.open(id))));
+        if (generation === token && row.open && row.isConnected) clear(content, ...sources);
+      });
+      return row;
+    }));
+  }
+
   /** 来源（derived_from，ADR 0051）：ID 经 Hub 查可见标题，URL 直接打开。 */
   private sources(value: unknown): HTMLElement | undefined {
     const items = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];

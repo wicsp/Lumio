@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DerivedFrom, Id, RequestId, Timestamp, idOf } from "./common.ts";
+import { ClaimEvidence, DerivedFrom, Id, RequestId, Timestamp, idOf } from "./common.ts";
 import { ExecutionRoutineInfo } from "./execution.ts";
 import { ExecutionTarget, ExecutionTargetListArgs, Job, JobStatus } from "./job.ts";
 import { Proposal } from "./proposal.ts";
@@ -64,6 +64,7 @@ const AiNoteSources = z.array(DerivedFrom).max(100).describe("Where this came fr
 export const KnowledgeAiNoteCreateArgs = z.strictObject({
   title: AiNoteTitle,
   body: AiNoteBody,
+  evidence: ClaimEvidence.optional(),
   tags: AiNoteTags.optional(),
   derived_from: AiNoteSources.optional(),
   model: z.string().trim().min(1).max(200).optional().describe("Model that wrote it, if known"),
@@ -74,10 +75,11 @@ export const KnowledgeAiNoteUpdateArgs = z
     expected_revision: KnowledgeRevision.describe("revision from your last read or write; a newer human edit returns CONFLICT"),
     title: AiNoteTitle.optional(),
     body: AiNoteBody.optional(),
+    evidence: ClaimEvidence.optional(),
     tags: AiNoteTags.optional().describe("Replaces all tags"),
     derived_from: AiNoteSources.optional().describe("Replaces all sources"),
   })
-  .refine((args) => args.title !== undefined || args.body !== undefined || args.tags !== undefined || args.derived_from !== undefined, "Nothing to update");
+  .refine((args) => args.title !== undefined || args.body !== undefined || args.tags !== undefined || args.derived_from !== undefined || args.evidence !== undefined, "Nothing to update");
 export const AI_NOTE_CAPABILITY_NAMES = ["knowledge.ainote.create", "knowledge.ainote.update"] as const;
 export const AI_NOTE_SUMMARIES = {
   "knowledge.ainote.create": { en: "Write knowledge as an AI note (one note per topic) when the user asks to record something or a task requires it. You cannot write other note types.", zh: "把知识写成一份 AI 笔记（一件事一份），用于用户要求记下来或任务要求写入时。不能写其他类型的笔记。" },

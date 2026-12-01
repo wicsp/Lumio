@@ -1,4 +1,4 @@
-import { AiNote, KnowledgeAiNoteCreateArgs, KnowledgeCreateRequest, KnowledgeCreateResult, KnowledgeTemplateRequest, KnowledgeTemplateResult, type NoteRef } from "@lumio/schema";
+import { type ClaimEvidence, AiNote, KnowledgeAiNoteCreateArgs, KnowledgeCreateRequest, KnowledgeCreateResult, KnowledgeTemplateRequest, KnowledgeTemplateResult, type NoteRef } from "@lumio/schema";
 import { posix } from "node:path";
 import { CoreError } from "@lumio/foundation";
 import { entityDirectory } from "./layout.ts";
@@ -103,7 +103,8 @@ export function capturedNoteBody(body: string, entityPath: string, aiNotePath: s
 }
 
 /** The current run or message is appended once without changing an explicit source order. */
-export function aiNoteSources(sources: string[] | undefined, currentSource?: string): string[] | undefined {
+export function aiNoteSources(sources: string[] | undefined, currentSource?: string, evidence?: ClaimEvidence): string[] | undefined {
+  if (evidence?.length) sources = [...new Set([...(sources ?? []), ...evidence.flatMap(claim => claim.sources.map(source => source.id))])];
   if (!currentSource || sources?.includes(currentSource)) return sources;
   return [...(sources ?? []), currentSource];
 }
@@ -112,13 +113,15 @@ export function renderAiNote(
   actor: string, args: KnowledgeAiNoteCreateArgs, ctx: FillContext, currentSource?: string,
 ): NewNote & { note: NoteRef } {
   const { title, body, tags, model, derived_from } = args;
-  const sources = aiNoteSources(derived_from, currentSource);
+  const sources = aiNoteSources(derived_from, currentSource, args.evidence);
+  if (args.evidence?.some(item => !body.includes(item.claim))) throw new CoreError("INVALID_METADATA", { key: "create.could_not_generate_valid_idea_metadata", args: [] });
   const id = ctx.newId("ain");
   const timestamp = ctx.now.toISOString();
   const data = {
     id, type: "ai-note", title, created: timestamp, updated: timestamp, generated_by: actor,
     ...(tags !== undefined ? { tags } : {}),
     ...(model !== undefined ? { model } : {}),
+    ...(args.evidence !== undefined ? { evidence: args.evidence } : {}),
     ...(sources !== undefined ? { derived_from: sources } : {}),
   };
   const parsed = AiNote.safeParse(data);

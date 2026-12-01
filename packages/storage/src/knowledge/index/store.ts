@@ -135,6 +135,30 @@ async function openStore(path: string, root: string): Promise<Database> {
   catch (cause) { fresh.close(); throw cause; }
 }
 
+/** Install a connection-local read projection. No vault bytes or existing persistent index format change. */
+function visibleEvidenceNotes(db: Database) {
+  const hidden = db.query<{ path: string }, []>(`
+    WITH RECURSIVE edges(report,source) AS MATERIALIZED (
+      SELECT n.path, json_extract(s.value,'$.id')
+      FROM main.notes n, json_each(n.frontmatter,'$.evidence') e, json_each(e.value,'$.sources') s
+      WHERE n.type='ai-note' AND e.type='object' AND s.type='object'
+    ), hidden(path) AS (
+      SELECT report FROM edges e WHERE
+        (SELECT COUNT(*) FROM main.notes n WHERE n.id=e.source) != 1
+        OR EXISTS(SELECT 1 FROM main.notes n WHERE n.id=e.source AND n.private=1)
+      UNION
+      SELECT e.report FROM hidden h JOIN main.notes n ON n.path=h.path JOIN edges e ON e.source=n.id
+    )
+    SELECT path FROM hidden`).all();
+  if (!hidden.length) return;
+  db.exec("CREATE TEMP TABLE withheld_evidence(path TEXT PRIMARY KEY)");
+  const add = db.query("INSERT INTO withheld_evidence VALUES(?)");
+  for (const row of hidden) add.run(row.path);
+  // All readers, including full-text, embeddings, references and editing, use this same snapshot.
+  db.exec(`CREATE TEMP VIEW notes AS SELECT n.rowid AS rowid,n.* FROM main.notes n
+    WHERE NOT EXISTS(SELECT 1 FROM withheld_evidence w WHERE w.path=n.path)`);
+}
+
 function strings(value: unknown): string {
   return typeof value === "string" ? value : Array.isArray(value) ? value.filter((v) => typeof v === "string").join(" ") : "";
 }
@@ -266,7 +290,7 @@ export async function withIndex<T>(root: string, options: IndexOptions, query: (
       }
       database.query("UPDATE metadata SET updated_at=?").run(new Date().toISOString());
     }).immediate();
-    return query(database);
+    return database.transaction(() => { visibleEvidenceNotes(database); return query(database); })();
   } catch (cause) {
     if (cause instanceof CoreError) throw cause;
     throw new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });
@@ -301,7 +325,7 @@ export async function readIndex<T>(root: string, options: IndexOptions, query: (
     const metadata = db.query<{ version: number; vault: string }, []>("SELECT version,vault FROM metadata").get();
     if (metadata?.version !== VERSION || metadata.vault !== resolve(root)) throw new Error("Index metadata mismatch");
     const database = db;
-    return database.transaction(() => query(database))();
+    return database.transaction(() => { visibleEvidenceNotes(database); return query(database); })();
   } catch (cause) {
     if (cause instanceof CoreError) throw cause;
     throw new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { AI_NOTE_CAPABILITY_NAMES, Id, type KnowledgeAiNoteCommand } from "@lumio/schema";
+import { AI_NOTE_CAPABILITY_NAMES, type ClaimEvidence, Id, type KnowledgeAiNoteCommand } from "@lumio/schema";
 import { CoreError, newId } from "@lumio/foundation";
-import { KnowledgeCreationStore, KnowledgeEditingStore, openVaultGit, updateIndex } from "@lumio/storage";
+import { KnowledgeCreationStore, KnowledgeEditingStore, openVaultGit, readKnowledgeDocument, updateIndex } from "@lumio/storage";
 import type { HubConfig } from "./config.ts";
 import type { HubStore, Identity } from "./store.ts";
 import { HubError } from "./errors.ts";
@@ -18,6 +18,26 @@ export class AiNotes {
     private issue: (path: string, message: string) => void, private now: () => Date) {
     this.creations = new KnowledgeCreationStore(store.db, config.vault);
     this.edits = new KnowledgeEditingStore(store.db, config.vault, { stateDir: config.stateDir });
+  }
+
+  private async validateEvidence(evidence: ClaimEvidence) {
+    const notes = new Map<string, Awaited<ReturnType<typeof readKnowledgeDocument>>>();
+    for (const claim of evidence) {
+      let quoted = false;
+      for (const target of claim.sources) {
+        let doc = notes.get(target.id);
+        if (!doc) {
+          doc = await readKnowledgeDocument(this.config.vault, target.id, { stateDir: this.config.stateDir });
+          notes.set(target.id, doc);
+        }
+        const lines = doc.document.body.split(/\r\n|\r|\n/);
+        if (doc.revision !== target.revision || target.line - 1 + target.count > lines.length)
+          throw new HubError("CONFLICT", { key: "editing.revision_conflict", args: [] });
+        const selection = lines.slice(target.line - 1, target.line - 1 + target.count).join("\n");
+        if (selection.includes(claim.claim)) quoted = true;
+      }
+      if (claim.kind === "quotation" && !quoted) throw new HubError("INVALID", { key: "editing.invalid", args: [] });
+    }
   }
 
   async execute(input: KnowledgeAiNoteCommand, identity: Identity, conversation?: ConversationSource) {
@@ -42,18 +62,25 @@ export class AiNotes {
     };
     try {
       return await this.exclusive(async () => {
+        const evidence = operation.args.evidence ?? [];
+        // Evidence pointers do not grant access. Only public knowledge documents can be cited.
+        const ids = evidence.flatMap(item => item.sources.map(source => source.id));
+        await validateSources(ids);
+        if (operation.op === AI_NOTE_CAPABILITY_NAMES[1] && ids.includes(operation.args.note))
+          throw new HubError("INVALID", { key: "editing.invalid", args: [] });
         const now = this.now();
         const audit = (target: string) => this.store.audit(identity, operation.op, "allow", undefined, `applied:${target}`);
         if (operation.op === AI_NOTE_CAPABILITY_NAMES[0]) {
           await validateSources([...(operation.args.derived_from ?? []), ...(currentSource ? [currentSource] : [])]);
           return this.creations.createAiNote(actor, request_id, operation.args, { now, newId: prefix => newId(prefix, now, randomBytes), tz: "UTC" }, {
+            validateNew: () => this.validateEvidence(evidence),
             finalize: (result, bytes) => finalize(result.note.path, bytes),
             audit: result => audit(result.note.id!),
           }, currentSource);
         }
         assertNoteVisible(this.store.db, operation.args.note);
         return this.edits.updateAiNote(actor, request_id, operation.args, {
-          now, validateSources,
+          now, validateSources, validateNew: () => this.validateEvidence(evidence),
           finalize: (document, bytes, writer) => finalize(document.note.path, bytes, writer),
           audit: (document, writer) => {
             if (writer === actor) audit(document.note.id!);
@@ -74,7 +101,7 @@ export class AiNotes {
   private fileError(cause: CoreError): HubError | undefined {
     if (["REVISION_CONFLICT", "REQUEST_CONFLICT", "NOTE_RECOVERY_CONFLICT", "FILE_EXISTS"].includes(cause.code))
       return new HubError("CONFLICT", { key: "editing.revision_conflict", args: [] }, { reason: cause.code.toLowerCase() });
-    if (["NOTE_NOT_EDITABLE", "UNSAFE_NOTE_PATH", "NOTE_NOT_FOUND", "INVALID_FRONTMATTER", "INVALID_NOTE_DIRECTORY", "NOTE_NOT_CREATED"].includes(cause.code))
+    if (["NOTE_NOT_EDITABLE", "UNSAFE_NOTE_PATH", "NOTE_NOT_FOUND", "INVALID_FRONTMATTER", "INVALID_METADATA", "INVALID_NOTE_DIRECTORY", "NOTE_NOT_CREATED"].includes(cause.code))
       return new HubError("INVALID", { key: "editing.not_editable", args: [] }, { reason: "note_not_editable" });
   }
 }

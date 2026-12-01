@@ -1,4 +1,4 @@
-import { Entity, type KnowledgeContext, type NoteRef, type ReadingStatus } from "@lumio/schema";
+import { type ClaimEvidence, Entity, type KnowledgeContext, type NoteRef, type ReadingStatus } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
 import { parseDocument } from "yaml";
 import { isDeepStrictEqual } from "node:util";
@@ -11,11 +11,21 @@ export function editableMetadata(data: Record<string, unknown>, type: string): b
 export interface KnowledgeMetadataEdits {
     tags?: string[];
     derived_from?: string[];
+    evidence?: ClaimEvidence;
     status?: ReadingStatus;
     model?: string;
 }
 export function editKnowledgeDocument(bytes: Buffer, title: string, body: string, updated: string, metadata: KnowledgeMetadataEdits = {}): Buffer {
     const parsed = parseFrontmatter(bytes), raw = bytes.toString("utf8");
+    if (parsed.data.type === "ai-note") {
+        const previous = parsed.data.evidence;
+        if (metadata.evidence?.some(item => !body.includes(item.claim)))
+            throw new CoreError("INVALID_FRONTMATTER", { key: "frontmatter.could_not_generate_frontmatter", args: [] });
+        if (metadata.evidence === undefined && Array.isArray(previous) && body !== parsed.body.toString("utf8")) {
+            const kept = previous.filter(item => typeof item?.claim === "string" && body.includes(item.claim));
+            if (kept.length !== previous.length) metadata = { ...metadata, evidence: kept };
+        }
+    }
     const fields = Object.entries(metadata).filter(([key, value]) => !isDeepStrictEqual(parsed.data[key], value));
     if (!fields.length && parsed.data.title === title && parsed.body.toString("utf8") === body)
         return bytes;
