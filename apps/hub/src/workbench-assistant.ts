@@ -26,12 +26,17 @@ interface ChatScope {
   workbench?: WorkbenchChat;
 }
 
-function scopedModel(model: AssistantModel & { searchWeb?: SearchWeb }, scope: AsyncLocalStorage<ChatScope>): AssistantModel {
+type SearchableModel = AssistantModel & {
+  searchWeb?(query: string, signal?: AbortSignal, model?: string): ReturnType<SearchWeb>;
+};
+
+function scopedModel(model: SearchableModel, scope: AsyncLocalStorage<ChatScope>): AssistantModel {
   return {
     supportsImages: name => model.supportsImages?.(name) ?? false,
     complete: (input, options) => {
       const chat = scope.getStore();
-      if (chat) chat.searchWeb = model.searchWeb?.bind(model);
+      const searchWeb = model.searchWeb?.bind(model);
+      if (chat) chat.searchWeb = searchWeb && ((query, signal) => searchWeb(query, signal, input.model));
       if (chat?.workbench) {
         const returned = new Map<string, string>();
         for (const message of input.messages) {
