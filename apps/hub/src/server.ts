@@ -99,6 +99,7 @@ async function startHubInstance(config: HubConfig, options: {
   jevFetch?: JevFetch;
   funAsr?: FunAsrOptions;
   githubProjectApp?: GitHubProjectApp;
+  githubDeliveryProvider?: typeof import("@lumio/platform").githubDelivery;
   assistantModel?: AssistantModel;
   assistantTools?: AssistantTool[];
 } = {}) {

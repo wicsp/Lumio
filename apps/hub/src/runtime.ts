@@ -1,4 +1,4 @@
-import { MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
+import { HUB_GIT_DELIVERY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
 import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, JobResult, RuntimeAck, RuntimeHeartbeat, RuntimeInfo, RuntimeRegistration, RuntimeSync, type Job } from "@lumio/schema";
 import { Jobs, type RoutineHooks } from "./jobs.ts";
 import type { authorize } from "./authorize.ts";
@@ -21,9 +21,9 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
     if (operation === "runtime.register") {
       const registration = RuntimeRegistration.safeParse(body);
       if (!registration.success) throw new HubError("INVALID", { key: "runtime.invalid_runtime_registration", args: [] });
-      const supported = features.filter(feature => feature === JOB_ACTIVITY_FEATURE || feature === JOB_ACCOUNT_FEATURE || feature === PROJECT_DELIVERY_SETUP_FEATURE);
+      const supported = features.filter(feature => feature === JOB_ACTIVITY_FEATURE || feature === JOB_ACCOUNT_FEATURE || feature === PROJECT_DELIVERY_SETUP_FEATURE || feature === HUB_GIT_DELIVERY_FEATURE);
       const extensions = ([PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, MANAGED_GIT_FEATURE,
-        PROJECT_DELIVERY_SETUP_FEATURE] as const).filter(feature => features.includes(feature));
+        PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const).filter(feature => features.includes(feature));
       const declared = [...new Set([...(registration.data.features ?? []), ...extensions])];
       const info = store.registerRuntime(identity.actor.id, {
         ...registration.data, ...(declared.length ? { features: declared } : {}),
@@ -47,6 +47,13 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
         throw new HubError("INVALID", { key: "runtime.invalid_job_result", args: [] });
       }
       store.db.transaction(() => {
+        const spec = store.executionStore.get(result.data.job)?.spec;
+        if (spec?.run.kind === "project-operation" && spec.run.registration.hub_delivery &&
+            spec.run.registration.kind === "publish" && result.data.status === "done") {
+          const saved = store.db.query<{ result: string | null }, [string]>("SELECT result FROM hub_git_deliveries WHERE job=?").get(spec.id);
+          if (!saved?.result || saved.result !== JSON.stringify(result.data.project_operation))
+            throw new HubError("CONFLICT", { key: "project-operation.changed", args: [] });
+        }
         jobs.result(identity.actor.id, result.data);
         store.jobActivity.seal(result.data.job);
         store.agentConcurrency.finish(result.data.job);
@@ -62,6 +69,7 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const sync = jobs.sync(identity.actor.id, heartbeat, now, {
         eligible: job => (!job.spec.worktree || runtime?.registration.features?.includes(PROJECT_WORKTREE_FEATURE) === true && features.includes(PROJECT_WORKTREE_FEATURE))
           && (job.spec.run.kind !== "project-operation" || features.includes(PROJECT_OPERATIONS_FEATURE)
+            && (!job.spec.run.registration.hub_delivery || runtime?.registration.features?.includes(HUB_GIT_DELIVERY_FEATURE) === true && features.includes(HUB_GIT_DELIVERY_FEATURE))
             && (!job.spec.run.registration.github_app || runtime?.registration.features?.includes(PROJECT_DELIVERY_SETUP_FEATURE) === true
               && features.includes(PROJECT_DELIVERY_SETUP_FEATURE)))
           && (!job.spec.worktree?.managed_git && !(job.spec.run.kind === "project-operation" && job.spec.run.registration.kind === "publish")

@@ -54,6 +54,7 @@ enum Connection: Equatable {
     private var holdTimer: Task<Void, Never>?
     private var speechProblem: String?
     private var activeHub: Hub?
+    private var githubRegistration: Process?
     private var permissionObserver: NSObjectProtocol?
     private var sound: Bool { !settings.bool(forKey: "mute") }
     private var processSavedCapture: Bool { settings.bool(forKey: "processSavedCapture") }
@@ -170,6 +171,51 @@ enum Connection: Equatable {
         status.button?.toolTip = "Lumio Capture · \(state.title(host: hostLabel))"
         statusLine?.title = state.title(host: hostLabel)
         statusLine?.image = state.badge
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first, let setup = GitHubRegistrationLink(url: url) else { return }
+        if githubRegistration?.isRunning == true {
+            panel.show("注册页面已在浏览器打开")
+            return
+        }
+        if let configured = hub?.origin, configured != setup.hub {
+            panel.show("请使用 Capture 当前配对的 Lumio 地址打开设置")
+            return
+        }
+        let dialog = NSAlert()
+        dialog.messageText = "为 Lumio 注册 GitHub App"
+        dialog.informativeText = "实例 " + setup.hub.absoluteString + "\nGitHub 账户 " + setup.owner
+        dialog.addButton(withTitle: "在浏览器中继续")
+        dialog.addButton(withTitle: "取消")
+        NSApp.activate(ignoringOtherApps: true)
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let fm = FileManager.default
+            let data = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("Lumio Capture/GitHub Setup", isDirectory: true)
+            try fm.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let recovery = data.appendingPathComponent("registration.json")
+            guard let exe = Bundle.main.url(forAuxiliaryExecutable: "lumio-register-github") else {
+                panel.show("请更新 Lumio Capture 后重试"); return
+            }
+            let job = Process()
+            job.executableURL = exe
+            job.arguments = ["--mio", "--hub", setup.hub.absoluteString, "--owner", setup.owner,
+                             "--recovery-file", recovery.path, "--open-browser"]
+            if fm.fileExists(atPath: recovery.path) { job.arguments?.append("--resume") }
+            job.standardOutput = FileHandle.nullDevice
+            job.standardError = FileHandle.nullDevice
+            job.terminationHandler = { [weak self] finished in
+                let success = finished.terminationStatus == 0
+                Task { @MainActor [weak self] in
+                    self?.githubRegistration = nil
+                    self?.panel.show(success ? "GitHub App 已注册，请返回 Lumio 刷新" : "注册未完成。请在能管理此 Hub 的 Mac 上重试。")
+                }
+            }
+            githubRegistration = job
+            try job.run()
+        } catch { githubRegistration = nil; panel.show("无法打开 GitHub App 注册页面") }
     }
 
     @objc private func openLumio() {

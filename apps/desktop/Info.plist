@@ -5,6 +5,11 @@
     <key>CFBundleDisplayName</key><string>Lumio Capture</string>
     <key>CFBundleExecutable</key><string>LumioCapture</string>
     <key>CFBundleIdentifier</key><string>io.lumio.capture</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>io.lumio.capture.registration</string>
+        <key>CFBundleURLSchemes</key><array><string>lumio-capture</string></array>
+    </dict></array>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Lumio Capture</string>
     <key>CFBundlePackageType</key><string>APPL</string>

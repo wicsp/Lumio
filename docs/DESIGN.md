@@ -103,7 +103,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 
 ## 4. 分册
 
-下一版 Agent 工作台的跨模块契约已获批准，涉及原稿修订、证据定位、项目内委派及评估导出。生效范围以各分册现行规则为准。见 [ADR 0094](adr/0094-agent-workbench-contracts.md)。网页可按对话导出评估元数据。
+下一版 Agent 工作台的跨模块契约已获批准，涉及原稿修订、证据定位、项目内委派及评估导出。生效范围以各分册现行规则为准。见 [ADR 0094](adr/0094-agent-workbench-contracts.md)。网页可按对话导出评估元数据。受管交付由 Hub 使用 GitHub App 身份，同一台设备可以用一个 Runtime 开发并检查提交（[ADR 0095](adr/0095-hub-owned-github-delivery.md)）。
 
 | 分册 | 内容 |
 |---|---|

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { PROJECT_DELIVERY_SETUP_FEATURE, ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand,
+import { hubProjectEntries } from "@lumio/platform";
+import { HUB_GIT_DELIVERY_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand,
   ProjectDeliverySetupView } from "@lumio/schema";
 import type { WorkService } from "@lumio/work";
 import { githubProjectRepo, setupError, type GitHubProjectApp, type GitHubProjectBinding } from "./github-project-app.ts";
@@ -21,7 +22,7 @@ const denied = () => new HubError("FORBIDDEN", { key: "server.request_not_author
 
 export class ProjectDeliverySetup {
   constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly operations: ProjectOperations,
-    private readonly app: () => GitHubProjectApp | undefined, private readonly installer?: string) {
+    private readonly app: () => GitHubProjectApp | undefined, private readonly installer?: string, private readonly macRegistration = false) {
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS project_delivery_oauth(id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS project_delivery_setup(
@@ -63,6 +64,7 @@ export class ProjectDeliverySetup {
     const devices = this.devices(now).filter(isDeliveryDevelopmentDevice)
       .map(runtime => ({ id: runtime.actor, name: runtime.registration.name, online: runtime.online }));
     return ProjectDeliverySetupView.parse({
+      ...(this.macRegistration && !app && repo ? { register_on_mac: true } : {}),
       github: available ? connected ? "connected" : "disconnected" : "unavailable",
       repository: connected ? "https://github.com/" + binding.repo : repo ? "https://github.com/" + repo : undefined,
       install_url: available ? app?.installationUrl : undefined,
@@ -143,7 +145,14 @@ export class ProjectDeliverySetup {
     const runtimes = this.devices(now);
     const dev = runtimes.find(runtime => runtime.actor === device && runtime.online && isDeliveryDevelopmentDevice(runtime));
     if (!dev || !project.workdir || !project.auto_worktree) throw setupError("device");
-    const entries = deliveryDeviceEntries(dev, runtimes, JSON.parse(row.binding) as GitHubProjectBinding);
+    const binding = JSON.parse(row.binding) as GitHubProjectBinding;
+    let entries = deliveryDeviceEntries(dev, runtimes, binding);
+    if (dev.registration.features?.includes(HUB_GIT_DELIVERY_FEATURE)) {
+      const repository = "https://github.com/" + binding.repo + ".git";
+      const builtin = hubProjectEntries(project.id, repository, project.workdir, binding.main);
+      const choose = (registration: DeliveryRunner["registration"]) => ({ runtime: device, registration });
+      entries = { commit: choose(builtin.commit), check: choose(builtin.check), publish: choose(builtin.publish) };
+    }
     let setup: Setup | undefined;
     if (entries) {
       const repository = entries.commit.registration.repository;
@@ -165,7 +174,8 @@ export class ProjectDeliverySetup {
       return setup.probes.filter(probe => probe.runtime === identity.actor.id && probe.result === "pending").map(({ id, role }) => {
         const registration = setup[role].registration;
         return ProjectDeliveryDeviceProbe.parse({ id, role, repository: setup.repository, entry: registration.entry,
-          entry_version: registration.entry_version, ...(role === "commit" ? { workdir: setup.workdir } : {}) });
+          entry_version: registration.entry_version, ...(role === "commit" || registration.hub_delivery ? { workdir: setup.workdir } : {}),
+          ...(registration.hub_delivery ? { prepare: { project: row.project, main: setup.publish.registration.main } } : {}) });
       });
     }).slice(0, 16);
   }
@@ -240,7 +250,12 @@ export class ProjectDeliverySetup {
     const row = this.row(project);
     if (!this.app() || !row?.enabled || !row.setup || githubProjectRepo(repository)?.toLowerCase() !== (JSON.parse(row.binding) as GitHubProjectBinding).repo.toLowerCase()
       || githubProjectRepo(this.work.project(project).repo)?.toLowerCase() !== githubProjectRepo(repository)?.toLowerCase()) throw setupError("changed");
-    const runner = (JSON.parse(row.setup) as Setup)[scope === "write" ? "publish" : "check"];
+    const setup = JSON.parse(row.setup) as Setup;
+    if (registration.hub_delivery) {
+      const current = this.work.project(project);
+      if (!current.auto_worktree || current.workdir !== setup.workdir) throw setupError("changed");
+    }
+    const runner = setup[scope === "write" ? "publish" : "check"];
     if (runner.runtime !== runtime || JSON.stringify(runner.registration) !== JSON.stringify(registration)) throw denied();
     return row;
   }

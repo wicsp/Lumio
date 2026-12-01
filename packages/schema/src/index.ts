@@ -15,7 +15,7 @@ export * from "./job.ts";
 export * from "./project-operation.ts";
 export * from "./project-delivery-setup.ts";
 import { ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectGitHubCredential } from "./project-delivery-setup.ts";
-import { ProjectOperationStartResult, ProjectDeploymentApproval, ProjectOperationContext, ProjectOperationPolicy, ProjectOperationReceipt, ProjectOperationRequest, ProjectOperationRegistration, ProjectOperationPolicyUpdate, ProjectOperationStart, ProjectOperationSettings, ProjectDeploymentView } from "./project-operation.ts";
+import { ProjectCheckArchive, ProjectHubDeliveryRequest, ProjectOperationStartResult, ProjectDeploymentApproval, ProjectOperationContext, ProjectOperationPolicy, ProjectOperationReceipt, ProjectOperationRequest, ProjectOperationRegistration, ProjectOperationPolicyUpdate, ProjectOperationStart, ProjectOperationSettings, ProjectDeploymentView } from "./project-operation.ts";
 export * from "./job-activity.ts";
 export * from "./execution-overview.ts";
 import { ExecutionOverview, ExecutionOverviewQuery } from "./execution-overview.ts";
@@ -127,6 +127,8 @@ export const CONTRACTS = {
   "project-operation-receipt": ProjectOperationReceipt,
   "project-operation-registration": ProjectOperationRegistration,
   "project-operation-policy-update": ProjectOperationPolicyUpdate,
+  "project-hub-delivery": ProjectHubDeliveryRequest,
+  "project-check-archive": ProjectCheckArchive,
   "project-operation-start": ProjectOperationStart,
   "project-operation-start-result": ProjectOperationStartResult,
   "project-delivery-setup-command": ProjectDeliverySetupCommand,

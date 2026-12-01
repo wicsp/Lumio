@@ -78,9 +78,16 @@ export async function openProjectDeliverySetup(client: Client, project: string, 
     }
     const view = state;
     const connected = view.github === "connected";
+    let registration: URL | undefined;
+    if (view.register_on_mac && view.repository && location.protocol === "https:") {
+      registration = new URL("lumio-capture://register-github-app");
+      registration.searchParams.set("hub", location.origin);
+      registration.searchParams.set("owner", new URL(view.repository).pathname.split("/")[1]!);
+    }
     const githubStatus = h("div", { class: "field" }, h("strong", {}, t("GitHub")),
       view.repository ? h("span", {}, view.repository) : h("p", { class: "muted" }, t("Set a GitHub repository in the project settings.")),
-      view.github === "unavailable" ? (view.repository ? h("p", { class: "muted" }, t("A Lumio administrator must connect the GitHub App.")) : null)
+      view.github === "unavailable" && registration ? h("a", { class: "btn btn-primary", href: registration.href }, t("Register GitHub App on this Mac"))
+      : view.github === "unavailable" ? (view.repository ? h("p", { class: "muted" }, t("A Lumio administrator must connect the GitHub App.")) : null)
         : h("div", { class: "button-row" }, connected ? h("span", { role: "status" }, t("Connected"))
           : view.install_url ? link(t("Install for this repository"), view.install_url) : null,
         button(connected ? t("Reconnect GitHub") : t("Connect GitHub"), () => submit({ action: "connect" }), !connected)));

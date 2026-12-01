@@ -72,6 +72,9 @@ function assemble(work: string, signing: string): string {
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   command(["cp", join(root, "Info.plist"), join(contents, "Info.plist")]);
   command(["cp", join(binaryDir, "LumioCapture"), join(contents, "MacOS", "LumioCapture")]);
+  const helper = join(contents, "MacOS", "lumio-register-github");
+  command([process.execPath, "build", "--compile", join(import.meta.dir, "prepare-github-app.ts"), "--outfile", helper]);
+  command(["codesign", "--force", "--timestamp=none", "--sign", signing, helper]);
   command(["codesign", "--force", "--timestamp=none", "--options", "runtime", "--entitlements", join(root, "Entitlements.plist"), "--sign", signing, app]);
   verify(app);
   return app;
