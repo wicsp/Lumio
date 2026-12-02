@@ -351,6 +351,8 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], onPick: (value:
     document.removeEventListener("pointerdown", outside, true);
     window.removeEventListener("resize", place);
     anchor.setAttribute("aria-expanded", "false");
+    anchor.removeAttribute("data-menu-open");
+    anchor.dispatchEvent(new Event("lumio-refresh-unblocked", { bubbles: true }));
     if (restoreFocus) anchor.focus();
   };
   const outside = (event: PointerEvent) => {
@@ -403,6 +405,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], onPick: (value:
   place();
   activeMenu = { anchor, close };
   anchor.setAttribute("aria-expanded", "true");
+  anchor.setAttribute("data-menu-open", "");
   document.addEventListener("pointerdown", outside, true);
   window.addEventListener("resize", place);
   (input ?? buttons[index] ?? list).focus({ preventScroll: true });

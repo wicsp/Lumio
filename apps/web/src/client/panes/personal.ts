@@ -1,7 +1,8 @@
-import type { AssistantChatRequest, PersonalAssistantReceipt, PersonalDateTime, PersonalSettings, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
+import type { AssistantChatRequest, PersonalAssistantReceipt, PersonalCommandResult, PersonalDateTime, PersonalSettings, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalTodo } from "@lumio/schema";
 import { errorText, type HubExtras } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { clear, field, h, icon, openDialog, select } from "../dom.ts";
+import type { LiveSource } from "../live-data.ts";
 import { locale, t } from "../i18n.ts";
 
 type View = NonNullable<Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>>;
@@ -39,7 +40,8 @@ export function personalReceiptStatus(status: PersonalAssistantReceipt["result"]
 
 export class PersonalPane {
   private view?: View;
-  private loading = false;
+  private reading?: symbol;
+  private readonly todoRequests = new Map<string, { revision: number; requestId: string }>();
   private disposed = false;
   private settings?: PersonalSettings;
   private receipts: PersonalAssistantReceipt[] = [];
@@ -60,7 +62,8 @@ export class PersonalPane {
   );
 
   constructor(private readonly root: HTMLElement, private readonly api: HubExtras,
-    private readonly openChat: (context?: PersonalChatContext, label?: string) => void = () => {}) {
+    private readonly openChat: (context?: PersonalChatContext, label?: string) => void = () => {},
+    private readonly changed: (sources?: readonly LiveSource[]) => void = () => {}) {
     this.root.append(
       h("header", { class: "bar" }, h("h1", { class: "bar-title" }, t("Personal")), h("span", { class: "bar-spacer" }),
         h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: () => void this.refresh() }, icon("refresh"))),
@@ -70,28 +73,61 @@ export class PersonalPane {
   }
 
   dispose() { this.disposed = true; this.journalEditor?.remove(); this.promotion?.remove(); }
-  resume() { void this.refresh(); }
   liveRefresh() { void this.refresh(); }
+  refreshAfterWrite() { void this.refresh(true); }
 
-  private async refresh() {
-    if (this.loading || this.disposed) return;
-    this.loading = true;
+  private async refresh(afterWrite = false) {
+    if (this.disposed || this.reading && !afterWrite) return;
+    const read = this.reading = Symbol();
     try {
       const view = await this.api.personalView?.();
-      const [settings, receipts] = view ? await Promise.all([this.api.personalSettings?.(), this.api.personalReceipts?.()]) : [];
-      if (this.disposed) return;
+      if (this.disposed || this.reading !== read) return;
       this.view = view;
-      this.settings = settings;
-      this.receipts = receipts ?? [];
-      const signature = JSON.stringify([view ?? null, settings, receipts]);
-      if (signature !== this.signature) this.render();
-      this.signature = signature;
+      for (const todo of view?.todos ?? []) {
+        const request = this.todoRequests.get(todo.id);
+        if (request && request.revision !== todo.revision) this.todoRequests.delete(todo.id);
+      }
+      this.renderIfChanged();
+      if (view) {
+        const [settings, receipts] = await Promise.all([
+          this.api.personalSettings?.().catch(() => this.settings),
+          this.api.personalReceipts?.().catch(() => this.receipts),
+        ]);
+        if (this.disposed || this.reading !== read) return;
+        this.settings = settings;
+        this.receipts = receipts ?? [];
+        this.renderIfChanged();
+      }
     } catch {
-      this.signature = undefined;
-      if (!this.disposed) this.status.textContent = t("Unable to load personal activity.");
+      if (!this.disposed && this.reading === read) {
+        this.signature = undefined;
+        this.status.textContent = t("Unable to load personal activity.");
+      }
     } finally {
-      this.loading = false;
+      if (this.reading === read) this.reading = undefined;
     }
+  }
+
+  private renderIfChanged(): void {
+    const signature = JSON.stringify([this.view ?? null, this.settings, this.receipts]);
+    if (signature !== this.signature) this.render();
+    this.signature = signature;
+  }
+
+  private applyView(update: (view: View) => View): void {
+    if (this.disposed || !this.view) return;
+    this.view = update(this.view);
+    this.signature = undefined;
+    this.render();
+  }
+
+  private applyTodo(todo: PersonalTodo, result: PersonalCommandResult, completed: boolean): void {
+    if (result.status !== "confirmed" || result.resource.id !== todo.id) return;
+    this.todoRequests.delete(todo.id);
+    this.applyView(view => ({ ...view, todos: view.todos.map(current =>
+      current.id === todo.id && current.revision <= result.revision
+        ? { ...current, revision: result.revision, status: completed ? "completed" : "open", completed_at: undefined }
+        : current) }));
   }
 
   private render() {
@@ -111,7 +147,9 @@ export class PersonalPane {
         h("input", { type: "checkbox", checked: this.settings.automatic_writes, onchange: (event: Event) => {
           const input = event.currentTarget as HTMLInputElement;
           const enabled = input.checked;
-          void this.perform(input, () => this.api.setPersonalSettings?.({ automatic_writes: enabled })).then(result => {
+          void this.perform(input, () => this.api.setPersonalSettings?.({ automatic_writes: enabled }), settings => {
+            this.settings = settings;
+          }).then(result => {
             if (!result && !this.disposed) input.checked = this.settings?.automatic_writes ?? false;
           });
         } }), t("Automatically write personal calendar events and to-dos")) : null,
@@ -133,14 +171,20 @@ export class PersonalPane {
       const button = event.currentTarget as HTMLButtonElement;
       if (this.pendingItems.has(todo.id)) return;
       this.pendingItems.add(todo.id);
-      const result = await this.perform(button, () => this.api.personalTodoStatus?.({
-        request_id: newRequestId(), operation: {
+      const previous = this.todoRequests.get(todo.id);
+      const requestId = previous?.revision === todo.revision ? previous.requestId : newRequestId();
+      this.todoRequests.set(todo.id, { revision: todo.revision, requestId });
+      await this.perform(button, () => this.api.personalTodoStatus?.({
+        request_id: requestId, operation: {
           op: completed ? "personal.todo.reopen" : "personal.todo.complete",
           args: { todo: todo.id, expected_revision: todo.revision },
         },
-      }));
+      }), result => {
+        this.pendingItems.delete(todo.id);
+        this.history.append(h("p", {}, this.outcome(result.status)));
+        this.applyTodo(todo, result, !completed);
+      });
       this.pendingItems.delete(todo.id);
-      if (result && !this.disposed) this.history.append(h("p", {}, this.outcome(result.status)));
     };
     return h("li", {},
       h("strong", {}, todo.title),
@@ -178,9 +222,11 @@ export class PersonalPane {
       sending = true;
       update();
       try {
-        await this.api.personalPromote({ request_id, todo: todo.id, expected_revision: todo.revision, project: projects.value, summary: summary.value.trim() });
+        const link = await this.api.personalPromote({ request_id, todo: todo.id, expected_revision: todo.revision, project: projects.value, summary: summary.value.trim() });
         dialog.close();
-        await this.refresh();
+        this.applyView(view => ({ ...view, work_links: [...(view.work_links ?? []).filter(item => item.todo !== link.todo), link] }));
+        this.changed(["tasks"]);
+        void this.refresh(true);
       } catch (cause) { status.textContent = errorText(cause); }
       finally { sending = false; update(); }
     };
@@ -231,8 +277,10 @@ export class PersonalPane {
       const hash = JSON.stringify(operation);
       if (request.hash && request.hash !== hash) request.id = newRequestId();
       request.hash = hash;
-      void this.perform(submit, () => this.api.personalJournal?.({ request_id: request.id, operation }))
-        .then(result => { if (result) dialog.close(); });
+      void this.perform(submit, () => this.api.personalJournal?.({ request_id: request.id, operation }), result => {
+        this.applyView(view => ({ ...view, journal: [result, ...view.journal.filter(entry => entry.id !== result.id)] }));
+        dialog.close();
+      });
     } }, h("header", { class: "dialog-head" }, h("h2", {}, title)),
       h("div", { class: "dialog-body form-stack" }, target ? h("p", { class: "muted" }, target.content) : null,
         kind !== "retraction" ? h("label", { class: "field" }, t("Date"), dateInput) : null,
@@ -257,14 +305,22 @@ export class PersonalPane {
     const kind = operation.op.startsWith("personal.event.") ? t("Calendar event") :
       operation.op.startsWith("personal.todo.") ? t("Personal to-do") : t("Journal entry");
     const state = proposal.result ? this.outcome(proposal.result.status) :
-      proposal.status === "rejected" ? t("Rejected") : proposal.status === "expired" ? t("Expired") : t("Pending approval");
+      proposal.status === "rejected" ? t("Rejected") : proposal.status === "expired" ? t("Expired")
+        : proposal.status === "approved" ? t("Approved") : t("Pending approval");
     const button = (decision: "approve" | "reject", label: string) => h("button", {
       type: "button", class: decision === "approve" ? "btn btn-small btn-primary" : "btn btn-small",
       onclick: event => {
         if (this.pendingItems.has(proposal.id)) return;
         this.pendingItems.add(proposal.id);
-        void this.perform(event.currentTarget as HTMLButtonElement, () => this.api.personalDecide?.({ proposal: proposal.id, decision }))
-          .finally(() => this.pendingItems.delete(proposal.id));
+        const button = event.currentTarget as HTMLButtonElement;
+        const buttons = [...button.parentElement!.querySelectorAll("button")];
+        for (const other of buttons) if (other !== button) other.disabled = true;
+        void this.perform(button, () => this.api.personalDecide?.({ proposal: proposal.id, decision }), updated => {
+          this.applyView(view => ({ ...view, proposals: view.proposals.map(item => item.id === updated.id ? updated : item) }));
+        }).finally(() => {
+          this.pendingItems.delete(proposal.id);
+          for (const other of buttons) other.disabled = false;
+        });
       },
     }, label);
     const links = "task" in args || "todo" in args && operation.op.startsWith("personal.event.")
@@ -284,16 +340,26 @@ export class PersonalPane {
     return personalReceiptStatus(status);
   }
 
-  private async perform<T>(button: HTMLButtonElement | HTMLInputElement, action: () => Promise<T> | undefined) {
+  private async perform<T>(button: HTMLButtonElement | HTMLInputElement, action: () => Promise<T> | undefined, received?: (result: T) => void) {
     if (button.disabled || this.disposed) return;
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    const label = button.tagName === "BUTTON" ? button.textContent : undefined;
+    if (label) button.textContent = t("Submitting…");
     try {
-      return await action();
+      const result = await action();
+      if (result && !this.disposed) {
+        received?.(result);
+        this.changed();
+      }
+      return result;
     } catch {
       if (!this.disposed) this.history.append(h("p", {}, t("Personal request failed. Please try again.")));
     } finally {
       button.disabled = false;
-      await this.refresh();
+      button.removeAttribute("aria-busy");
+      if (label) button.textContent = label;
+      void this.refresh(true);
     }
   }
 

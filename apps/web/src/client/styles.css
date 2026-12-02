@@ -822,18 +822,22 @@ button.today-row:hover { background: var(--hover); }
 .today-personal { overflow-wrap: anywhere; }
 .today-personal .row-sub { display: block; white-space: normal; }
 /* 一键委派（ADR 0044）：行内按钮放在行按钮旁边，不嵌套按钮 */
-.task-action-row { display: flex; align-items: center; border-radius: var(--r-sm); }
+.task-action-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: var(--r-sm); }
 .task-action-row:first-child { border-top: 0; }
 .task-action-row:hover { background: var(--hover); }
-.task-action-row > :is(.today-row, .run) { flex: 1; min-width: 0; border-top: 0; }
+.task-action-row > :is(.today-row, .run) { min-width: 0; border-top: 0; }
 .task-action-row > :is(.today-row, .run):hover { background: none; }
 .quick-delegate-group { display: inline-flex; flex: none; margin-right: 12px; }
 .quick-delegate-group .btn { gap: 4px; }
 .quick-delegate { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .quick-delegate-pick { padding: 0 8px; margin-left: -4px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.quick-delegate-group.is-busy { opacity: .6; }
+.quick-delegate-group.is-busy .quick-delegate { opacity: 1; color: var(--ink-2); }
+.quick-delegate-group .spinner { width: 12px; height: 12px; }
+.quick-delegate-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.quick-delegate-error { grid-column: 1 / -1; color: var(--red); overflow-wrap: anywhere; margin: 0 12px 8px 32px; font-size: var(--fs-xs); }
+.quick-delegate-error:empty { display: none; }
 @media (hover: hover) and (pointer: fine) {
-  .task-action-row:not(:hover, :focus-within) .quick-delegate-group:not(.is-busy) { opacity: 0; pointer-events: none; }
+  .task-action-row:not(:hover, :focus-within, :has(.quick-delegate-error:not(:empty))) .quick-delegate-group:not(.is-busy) { opacity: 0; pointer-events: none; }
 }
 .prop-text { display: flex; align-items: center; min-height: 30px; color: var(--ink); font-size: var(--fs-md); }
 .prop-text.placeholder-value { color: var(--ink-4); }

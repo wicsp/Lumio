@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { LiveData } from "../../src/client/live-data.ts";
 import { WorkbenchView } from "../../src/client/views/workbench.ts";
 import { Capture, CaptureCreate } from "@lumio/schema";
-import { captureInput, collectionCaptures, sharedCapture } from "../../src/client/panes/inbox.ts";
+import { InboxPane, captureInput, collectionCaptures, sharedCapture } from "../../src/client/panes/inbox.ts";
 
 describe("inbox capture input (I1-5)", () => {
   test("a lone URL is saved as a link, anything else as pasted text", () => {
@@ -54,4 +54,21 @@ test("the collection does not request or show a triage badge", async () => {
   await view.refreshCounts();
   expect(calls).toBe(0);
   expect(counts.get("inbox")!.textContent).toBe("");
+});
+
+test("an older collection poll cannot remove a capture just returned by a write", async () => {
+  const old = Promise.withResolvers<{ captures: Capture[]; total: number }>();
+  const capture = Capture.parse({
+    id: "cap_00000000000000000000000001", owner: "act_00000000000000000000000001",
+    channel: "web", revision: 1, created: "2026-11-17T00:00:00Z", updated: "2026-11-17T00:00:00Z",
+    attempt: 1, state: "ready", card: "none",
+  });
+  const pane = Object.assign(Object.create(InboxPane.prototype), {
+    client: { captures: () => old.promise }, captures: [], active: true, generation: 0, meta: {}, render() {},
+  }) as { load(quiet: boolean): Promise<void>; upsert(capture: Capture): void; captures: Capture[] };
+  const pending = pane.load(true);
+  pane.upsert(capture);
+  old.resolve({ captures: [], total: 0 });
+  await pending;
+  expect(pane.captures).toEqual([capture]);
 });

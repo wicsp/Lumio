@@ -28,7 +28,7 @@ import { canNavigateNow, navigateRoute, type FocusInput } from "../workbench-ass
 import type { Notice, WorkbenchAction } from "@lumio/schema";
 import { needsYouCount } from "../panes/overview.ts";
 import { newRequestId } from "../commands.ts";
-import { LiveData, settled, type LiveSnapshot } from "../live-data.ts";
+import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 
 /** 记住侧栏是否收起（只影响本设备）。 */
 const SIDEBAR_KEY = "lumio.web.sidebar-collapsed";
@@ -113,33 +113,33 @@ export class WorkbenchView {
   };
   /**
    * 唯一的刷新入口（R4-8，规则见 live-data.ts）：回到前台、窗口重新获得焦点、收到推送时立即刷新；
-   * 页面可见时每 15 秒静默刷新一次。两秒内的重复触发合并；正在刷新时再触发，结束后补一次。
+   * 页面可见时每 15 秒静默刷新一次。两秒内的重复触发合并，模块读取与全局计数并行。
    */
   private lastRefresh = 0;
-  private refreshing = false;
-  private refreshAgain = false;
-  private readonly refreshNow = () => { void this.refresh(); };
-  private async refresh(force = false): Promise<void> {
+  private refreshAfterDialog = false;
+  private readonly refreshNow = () => this.refresh();
+  private refresh(force = false): void {
     if (document.visibilityState !== "visible") return;
-    if (this.refreshing) { this.refreshAgain = true; return; }
     if (!force && Date.now() - this.lastRefresh < 2000) return;
-    this.refreshing = true; this.lastRefresh = Date.now();
-    try {
-      const counts = this.refreshCounts();
-      const pane = this.current;
-      // Today shares the in-flight snapshot; ancillary sections can refresh while it loads.
-      if (this.section === "overview" && !document.querySelector("dialog[open]")) pane?.pane.liveRefresh?.();
-      await counts;
-      // 对话框打开时不刷新底下的模块：确认框指向的内容不能在人眼前变掉。
-      if (this.section !== "overview" && !document.querySelector("dialog[open]")) this.current?.pane.liveRefresh?.();
-      void this.usage.refresh();
-    } finally {
-      this.refreshing = false;
-      if (this.refreshAgain) { this.refreshAgain = false; void this.refresh(true); }
-    }
+    this.lastRefresh = Date.now();
+    void this.refreshCounts();
+    if (document.querySelector("dialog[open]")) this.refreshAfterDialog = true;
+    else this.current?.pane.liveRefresh?.();
+    void this.usage.refresh();
   }
-  /** 任何操作改了数据：快照作废，计数立即更新；发起操作的模块自己刷新，其他模块切回来时刷新。 */
-  private readonly changed = () => { this.live.invalidate(); void this.refreshCounts(); };
+
+  private readonly changed = (sources?: readonly LiveSource[]) => {
+    this.live.invalidate(sources);
+    void this.refreshCounts();
+  };
+  private readonly onDialogClose = () => {
+    queueMicrotask(() => {
+      if (this.refreshAfterDialog && !document.querySelector("dialog[open]")) {
+        this.refreshAfterDialog = false;
+        this.current?.pane.liveRefresh?.();
+      }
+    });
+  };
   private readonly onVisible = () => { if (document.visibilityState === "visible") this.refreshNow(); else void this.current?.pane.beforeLeave?.(); };
   private liveTimer: ReturnType<typeof setInterval> = setInterval(() => this.refreshNow(), 15_000);
   private readonly onUnload = () => { this.current?.pane.canLeave?.(); };
@@ -249,7 +249,12 @@ export class WorkbenchView {
       apply: (action, requestedAt) => this.applyAction(action, requestedAt),
       clearHighlights: () => this.clearHighlights(),
       latestNotices: () => this.live.latest,
-      refreshNotices: this.changed,
+      refreshNotices: () => {
+        this.changed();
+        const pane = this.current?.pane;
+        if (pane instanceof PersonalPane) pane.refreshAfterWrite();
+        else if (pane instanceof OverviewPane) pane.liveRefresh();
+      },
       layout: open => {
         const wasOpen = shell.classList.contains("dock-open");
         shell.classList.toggle("dock-open", open);
@@ -286,6 +291,7 @@ export class WorkbenchView {
     window.addEventListener("focus", this.refreshNow);
     window.addEventListener("lumio-refresh", this.refreshNow);
     document.addEventListener("visibilitychange", this.onVisible);
+    document.addEventListener("close", this.onDialogClose, true);
     const route = this.readRoute();
     this.lastRefresh = Date.now();
     this.show(route.section, route.id);
@@ -372,7 +378,25 @@ export class WorkbenchView {
     this.main.append(target);
     const client = this.session.client;
     const navigate: Navigate = (s, i, n) => this.go(s, i, n);
-    const changed = this.changed;
+    const affected: Partial<Record<Section, readonly LiveSource[]>> = {
+      work: ["tasks", "attention", "execution", "proposals", "jobAttention", "notices"],
+      approvals: ["proposals", "tasks", "attention", "execution", "jobAttention", "notices"],
+      execution: ["execution", "tasks", "attention", "jobAttention", "notices"],
+      trash: ["tasks"],
+    };
+    const changed = (sources?: readonly LiveSource[]) => {
+      const updates = sources ?? affected[section];
+      if (updates?.length) this.changed(updates);
+      if (this.section !== section) {
+        if (document.querySelector("dialog[open]")) this.refreshAfterDialog = true;
+        else {
+          const pane = this.current?.pane;
+          if (section === "personal" && pane instanceof OverviewPane) void pane.refreshPersonal(true);
+          if (section === "assistant" && pane instanceof PersonalPane) pane.refreshAfterWrite();
+          else if (updates?.length || section !== "personal") pane?.liveRefresh?.();
+        }
+      }
+    };
     let pane: Pane;
     if (section === "overview") pane = new OverviewPane(target, client, this.session.hub, navigate, this.name, changed, this.live);
     else if (section === "settings") pane = new SettingsPane(target, this.session, this.name, () => void this.signOut(), () => this.leaveSettings(), sub => void this.go("settings", sub), id, this.gamepad, this.observations);
@@ -382,7 +406,7 @@ export class WorkbenchView {
     else if (section === "execution") pane = new ExecutionPane(target, client, this.session.hub, id, navigate, changed, subject => this.readSubject(subject));
     else if (section === "assistant") pane = new AssistantPane(target, client, this.session.hub, navigate, id, changed);
     else if (section === "trash") pane = new TrashPane(target, client, navigate, changed);
-    else if (section === "personal") pane = new PersonalPane(target, this.session.hub, (context, label) => this.dock.openPersonal(context, label));
+    else if (section === "personal") pane = new PersonalPane(target, this.session.hub, (context, label) => this.dock.openPersonal(context, label), changed);
     else if (section === "inbox") pane = new InboxPane(target, client, navigate, changed);
     else pane = new ApprovalsPane(target, client, changed, navigate);
     return { target, pane };
@@ -509,7 +533,7 @@ export class WorkbenchView {
       const remaining = this.unread.get(subject)?.filter(id => !pending.includes(id));
       if (remaining?.length) this.unread.set(subject, remaining);
       else this.unread.delete(subject);
-      this.changed();
+      this.changed(["notices"]);
     }, () => { /* The unread entries remain available for the next interaction to retry. */ }).finally(() => {
       for (const id of pending) this.readingNotices.delete(id);
       this.decorate();
@@ -527,8 +551,16 @@ export class WorkbenchView {
   }
 
   private async refreshCounts(): Promise<void> {
-    let snapshot: LiveSnapshot;
-    try { snapshot = await this.live.get(); } catch { return; }
+    const read = this.live.read();
+    const update = <T>(promise: Promise<PromiseSettledResult<T>>, section: Section, count: (value: T) => number, attention = false) => {
+      void promise.then(result => {
+        if (this.current && this.live.isCurrent(read) && result.status === "fulfilled") this.setCount(section, count(result.value), attention);
+      });
+    };
+    update(read.tasks, "work", tasks => tasks.filter(task => turnGroup(task) === "needs" || turnGroup(task) === "todo").length);
+    update(read.execution, "execution", execution => execution.execution_count);
+    update(read.sources.proposals, "approvals", proposals => proposals.length, true);
+    const snapshot = await read.snapshot;
     if (!this.current || snapshot !== this.live.latest) return;
     this.applyCounts(snapshot);
   }
@@ -538,20 +570,21 @@ export class WorkbenchView {
     const notices = settled(snapshot.notices);
     this.dock.notices(snapshot);
     if (notices) this.applyNotices(notices);
-    const set = (section: Section, value: number | undefined, attention = false) => {
-      const el = this.counts.get(section);
-      if (!el) return;
-      el.textContent = value ? String(value) : "";
-      el.classList.toggle("attention", attention && !!value);
-    };
-    set("work", tasks?.filter(t => turnGroup(t) === "needs" || turnGroup(t) === "todo").length);
-    set("inbox", undefined);
-    set("approvals", proposals?.length, true);
-    set("execution", execution?.execution_count);
+    if (tasks) this.setCount("work", tasks.filter(t => turnGroup(t) === "needs" || turnGroup(t) === "todo").length);
+    this.setCount("inbox", undefined);
+    if (proposals) this.setCount("approvals", proposals.length, true);
+    if (execution) this.setCount("execution", execution.execution_count);
     // Only actionable decisions belong in the Today badge.
     const complete = [snapshot.execution, snapshot.attention, snapshot.proposals, snapshot.jobAttention]
       .every(result => result.status === "fulfilled");
-    set("overview", complete ? needsYouCount(snapshot) : undefined, true);
+    if (complete) this.setCount("overview", needsYouCount(snapshot), true);
+  }
+
+  private setCount(section: Section, value: number | undefined, attention = false): void {
+    const el = this.counts.get(section);
+    if (!el) return;
+    el.textContent = value ? String(value) : "";
+    el.classList.toggle("attention", attention && !!value);
   }
 
   private leaveSettings(): void {
@@ -628,6 +661,7 @@ export class WorkbenchView {
     window.removeEventListener("focus", this.refreshNow);
     window.removeEventListener("lumio-refresh", this.refreshNow);
     document.removeEventListener("visibilitychange", this.onVisible);
+    document.removeEventListener("close", this.onDialogClose, true);
     window.removeEventListener("hashchange", this.onRoute);
     window.removeEventListener("keydown", this.onKey);
     window.removeEventListener("beforeunload", this.onUnload);

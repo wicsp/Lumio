@@ -6,7 +6,7 @@ import { observeAction } from "../usage-observations.ts";
  * 运行列表每 5 秒静默刷新；正在运行的详情状态变化时自动更新。
  * 产物下载前核对大小与 SHA-256；取消要确认，不自动重跑。
  */
-import { JOB_STATUSES, type Job, type ExecutionRoutineInfo, type RuntimeInfo, type WorkTask } from "@lumio/schema";
+import { JOB_STATUSES, type Job, type ExecutionRoutine, type ExecutionRoutineInfo, type RuntimeInfo, type WorkAttention, type WorkTask } from "@lumio/schema";
 import { errorText, type Client, type HubExtras } from "../api.ts";
 import { executionGroups, type ExecutionGroup } from "../execution-groups.ts";
 import { attentionCard, attentionFor } from "../attention-card.ts";
@@ -44,7 +44,12 @@ export class ExecutionPane {
   private hasLive = false;
   private selected?: string;
   private currentJob?: Job;
+  private jobs: Job[] = [];
+  private jobContext?: WorkAttention[];
+  private jobListSignature?: string;
+  private currentRoutine?: ExecutionRoutine;
   private routines: ExecutionRoutineInfo[] = [];
+  private readonly pendingRoutineInfo = new Set<string>();
   private tasks?: WorkTask[];
   private taskTitles: Array<{ id: string; title: string }> = [];
   private runtimeNames = new Map<string, string>();
@@ -70,7 +75,8 @@ export class ExecutionPane {
     this.renderFilter();
     this.layout();
     if (initialJob) { this.selected = initialJob; this.split.classList.add("has-detail"); clear(this.detail, loading()); }
-    void this.load().then(() => { if (initialJob && this.active && this.selected === initialJob) void this.openJob(initialJob); });
+    void this.load();
+    if (initialJob) void this.openJob(initialJob);
     // 常规刷新由工作台统一触发（liveRefresh，15 秒）；只有列表里有进行中的运行或打开的运行还在跑时，才每 5 秒快速刷新。
     this.timer = setInterval(() => {
       if (document.visibilityState !== "visible" || this.root.hidden || this.mode !== "jobs") return;
@@ -91,11 +97,14 @@ export class ExecutionPane {
   intent(name: string): void { if (name === "new-routine") { this.switchMode("routines"); this.newRoutine(); } }
   open(id: string): void { if (this.mode !== "jobs") this.switchMode("jobs"); void this.openJob(id); }
 
-  private newRoutine(): void { void editRoutine(this.root, this.client, () => { toast(t("Routine saved")); void this.load(); }); }
+  private newRoutine(): void {
+    void editRoutine(this.root, this.client, routine => { toast(t("Routine saved")); this.applyRoutine(routine); });
+  }
 
   private switchMode(mode: Mode): void {
     if (mode === this.mode) return;
-    this.mode = mode; this.selected = undefined; this.currentJob = undefined; this.detailGeneration++;
+    this.mode = mode; this.selected = undefined; this.currentJob = undefined; this.currentRoutine = undefined; this.detailGeneration++;
+    this.jobListSignature = undefined;
     for (const [key, button] of this.segments) button.setAttribute("aria-pressed", String(key === mode));
     this.createButton.hidden = mode !== "routines";
     this.layout(); clear(this.list); void this.load();
@@ -137,32 +146,33 @@ export class ExecutionPane {
     if (!quiet && !this.list.childElementCount) clear(this.list, loading());
     try {
       if (this.mode === "jobs") {
-        const [jobs, tasks, runtimes, attention] = await Promise.all([
-          this.client.jobs(),
+        const details = Promise.all([
           this.client.workTasks().catch(() => undefined),
           this.client.runtimes().catch(() => undefined),
-          this.hub.attention().catch(() => undefined)]);
+          this.hub.attention().catch(() => undefined),
+        ]).then(([tasks, runtimes, attention]) => {
+          if (!this.active || generation !== this.listGeneration) return;
+          if (tasks) { this.tasks = tasks; this.taskTitles = tasks.map(task => ({ id: task.id, title: task.title })); }
+          if (runtimes) this.runtimeNames = new Map(runtimes.map(runtime => [runtime.actor, runtime.registration.name]));
+          if (attention) this.jobContext = attention;
+          if (this.jobs.length) this.renderJobs();
+        });
+        const jobs = await this.client.jobs();
         if (!this.active || generation !== this.listGeneration) return;
-        if (tasks) { this.tasks = tasks; this.taskTitles = tasks.map(t => ({ id: t.id, title: t.title })); }
-        if (runtimes) this.runtimeNames = new Map(runtimes.map(r => [r.actor, r.registration.name]));
-        const sorted = jobs.slice().sort((a, b) => b.spec.created.localeCompare(a.spec.created));
-        const groups = executionGroups(sorted, this.tasks, attention, (this.statusFilter || undefined) as Job["status"] | undefined);
-        this.hasLive = sorted.some(job => LIVE.includes(job.status));
-        if (!Object.values(groups).some(items => items.length)) { clear(this.list, empty(this.statusFilter ? t("No runs with this status.") : t("No runs yet. Click Delegate on a task and each round shows up here."))); return; }
-        clear(this.list, ...GROUPS.map(([label, group]) => {
-          const items = groups[group];
-          if (!items.length) return null;
-          return h("section", { class: "group" }, h("div", { class: "group-head" }, t(label), h("span", { class: "count" }, items.length)),
-            h("div", { class: "group-body" }, ...items.map(job => this.jobRow(job))));
-        }));
-        markSelected(this.list, this.selected);
+        this.jobs = jobs;
+        this.renderJobs();
+        await details;
       } else if (this.mode === "routines") {
         const routines = await this.client.executionRoutines();
         if (!this.active || generation !== this.listGeneration) return;
+        const changed = this.pendingRoutineInfo.size > 0 || JSON.stringify(this.routines) !== JSON.stringify(routines);
+        this.pendingRoutineInfo.clear();
         this.routines = routines;
-        if (!routines.length) { clear(this.list, empty(t("No routines yet. Have an agent repeat something on a schedule — for example, summarize experiment results every Monday."), { label: t("New routine"), run: () => this.newRoutine() })); return; }
-        clear(this.list, ...routines.map(info => this.routineRow(info)));
-        markSelected(this.list, this.selected);
+        this.renderRoutines();
+        if (changed && this.currentRoutine?.id === this.selected && !this.detail.querySelector("[aria-busy=true]")) {
+          const fresh = routines.find(info => info.routine.id === this.selected)?.routine;
+          if (fresh) this.renderRoutine(fresh);
+        }
       } else {
         const [runtimes, running] = await Promise.all([this.client.runtimes(), this.client.jobs("running").catch(() => [] as Job[])]);
         if (!this.active || generation !== this.listGeneration) return;
@@ -171,8 +181,30 @@ export class ExecutionPane {
           running.filter(job => job.spec.runtime === runtime.actor || job.spec.runtime === runtime.registration.name).length)));
       }
     } catch (cause) {
-      if (this.active && generation === this.listGeneration && !quiet) clear(this.list, failure(errorText(cause), () => this.load()));
+      if (this.active && generation === this.listGeneration && !quiet) {
+        this.jobListSignature = undefined;
+        clear(this.list, failure(errorText(cause), () => this.load()));
+      }
     }
+  }
+
+  private renderJobs(): void {
+    const sorted = this.jobs.slice().sort((a, b) => b.spec.created.localeCompare(a.spec.created));
+    const groups = executionGroups(sorted, this.tasks, this.jobContext, (this.statusFilter || undefined) as Job["status"] | undefined);
+    const signature = JSON.stringify([groups, this.statusFilter, this.taskTitles, [...this.runtimeNames]]);
+    if (signature === this.jobListSignature) return;
+    this.jobListSignature = signature;
+    this.hasLive = sorted.some(job => LIVE.includes(job.status));
+    if (!Object.values(groups).some(items => items.length)) {
+      clear(this.list, empty(this.statusFilter ? t("No runs with this status.") : t("No runs yet. Click Delegate on a task and each round shows up here.")));
+      return;
+    }
+    clear(this.list, ...GROUPS.map(([label, group]) => {
+      const items = groups[group];
+      return items.length ? h("section", { class: "group" }, h("div", { class: "group-head" }, t(label), h("span", { class: "count" }, items.length)),
+        h("div", { class: "group-body" }, ...items.map(job => this.jobRow(job)))) : null;
+    }));
+    markSelected(this.list, this.selected);
   }
 
   private jobRow(job: Job): HTMLElement {
@@ -183,13 +215,34 @@ export class ExecutionPane {
       h("span", { class: "row-meta", title: formatTime(job.spec.created) }, ago(job.spec.created)));
   }
 
+  private renderRoutines(): void {
+    if (!this.routines.length) {
+      clear(this.list, empty(t("No routines yet. Have an agent repeat something on a schedule — for example, summarize experiment results every Monday."), { label: t("New routine"), run: () => this.newRoutine() }));
+      return;
+    }
+    clear(this.list, ...this.routines.map(info => this.routineRow(info)));
+    markSelected(this.list, this.selected);
+  }
+
+  private applyRoutine(routine: ExecutionRoutine): void {
+    if (!this.active || this.mode !== "routines") return;
+    this.listGeneration++;
+    this.pendingRoutineInfo.add(routine.id);
+    const prior = this.routines.find(info => info.routine.id === routine.id);
+    const info = { ...(prior ? { last: prior.last } : {}), routine };
+    this.routines = prior ? this.routines.map(item => item === prior ? info : item) : [info, ...this.routines];
+    this.renderRoutines();
+    if (this.selected === routine.id) { this.detailGeneration++; this.renderRoutine(routine); }
+    void this.load(true);
+  }
+
   private routineRow(info: ExecutionRoutineInfo): HTMLElement {
     const r = info.routine;
     return h("div", { class: "row", "data-id": r.id, role: "button", tabindex: "0", onclick: () => void this.openRoutine(r.id),
       onkeydown: (event: Event) => { if ((event as KeyboardEvent).key === "Enter") void this.openRoutine(r.id); } },
       statusIcon(r.status === "active" ? "active" : "paused"),
       h("span", { class: "row-main" }, h("span", { class: "row-title" }, r.title),
-        h("span", { class: "row-sub" }, info.problem ?? (info.next ? t("Next: {0}", formatTime(info.next, r.timezone)) : t("No upcoming run")))),
+        h("span", { class: "row-sub" }, info.problem ?? (info.next ? t("Next: {0}", formatTime(info.next, r.timezone)) : r.status === "active" && this.pendingRoutineInfo.has(r.id) ? t("Loading…") : t("No upcoming run")))),
       h("span", { class: "row-meta" }, h("span", { class: "cron" }, r.schedule)));
   }
 
@@ -221,13 +274,13 @@ export class ExecutionPane {
     if (this.currentJob && this.currentJob.spec.id === this.selected) this.onReadSubject?.(this.currentJob.spec.id);
   }
 
-  private async openJob(id: string, quiet = false): Promise<void> {
+  private async openJob(id: string, quiet = false, receipt?: Job): Promise<void> {
     const generation = ++this.detailGeneration;
     this.selected = id; markSelected(this.list, id);
     this.split.classList.add("has-detail");
     if (!quiet) { this.currentJob = undefined; clear(this.detail, loading()); }
     try {
-      const job = await this.client.job(id);
+      const job = receipt ?? await this.client.job(id);
       if (!this.active || generation !== this.detailGeneration) return;
       if (!quiet) observeAction(this.root, "run-history", "opened");
       const report = h("div", { class: "markdown" });
@@ -327,12 +380,24 @@ export class ExecutionPane {
     const error = h("div", { role: "alert" });
     const button = h("button", { type: "button", class: "btn btn-danger", onclick: async () => {
       button.disabled = true;
+      button.textContent = t("Submitting…");
       try {
-        await this.client.cancelJob(job.spec.id);
+        const updated = await this.client.cancelJob(job.spec.id);
         this.cancellationRequested.add(job.spec.id);
         dialog.close(); toast(t("Cancellation requested"));
-        this.refresh();
-      } catch (cause) { clear(error, failure(t("{0} Refresh to check the current state first.", errorText(cause)))); button.disabled = false; }
+        if (this.active && this.mode === "jobs") {
+          this.listGeneration++;
+          this.jobs = this.jobs.map(current => current.spec.id === updated.spec.id ? updated : current);
+          this.renderJobs();
+          if (this.selected === job.spec.id) void this.openJob(job.spec.id, true, updated);
+          void this.load(true);
+        }
+        if (this.active) this.changed();
+      } catch (cause) {
+        clear(error, failure(t("{0} Refresh to check the current state first.", errorText(cause))));
+        button.disabled = false;
+        button.textContent = t("Cancel run");
+      }
     } }, t("Cancel run"));
     const dialog = openDialog(t("Cancel this run?"), h("div", { class: "form-stack" }, h("p", {}, t("The device running it will be asked to stop, which may take a moment. Changes it already made won't be undone.")), h("p", { class: "mono muted" }, job.spec.id), error), [button]);
   }
@@ -347,37 +412,50 @@ export class ExecutionPane {
     try {
       const routine = await this.client.executionRoutine(id);
       if (!this.active || generation !== this.detailGeneration) return;
-      const info = this.routines.find(r => r.routine.id === id);
-      const description = h("div", { class: "markdown" });
-      description.innerHTML = renderMarkdown(routine.description || "");
-      const toggle = h("button", { type: "button", class: "btn btn-small", onclick: async () => {
-        toggle.disabled = true;
-        try {
-          await this.client.executionCommand(routineStatusCommand(routine, routine.status === "active" ? "paused" : "active"));
-          toast(routine.status === "active" ? t("Paused") : t("Enabled"));
-          await this.load(); void this.openRoutine(id);
-        } catch (cause) { toast(t("{0} Refresh to check.", errorText(cause)), "error"); toggle.disabled = false; }
-      } }, icon(routine.status === "active" ? "stop" : "play"), routine.status === "active" ? t("Pause") : t("Enable"));
-      clear(this.detail, h("div", { class: "detail" },
-        h("div", { class: "detail-crumbs" },
-          h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Back to list"), "data-pad-back": true, onclick: () => { this.selected = undefined; markSelected(this.list, undefined); this.showPlaceholder(); } }, icon("back")),
-          h("span", {}, t("Routine")),
-          h("div", { class: "detail-actions" }, toggle,
-            h("button", { type: "button", class: "btn btn-small", onclick: () => void editRoutine(this.root, this.client, () => { toast(t("Routine saved")); void this.load(); void this.openRoutine(id); }, routine) }, icon("edit"), t("Edit")))),
-        h("div", { class: "detail-head" }, h("h2", { class: "inline-title" }, routine.title),
-          h("p", { class: "detail-sub" }, h("span", { class: `pill ${routine.status === "active" ? "pill-green" : ""}` }, routine.status === "active" ? t("Enabled") : t("Paused")))),
-        info?.problem && h("div", { class: "notice" }, icon("alert"), h("span", {}, info.problem)),
-        h("dl", { class: "meta-grid" },
-          ...([[t("Schedule"), h("span", { class: "cron" }, routine.schedule)], [t("Time zone"), routine.timezone], [t("Target"), routine.assignee],
-            [t("Next run"), info?.next ? formatTime(info.next, routine.timezone) : "—"], [t("Context"), routine.context === "previous" ? t("Include a summary of the last result") : t("Run independently each time")],
-            [t("Working directory"), routine.workdir ?? "~"]] as Array<[string, Node | string]>).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
-        h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("What to do each time"))), routine.description ? description : h("p", { class: "muted" }, t("No description."))),
-        info?.last && h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("Last run"))),
-          h("div", { class: "runs" }, h("button", { type: "button", class: "run", onclick: () => { this.switchMode("jobs"); void this.openJob(info.last!.job); } },
-            icon("execution"), h("span", { class: "mono" }, info.last.job), h("span", { class: "row-meta" }, icon("chevron")))))));
+      this.renderRoutine(routine);
     } catch (cause) {
       if (this.active && generation === this.detailGeneration) clear(this.detail, failure(errorText(cause)));
     }
+  }
+
+  private renderRoutine(routine: ExecutionRoutine): void {
+    this.currentRoutine = routine;
+    const id = routine.id;
+    const info = this.routines.find(r => r.routine.id === id);
+    const description = h("div", { class: "markdown" });
+    description.innerHTML = renderMarkdown(routine.description || "");
+    const toggle = h("button", { type: "button", class: "btn btn-small", onclick: async () => {
+      toggle.disabled = true;
+      toggle.setAttribute("aria-busy", "true");
+      clear(toggle, h("span", { class: "spinner", "aria-hidden": "true" }), t("Submitting…"));
+      try {
+        const updated = await this.client.executionCommand(routineStatusCommand(routine, routine.status === "active" ? "paused" : "active"));
+        toast(updated.status === "paused" ? t("Paused") : t("Enabled"));
+        this.applyRoutine(updated);
+      } catch (cause) {
+        toast(t("{0} Refresh to check.", errorText(cause)), "error");
+        toggle.disabled = false;
+        toggle.removeAttribute("aria-busy");
+        clear(toggle, icon(routine.status === "active" ? "stop" : "play"), routine.status === "active" ? t("Pause") : t("Enable"));
+      }
+    } }, icon(routine.status === "active" ? "stop" : "play"), routine.status === "active" ? t("Pause") : t("Enable"));
+    clear(this.detail, h("div", { class: "detail" },
+      h("div", { class: "detail-crumbs" },
+        h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Back to list"), "data-pad-back": true, onclick: () => { this.selected = undefined; markSelected(this.list, undefined); this.showPlaceholder(); } }, icon("back")),
+        h("span", {}, t("Routine")),
+        h("div", { class: "detail-actions" }, toggle,
+          h("button", { type: "button", class: "btn btn-small", onclick: () => void editRoutine(this.root, this.client, updated => { toast(t("Routine saved")); this.applyRoutine(updated); }, routine) }, icon("edit"), t("Edit")))),
+      h("div", { class: "detail-head" }, h("h2", { class: "inline-title" }, routine.title),
+        h("p", { class: "detail-sub" }, h("span", { class: `pill ${routine.status === "active" ? "pill-green" : ""}` }, routine.status === "active" ? t("Enabled") : t("Paused")))),
+      info?.problem && h("div", { class: "notice" }, icon("alert"), h("span", {}, info.problem)),
+      h("dl", { class: "meta-grid" },
+        ...([[t("Schedule"), h("span", { class: "cron" }, routine.schedule)], [t("Time zone"), routine.timezone], [t("Target"), routine.assignee],
+          [t("Next run"), info?.next ? formatTime(info.next, routine.timezone) : "—"], [t("Context"), routine.context === "previous" ? t("Include a summary of the last result") : t("Run independently each time")],
+          [t("Working directory"), routine.workdir ?? "~"]] as Array<[string, Node | string]>).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+      h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("What to do each time"))), routine.description ? description : h("p", { class: "muted" }, t("No description."))),
+      info?.last && h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("Last run"))),
+        h("div", { class: "runs" }, h("button", { type: "button", class: "run", onclick: () => { this.switchMode("jobs"); void this.openJob(info.last!.job); } },
+          icon("execution"), h("span", { class: "mono" }, info.last.job), h("span", { class: "row-meta" }, icon("chevron")))))));
   }
 }
 

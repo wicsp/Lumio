@@ -72,6 +72,7 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
   const run = async (work: () => Promise<string>) => {
     if (busy) return;
     busy = true; card.classList.add("is-busy"); docked?.bar.classList.add("is-busy"); clear(error);
+    status.textContent = t("Submitting…");
     try {
       const done = await work();
       observeAction(card, `decision-${item.kind}`, "succeeded");
@@ -82,7 +83,11 @@ export function attentionCard(item: WorkAttention, ctx: AttentionContext, where:
     } catch (cause) {
       observeAction(card, `decision-${item.kind}`, "failed");
       clear(error, failure(isConflict(cause) ? t("This task changed since this card was shown. Refresh and try again.") : errorText(cause)));
-    } finally { busy = false; card.classList.remove("is-busy"); docked?.bar.classList.remove("is-busy"); }
+    } finally {
+      busy = false; status.textContent = "";
+      card.classList.remove("is-busy"); docked?.bar.classList.remove("is-busy");
+      card.dispatchEvent(new Event("lumio-refresh-unblocked", { bubbles: true }));
+    }
   };
   /** 交给讨论输入框写字（只在任务详情里）。 */
   const reply = docked ? () => docked.reply(item.kind) : undefined;

@@ -28,17 +28,22 @@ export function settleRead<T>(request: Promise<T>): Promise<PromiseSettledResult
 }
 
 export type AttentionSnapshot = Pick<LiveSnapshot, "execution" | "attention" | "proposals" | "jobAttention">;
+type SourceReads = { [K in Exclude<keyof LiveSnapshot, "at">]: Promise<LiveSnapshot[K]> };
+export type LiveSource = keyof SourceReads;
 type LiveRead = {
-  execution: Promise<LiveSnapshot["execution"]>;
+  sources: SourceReads;
+  execution: SourceReads["execution"];
   attention: Promise<AttentionSnapshot>;
-  tasks: Promise<LiveSnapshot["tasks"]>;
-  notices: Promise<LiveSnapshot["notices"]>;
+  tasks: SourceReads["tasks"];
+  notices: SourceReads["notices"];
   snapshot: Promise<LiveSnapshot>;
 };
 
 export class LiveData {
   private last?: LiveSnapshot;
   private inflight?: LiveRead;
+  private previous?: LiveRead;
+  private invalidated?: Set<LiveSource>;
   /** 每次 invalidate 递增；在途读取开始得比它早时不能复用。 */
   private epoch = 0;
   private inflightEpoch = -1;
@@ -55,7 +60,15 @@ export class LiveData {
   }
 
   /** 数据刚被改过：之后的 get 必须重新读取。 */
-  invalidate(): void { this.epoch++; this.last = undefined; }
+  invalidate(sources?: readonly LiveSource[]): void {
+    const pending = this.inflightEpoch !== this.epoch;
+    this.epoch++;
+    this.last = undefined;
+    if (!sources || pending && !this.invalidated) this.invalidated = undefined;
+    else this.invalidated = new Set([...this.invalidated ?? [], ...sources]);
+  }
+
+  isCurrent(read: LiveRead): boolean { return this.previous === read && this.inflightEpoch === this.epoch; }
 
   /** maxAge 毫秒内的结果直接复用；同时进行的读取合并。 */
   get(maxAge = 0): Promise<LiveSnapshot> {
@@ -65,26 +78,29 @@ export class LiveData {
   /** Today can render work and notices independently while the sidebar waits for the complete snapshot. */
   read(maxAge = 0): LiveRead {
     if (this.inflight && this.inflightEpoch === this.epoch) return this.inflight;
-    if (this.last && this.now() - this.last.at <= maxAge) {
-      return {
-        tasks: Promise.resolve(this.last.tasks), notices: Promise.resolve(this.last.notices),
-        execution: Promise.resolve(this.last.execution), attention: Promise.resolve(this.last), snapshot: Promise.resolve(this.last),
-      };
-    }
+    if (this.last && this.previous && this.now() - this.last.at <= maxAge) return this.previous;
     const epoch = this.epoch;
-    const tasks = settleRead(this.client.workTasks());
-    const notices = settleRead(this.client.notices({ unread: true, limit: 100 }).then(value => value.notices));
-    const execution = settleRead(this.client.executionOverview());
-    const attention = Promise.all([execution, settleRead(this.client.proposals("pending")),
-      settleRead(this.hub.attention()), settleRead(this.client.jobAttention()),
-    ]).then(([execution, proposals, attention, jobAttention]) => ({ execution, proposals, attention, jobAttention }));
+    const reuse = <K extends LiveSource>(key: K): SourceReads[K] | undefined =>
+      this.invalidated && !this.invalidated.has(key) ? this.previous?.sources[key] : undefined;
+    const sources: SourceReads = {
+      tasks: reuse("tasks") ?? settleRead(this.client.workTasks()),
+      notices: reuse("notices") ?? settleRead(this.client.notices({ unread: true, limit: 100 }).then(value => value.notices)),
+      execution: reuse("execution") ?? settleRead(this.client.executionOverview()),
+      proposals: reuse("proposals") ?? settleRead(this.client.proposals("pending")),
+      attention: reuse("attention") ?? settleRead(this.hub.attention()),
+      jobAttention: reuse("jobAttention") ?? settleRead(this.client.jobAttention()),
+    };
+    this.invalidated = undefined;
+    const { tasks, notices, execution } = sources;
+    const attention = Promise.all([execution, sources.proposals, sources.attention, sources.jobAttention])
+      .then(([execution, proposals, attention, jobAttention]) => ({ execution, proposals, attention, jobAttention }));
     const snapshot = Promise.all([tasks, notices, attention]).then(([tasks, notices, attention]): LiveSnapshot => {
       const value = { at: this.now(), tasks, notices, ...attention };
       if (epoch === this.epoch) this.last = value;
       return value;
     }).finally(() => { if (this.inflightEpoch === epoch) this.inflight = undefined; });
     this.inflightEpoch = epoch;
-    this.inflight = { tasks, notices, execution, attention, snapshot };
+    this.previous = this.inflight = { sources, tasks, notices, execution, attention, snapshot };
     return this.inflight;
   }
 }

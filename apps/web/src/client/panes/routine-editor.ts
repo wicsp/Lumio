@@ -4,7 +4,7 @@ import { engineTargets, newRequestId, routineCreateCommand, routineUpdateCommand
 import { clear, empty, failure, field, h, loading, openDialog, select } from "../dom.ts";
 import { t } from "../i18n.ts";
 
-export async function editRoutine(owner:HTMLElement,client:Client,changed:()=>void,routine?:ExecutionRoutine):Promise<void>{
+export async function editRoutine(owner:HTMLElement,client:Client,changed:(routine: ExecutionRoutine)=>void,routine?:ExecutionRoutine):Promise<void>{
   const wait=h("div",{},loading(t("Reading runtime capabilities…")));const dialog=openDialog(routine?t("Edit routine"):t("New routine"),wait,[],{draftKey:`routine:${routine?.id??"new"}`});
   try{
     const targets=engineTargets(await client.runtimes());if(!owner.isConnected){dialog.close();return;}
@@ -31,10 +31,10 @@ export async function editRoutine(owner:HTMLElement,client:Client,changed:()=>vo
       if(routine){if(!request&&status.value===routine.status){dialog.close();return;}request??={request_id:requestId,operation:{op:"execution.routine.update",args:{routine:routine.id,expected_revision:routine.revision,patch:{status:status.value as ExecutionRoutine["status"]}}}};
         if(request.operation.op==="execution.routine.update"&&status.value!==routine.status)request.operation.args.patch.status=status.value as ExecutionRoutine["status"];
       }else if(request?.operation.op==="execution.routine.create")request.operation.args.status=status.value as ExecutionRoutine["status"];
-      if(!request)return;pending=true;save.disabled=true;clear(message);
-      try{await client.executionCommand(request);dialog.dataset.dirty="false";dialog.close();if(owner.isConnected)changed();}
+      if(!request)return;pending=true;save.disabled=true;save.textContent=t("Saving…");clear(message);
+      try{const result=await client.executionCommand(request);dialog.dataset.dirty="false";dialog.close();if(owner.isConnected)changed(result);}
       catch(cause){clear(message,failure(isConflict(cause)?t("This routine has a newer version. Your changes are still here — copy them, then close and refresh."):t("{0} Your input is kept; if the connection dropped, refresh to check whether it was saved.", errorText(cause))));}
-      finally{pending=false;save.disabled=false;}
+      finally{pending=false;save.disabled=false;save.textContent=t("Save routine");}
     });title.focus();
   }catch(cause){clear(wait,failure(errorText(cause)));}
 }

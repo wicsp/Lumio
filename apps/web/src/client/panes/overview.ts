@@ -10,7 +10,7 @@ import { noticePreview, noticeTitle } from "../workbench-assist.ts";
 import { errorText, type Client, type HubExtras } from "../api.ts";
 import { attentionCard } from "../attention-card.ts";
 import { formatTime, newRequestId } from "../commands.ts";
-import { quickDelegateActions } from "../delegate.ts";
+import { ConfirmedDispatches, quickDelegateActions } from "../delegate.ts";
 import { clear, failure, h, icon, loading, select, statusIcon, toast } from "../dom.ts";
 import { ago, dueLabel } from "../format.ts";
 import { JOB_LABELS } from "../labels.ts";
@@ -21,9 +21,11 @@ import { isBlocked, turnGroup, turnIcon, turnText } from "../turn.ts";
 import { isWorkProposal, proposalCard } from "../proposal-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
 import { personalSchedule } from "./personal.ts";
-import { LiveData, settled, settleRead, type AttentionSnapshot, type LiveSnapshot } from "../live-data.ts";
+import { LiveData, settled, settleRead, type AttentionSnapshot, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 
 type Personal = Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>;
+const WORK_SOURCES = ["tasks", "attention", "execution", "proposals", "jobAttention", "notices"] as const;
+
 type Region = "header" | "tasks" | "needs" | "notices" | "personal" | "activity" | "projects";
 
 const LIVE = ["queued", "assigned", "running"];
@@ -41,8 +43,21 @@ export class OverviewPane {
   private generation = 0;
   private active = true;
   private regions = new Map<Region, { element: HTMLElement; signature?: string }>();
+  private deferred = new Map<Region, () => void>();
+  private readonly release = () => queueMicrotask(() => {
+    if (this.active) for (const draw of [...this.deferred.values()]) draw();
+  });
+  private readonly observer = new MutationObserver(this.release);
+  private readonly dispatched = new ConfirmedDispatches();
+  private taskSnapshot?: LiveSnapshot["tasks"];
+  private decisionSnapshot?: { snapshot: AttentionSnapshot; tasks: LiveSnapshot["tasks"] };
+  private completedDecisions = new Set<string>();
+  private notices: Notice[] = [];
+  private readNoticeIds = new Set<string>();
+  private pendingNoticeIds = new Set<string>();
   private projectData: WorkProject[] = [];
   private projectRequest?: Promise<PromiseSettledResult<WorkProject[]>>;
+  private projectRead?: ReturnType<LiveData["read"]>;
   private personalRequest?: Promise<Personal>;
   /** 「需要你处理」里展开了完整汇报的卡片（按轮次），刷新后保持展开。 */
   private decisionFilter = "";
@@ -50,7 +65,7 @@ export class OverviewPane {
   private live: LiveData;
   private markingAllRead = false;
 
-  constructor(owner: HTMLElement, private client: Client, private hub: HubExtras, private navigate: Navigate, private name: string, private changed: () => void = () => {}, live?: LiveData) {
+  constructor(owner: HTMLElement, private client: Client, private hub: HubExtras, private navigate: Navigate, private name: string, private changed: (sources?: readonly LiveSource[]) => void = () => {}, live?: LiveData) {
     this.live = live ?? new LiveData(client, hub);
     owner.append(h("div", { class: "today" }, this.body));
     const group = (key: Region, ...children: HTMLElement[]) => {
@@ -62,10 +77,23 @@ export class OverviewPane {
       h("div", { class: "today-grid" },
         h("div", { class: "today-col" }, group("needs"), group("tasks", loading(t("Gathering today's work…"))), group("notices")),
         h("div", { class: "today-col today-side" }, group("personal"), group("activity"), this.ask(), group("projects"))));
+    this.body.addEventListener("focusout", this.release);
+    this.body.addEventListener("input", this.release);
+    this.body.addEventListener("lumio-refresh-unblocked", this.release);
+    this.observer.observe(this.body, { subtree: true, attributes: true, attributeFilter: ["class", "data-menu-open", "aria-busy"] });
     void this.load();
   }
-  dispose(): void { this.active = false; this.generation++; }
+  dispose(): void { this.active = false; this.generation++; this.observer.disconnect(); this.deferred.clear(); }
   liveRefresh(): void { void this.load(2000); }
+
+  async refreshPersonal(afterWrite = false): Promise<void> {
+    if (!this.active || this.personalRequest && !afterWrite) return;
+    const request = this.personalRequest = Promise.resolve(this.hub.personalView?.()).catch(() => undefined);
+    const value = await request;
+    if (!this.active || this.personalRequest !== request) return;
+    this.personalRequest = undefined;
+    if (value) this.draw("personal", [value.events, value.todos, value.sync_ok, value.timezone, new Date().toDateString()], () => [this.personal(value)]);
+  }
 
   private header(): HTMLElement {
     const now = new Date();
@@ -86,29 +114,53 @@ export class OverviewPane {
   private draw(key: Region, data: unknown, render: () => (HTMLElement | null)[]): void {
     const region = this.regions.get(key)!;
     const signature = JSON.stringify(data);
-    if (region.signature === signature) return;
-    const focused = document.activeElement;
-    if ((focused && region.element.contains(focused)) || region.element.querySelector(".is-busy")) return;
-    if ([...region.element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("textarea, input")].some(field => field.value.trim())) return;
-    clear(region.element, ...render());
-    region.signature = signature;
+    const apply = () => {
+      this.deferred.delete(key);
+      if (region.signature === signature) return;
+      const focused = document.activeElement as HTMLElement | null;
+      const ownsFocus = !!focused && region.element.contains(focused);
+      const editing = ownsFocus && focused.matches?.("input, textarea, select, [contenteditable=true]");
+      const hasDraft = [...region.element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea, input:not([type="checkbox"], [type="radio"], [type="hidden"])')].some(field => field.value.trim());
+      if (editing || hasDraft || region.element.querySelector(".is-busy, [data-menu-open], [aria-busy=true]")) {
+        this.deferred.set(key, apply);
+        return;
+      }
+      const controls = ownsFocus ? Array.from(region.element.querySelectorAll<HTMLButtonElement>("button")) : [];
+      const row = focused?.closest?.<HTMLElement>("[data-pad-row]")?.dataset.padRow ??
+        focused?.closest?.<HTMLElement>(".task-action-row")?.querySelector<HTMLElement>("[data-pad-row]")?.dataset.padRow;
+      const index = controls.indexOf(focused as HTMLButtonElement);
+      clear(region.element, ...render());
+      region.signature = signature;
+      if (ownsFocus) {
+        const buttons = Array.from(region.element.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+        const next = buttons.find(button => row && button.dataset.padRow === row) ??
+          buttons[Math.min(Math.max(index, 0), buttons.length - 1)] ?? this.body.querySelector<HTMLElement>(".today-title");
+        next?.focus({ preventScroll: true });
+      }
+    };
+    apply();
   }
 
-  private async load(maxAge = 0): Promise<void> {
+  private async load(maxAge = 0, workOnly = false): Promise<void> {
     const generation = ++this.generation;
-    const current = () => this.active && generation === this.generation;
-    this.draw("header", new Date().toDateString(), () => [this.header()]);
     const read = this.live.read(maxAge);
-    const projects = this.projectRequest ??= settleRead(this.client.workProjects()).finally(() => { this.projectRequest = undefined; });
-    const personal = this.personalRequest ??= Promise.resolve(this.hub.personalView?.()).catch(() => undefined)
-      .finally(() => { this.personalRequest = undefined; });
+    const current = () => this.active && generation === this.generation && this.live.isCurrent(read);
+    this.draw("header", new Date().toDateString(), () => [this.header()]);
+    const projects = workOnly ? Promise.resolve({ status: "fulfilled", value: this.projectData } as const)
+      : this.projectRequest ??= settleRead(this.client.workProjects()).finally(() => { this.projectRequest = undefined; });
+    if (!workOnly) {
+      this.projectRead = read;
+      void this.refreshPersonal();
+    }
     let tasks: LiveSnapshot["tasks"] | undefined;
     let execution: LiveSnapshot["execution"] | undefined;
     await Promise.all([
       read.tasks.then(result => {
         if (!current()) return;
         tasks = result;
-        this.renderTasks(tasks, this.projectData);
+        if (result.status === "fulfilled") this.dispatched.reconcile(result.value);
+        if (result.status === "fulfilled" || this.taskSnapshot?.status !== "fulfilled") this.taskSnapshot = result;
+        this.renderTasks(this.taskSnapshot, this.projectData);
         if (execution) this.renderActivity(execution, settled(tasks) ?? []);
       }),
       read.execution.then(result => {
@@ -117,23 +169,33 @@ export class OverviewPane {
         this.renderActivity(result, tasks ? settled(tasks) ?? [] : []);
       }),
       Promise.all([read.attention, read.tasks]).then(([result, tasks]) => {
-        if (current()) this.renderAttention(result, tasks);
+        if (current()) {
+          const { attention, proposals } = result;
+          if (attention.status === "fulfilled") {
+            const present = new Set((attention.value ?? []).map(round => this.decisionId(round)));
+            for (const id of this.completedDecisions) if (id.startsWith("[") && !present.has(id)) this.completedDecisions.delete(id);
+          }
+          if (proposals.status === "fulfilled") {
+            const present = new Set(proposals.value.map(proposal => proposal.id));
+            for (const id of this.completedDecisions) if (id.startsWith("prop_") && !present.has(id)) this.completedDecisions.delete(id);
+          }
+          this.decisionSnapshot = { snapshot: result, tasks };
+          this.renderAttention(result, tasks);
+        }
       }),
       read.notices.then(notices => {
-        if (current() && notices.status === "fulfilled") this.renderPending(pendingNotices(notices.value));
-      }),
-      personal.then(value => {
-        if (current()) this.draw("personal", [value?.events, value?.todos, value?.sync_ok, value?.timezone, new Date().toDateString()], () => [this.personal(value)]);
+        if (current() && this.live.isCurrent(read) && notices.status === "fulfilled") this.applyNotices(notices.value);
       }),
       Promise.all([projects, read.tasks]).then(([result, tasks]) => {
-        if (!current()) return;
-        const projectData = settled(result) ?? [];
+        if (!this.active || (workOnly ? !current() : this.projectRead !== read)) return;
+        const projectData = settled(result) ?? this.projectData;
+        const currentTasks = this.taskSnapshot ?? tasks;
         if (projectData.length !== this.projectData.length || projectData.some((project, i) =>
           project.id !== this.projectData[i]?.id || project.title !== this.projectData[i]?.title)) {
-          this.projectData = projectData;
-          this.renderTasks(tasks, projectData);
+          this.renderTasks(currentTasks, projectData);
         }
-        const taskData = settled(tasks) ?? [];
+        this.projectData = projectData;
+        const taskData = settled(currentTasks) ?? [];
         this.draw("projects", [result, taskData.map(task => [task.project, task.outcome])], () => [
           this.section("projects", t("Projects"), projectData.filter(p => p.status !== "done").length, () => this.navigate("work", "projects"),
             result.status === "rejected" ? failure(errorText(result.reason)) : this.projects(projectData, taskData)),
@@ -146,12 +208,12 @@ export class OverviewPane {
     const taskData = settled(tasks);
     const now = new Date();
     const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-    const mine = taskData?.filter(task => turnGroup(task) === "todo") ?? [];
+    const mine = taskData?.filter(task => turnGroup(task) === "todo" && !this.dispatched.target(task)) ?? [];
     const dueSoon = (task: WorkTask) => !!task.due && new Date(task.due).getTime() < endOfToday;
     // 今天：今天到期或已逾期的待办；没有的话，最近交回给你的排在前面。
     const focus = mine.filter(dueSoon).sort(byFocus);
     const next = mine.filter(task => !focus.includes(task)).sort(byDue);
-    this.draw("tasks", [tasks, projectData.map(project => [project.id, project.title]), now.toDateString()], () => [
+    this.draw("tasks", [tasks, mine.map(task => task.id), projectData.map(project => [project.id, project.title]), now.toDateString()], () => [
       focus.length || tasks.status === "rejected" ? this.section("due", t("Due or overdue"), focus.length, () => this.navigate("work", "tasks"),
         tasks.status === "rejected" ? failure(errorText(tasks.reason)) : this.taskList(focus, projectData, "")) : null,
       tasks.status === "fulfilled" && (next.length || !focus.length) ? this.section("todo", t("Ready to start"), next.length, () => this.navigate("work", "tasks"), this.taskList(next.slice(0, 6), projectData, t("Your to-do list is clear."))) : null,
@@ -165,9 +227,12 @@ export class OverviewPane {
     const standalone = overview?.standalone_attention;
     const issue = [execution, proposals, attention, jobAttention, tasks].find(result => result.status === "rejected");
     const visible = visibleDecisions(snapshot, taskData);
-    const { approvals, rounds, liveRequests } = visible;
+    const { liveRequests } = visible;
+    const approvals = visible.approvals.filter(proposal => !this.completedDecisions.has(proposal.id));
+    const rounds = visible.rounds.filter(round => !this.completedDecisions.has(this.decisionId(round)));
+    const visibleNow = { approvals, rounds, liveRequests };
     const requestTitles = liveRequests.map(request => taskData?.find(task => task.id === request.task)?.title);
-    this.draw("needs", [visible, standalone, requestTitles, issue && errorText(issue.reason)], () => [
+    this.draw("needs", [visibleNow, standalone, requestTitles, issue && errorText(issue.reason)], () => [
       this.needsYou(approvals, standalone, issue?.reason, taskData ?? [], rounds, liveRequests),
     ]);
   }
@@ -201,6 +266,19 @@ export class OverviewPane {
           ? h("p", { class: "today-empty" }, t("No personal events or to-dos due today.")) : null));
   }
 
+  private async refreshNotices(): Promise<void> {
+    const read = this.live.read(2000);
+    const result = await read.notices;
+    if (this.active && this.live.isCurrent(read) && result.status === "fulfilled") this.applyNotices(result.value);
+  }
+
+  private applyNotices(notices: Notice[]): void {
+    this.notices = pendingNotices(notices);
+    const unread = new Set(notices.map(notice => notice.id));
+    for (const id of this.readNoticeIds) if (!unread.has(id)) this.readNoticeIds.delete(id);
+    this.renderPending(this.notices.filter(notice => !this.readNoticeIds.has(notice.id)));
+  }
+
   private renderPending(notices: Notice[]): void {
     const region = this.regions.get("notices")!;
     const signature = JSON.stringify(notices);
@@ -221,7 +299,10 @@ export class OverviewPane {
     try { await write(); }
     catch (cause) { if (this.active) toast(errorText(cause), "error"); }
     finally {
-      if (this.active) { this.changed(); void this.load(); }
+      if (this.active) {
+        this.changed(["notices"]);
+        void this.refreshNotices();
+      }
     }
   }
 
@@ -234,7 +315,7 @@ export class OverviewPane {
         while (this.active) {
           const { notices } = await this.client.notices({ unread: true, limit: NOTICE_READ_BATCH });
           if (!this.active || !notices.length) break;
-          await this.client.readNotices(newRequestId("notice"), notices.map(notice => notice.id));
+          await this.readNotices(notices.map(notice => notice.id));
         }
       } finally {
         this.markingAllRead = false;
@@ -243,11 +324,20 @@ export class OverviewPane {
     });
   }
 
+  private async readNotices(ids: string[]): Promise<void> {
+    await this.client.readNotices(newRequestId("notice"), ids);
+    if (!this.active) return;
+    for (const id of ids) this.readNoticeIds.add(id);
+    this.renderPending(this.notices.filter(notice => !this.readNoticeIds.has(notice.id)));
+  }
+
   /** 待处理（ADR 0059 第 4 节）：后台预读与提醒里还没看的；点开对象即标为已读。 */
   private pending(notices: Notice[]): HTMLElement {
     const rows = h("div", { class: "today-rows" }, ...notices.map(notice => h("button", { type: "button", class: "today-row notice-row", "data-pad-row": notice.id,
       onclick: () => {
-        void this.updateNoticeReads(async () => { await this.client.readNotices(newRequestId("notice"), [notice.id]); });
+        if (this.pendingNoticeIds.has(notice.id)) return;
+        this.pendingNoticeIds.add(notice.id);
+        void this.updateNoticeReads(() => this.readNotices([notice.id])).finally(() => this.pendingNoticeIds.delete(notice.id));
         if (notice.subject) void openResource(this.client, this.navigate, notice.subject.id);
       } },
       icon(notice.source === "watchdog" ? "alert" : notice.source === "exploration" ? "knowledge" : "bell"),
@@ -280,31 +370,67 @@ export class OverviewPane {
             project && h("span", { class: "project-chip" }, icon("folder"), project),
             task.turn.holder !== "human" && h("span", { class: "who-chip" }, icon(task.turn.holder === "external" ? "clock" : "bot"), turnText(task)))),
         due && h("span", { class: `due-tag${due.overdue ? " overdue" : due.soon ? " soon" : ""}` }, due.overdue ? t("Overdue · {0}", due.text) : due.text));
-      const delegation = quickDelegateActions(this.client, task, this.navigate, changed => {
-        if (changed) this.changed();
-        return this.load();
+      let wrapper: HTMLElement = row;
+      const applyLocal = () => {
+        if (!this.active || !this.taskSnapshot) return;
+        this.renderTasks(this.taskSnapshot, projects);
+        // Another row's in-flight action can defer the full render. Retire this row now.
+        if (this.deferred.has("tasks")) {
+          const focused = document.activeElement;
+          wrapper.hidden = true;
+          if (focused && wrapper.contains(focused)) this.body.querySelector<HTMLElement>(".today-title")?.focus({ preventScroll: true });
+        }
+      };
+      const delegation = quickDelegateActions(this.client, task, this.navigate, {
+        dispatched: target => { this.dispatched.add(task, target); applyLocal(); },
+        refresh: changed => {
+          if (changed) this.changed(WORK_SOURCES);
+          if (!this.active) return;
+          const tasks = this.live.read().tasks;
+          void this.load(0, true);
+          return tasks;
+        },
+        settled: this.release,
       });
       row.addEventListener("lumio-task-menu", () => {
-        const pick = delegation?.querySelector<HTMLButtonElement>(".quick-delegate-pick:not(:disabled)");
-        taskTurnMenu(this.client, task, row, () => { this.changed(); void this.load(); }, () => { void this.load(); },
+        const pick = delegation?.controls.querySelector<HTMLButtonElement>(".quick-delegate-pick:not(:disabled)");
+        taskTurnMenu(this.client, task, row, updated => {
+          if (updated && this.taskSnapshot?.status === "fulfilled") {
+            this.taskSnapshot = { status: "fulfilled", value: this.taskSnapshot.value.map(previous => previous.id === updated.id ? updated : previous) };
+            if (turnGroup(updated) !== "todo") applyLocal();
+            else this.renderTasks(this.taskSnapshot, projects);
+          }
+          this.changed(WORK_SOURCES); if (this.active) void this.load(0, true);
+        }, () => { if (this.active) void this.load(); },
           pick ? [{ label: t("Delegate to someone else"), run: () => pick.click() }] : []);
       });
-      return delegation ? h("div", { class: "task-action-row" }, row, delegation) : row;
+      if (delegation) wrapper = h("div", { class: "task-action-row" }, row, delegation.controls, delegation.error);
+      return wrapper;
     }));
   }
 
+  private decisionId(round: WorkAttention): string {
+    return JSON.stringify([round.task, round.job, round.round, round.stage, round.kind, round.since]);
+  }
+
+  private completeDecision(id: string): void {
+    this.completedDecisions.add(id);
+    if (this.active && this.decisionSnapshot) this.renderAttention(this.decisionSnapshot.snapshot, this.decisionSnapshot.tasks);
+    this.changed(WORK_SOURCES);
+    if (this.active) void this.load(0, true);
+  }
+
   private needsYou(approvals: Proposal[], standalone: ExecutionOverview["standalone_attention"] | undefined, error: unknown, tasks: WorkTask[], rounds: WorkAttention[], liveRequests: JobAttention): HTMLElement | null {
-    // 处理完一张卡片：先让「已处理」的确认停留一会儿再重画（changed 已让共用快照作废，这次读取一定是新的）。
-    const context = { client: this.client, hub: this.hub, navigate: this.navigate, expanded: this.expanded,
-      changed: () => { this.changed(); setTimeout(() => void this.load(), 900); } };
+    const context = { client: this.client, hub: this.hub, navigate: this.navigate, expanded: this.expanded };
+    const after = (id: string) => () => this.completeDecision(id);
     const cards = [
       ...liveRequests.map(request => this.needCard(request.job, request.kind === "approval" ? "approvals" : "help", "ochre",
         tasks.find(task => task.id === request.task)?.title ?? t("Agent run"), t("Expires at {0}", formatTime(request.expires)),
         request.kind === "approval" ? t("Waiting for your approval") : t("Agent has a question"), t("View run"),
         () => this.navigate("execution", request.job))),
-      ...rounds.map(item => attentionCard(item, context, "today")),
-      ...approvals.filter(isWorkProposal).map(p => proposalCard(p, context)),
-      ...approvals.filter(isProjectDeployment).map(p => projectDeploymentCard(p, context)),
+      ...rounds.map(item => attentionCard(item, { ...context, changed: after(this.decisionId(item)) }, "today")),
+      ...approvals.filter(isWorkProposal).map(p => proposalCard(p, { ...context, changed: after(p.id) })),
+      ...approvals.filter(isProjectDeployment).map(p => projectDeploymentCard(p, { ...context, changed: after(p.id) })),
       ...approvals.filter(p => !isWorkProposal(p) && !isProjectDeployment(p)).map(p => this.needCard(p.id, "approvals", "ochre",
         p.operation.op === "exec.privileged" ? p.operation.args.argv.join(" ") : p.operation.op, p.reason, t("Approval"), t("Review"), () => this.navigate("approvals"))),
       ...(standalone?.items ?? []).map(item => this.standaloneCard(item)),

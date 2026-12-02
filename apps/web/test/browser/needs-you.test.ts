@@ -3,6 +3,7 @@ import { ExecutionOverview, Job, JobAttention, NativeAction, NativeApproval, Not
 import { attentionCard, type AttentionContext } from "../../src/client/attention-card.ts";
 import { questionChoices } from "../../src/client/answer-choices.ts";
 import { LiveData } from "../../src/client/live-data.ts";
+import { ApiClientError } from "@lumio/api-client";
 import { setLang } from "../../src/client/i18n.ts";
 import { ExecutionPane } from "../../src/client/panes/execution.ts";
 import { needsYouCount, OverviewPane } from "../../src/client/panes/overview.ts";
@@ -17,7 +18,10 @@ class ElementStub extends EventTarget {
   dataset: Record<string, string> = {};
   parent?: ElementStub;
   className = "";
-  classList = { add() {}, remove() {} };
+  classList = {
+    add: (value: string) => { if (!this.className.split(" ").includes(value)) this.className += " " + value; },
+    remove: (value: string) => { this.className = this.className.split(" ").filter(item => item !== value).join(" "); },
+  };
   style = {};
   innerHTML = "";
   value = "";
@@ -52,7 +56,16 @@ class ElementStub extends EventTarget {
       ? [...(matches(child) ? [child] : []), ...child.querySelectorAll(selector)] : []);
   }
   querySelector(selector: string): ElementStub | undefined {
-    if (selector === ".today-title" || selector === ".notice-mark-all") return this.find(node => node.className.split(" ").includes(selector.slice(1)));
+    return this.find(node => selector.split(", ").some(part => {
+      if (part.startsWith(".")) return node.className.split(" ").includes(part.slice(1));
+      if (part === "[data-menu-open]") return node.hasAttribute("data-menu-open");
+      if (part === "[aria-busy=true]") return node.attrs["aria-busy"] === "true";
+      return false;
+    }));
+  }
+  closest(selector: string): ElementStub | undefined {
+    if (selector === "[hidden]" && this.hidden || selector === "[data-pad-row]" && this.dataset.padRow) return this;
+    return this.parent?.closest(selector);
   }
   focus(): void { Object.defineProperty(document, "activeElement", { configurable: true, value: this }); }
   remove(): void {
@@ -483,6 +496,108 @@ function todayReminders(notices: Notice[]) {
   const pane = new OverviewPane(owner as unknown as HTMLElement, client as never, hub as never, () => {}, "Synthetic", () => live.invalidate(), live);
   return { owner, pane, unread, writes, client, row: (id: string) => owner.find(node => node.dataset.padRow === id) };
 }
+
+function todayDelegations(post: (request: WorkCommandRequest) => Promise<unknown>) {
+  const ready = (number: number, due?: string) => WorkTask.parse({
+    schema_version: 3, type: "task", id: "task_" + String(number).padStart(26, "0"), title: `Synthetic task ${number}`, description: "",
+    created: "2026-11-17T00:00:00Z", updated: `2026-11-${String(25 - number).padStart(2, "0")}T00:00:00Z`, due,
+    created_by: `act_${suffix}`, updated_by: `act_${suffix}`, outcome: "open", revision: 1,
+    turn: { holder: "human", reason: "todo", since: "2026-11-17T00:00:00Z" },
+    dependencies: [], tags: [], references: [], next_target: { target: "codex@fixture", source: "project" },
+  });
+  const tasks = Array.from({ length: 7 }, (_, index) => ready(index + 1));
+  const fresh = Promise.withResolvers<WorkTask[]>();
+  let taskReads = 0;
+  const client = {
+    workTasks: () => ++taskReads === 1 ? Promise.resolve(tasks) : fresh.promise,
+    workProjects: async () => [], executionOverview: emptyOverview, proposals: async () => [],
+    notices: async () => ({ notices: [] }), jobAttention: async () => [], workCommand: post,
+  };
+  const hub = { attention: async () => [] };
+  const live = new LiveData(client as never, hub);
+  const owner = new ElementStub("div");
+  const pane = new OverviewPane(owner as unknown as HTMLElement, client as never, hub as never, () => {}, "Synthetic", sources => live.invalidate(sources), live);
+  const row = (index: number) => owner.find(node => node.dataset.padRow === tasks[index]!.id);
+  const delegate = (index: number) => {
+    const control = row(index)!.parent!.find(node => node.className.split(" ").includes("quick-delegate"))!;
+    control.parent!.isConnected = true;
+    return control;
+  };
+  return { tasks, fresh, pane, row, delegate };
+}
+
+test("Today shows progress then removes an acknowledged dispatch and fills the next slot before the task read", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const f = todayDelegations(() => first.promise);
+  try {
+    await Bun.sleep(0);
+    expect(f.row(6)).toBeUndefined();
+    const action = f.delegate(0);
+    action.focus();
+    action.click();
+    expect(action.disabled).toBe(true);
+    expect(action.textContent).toContain("Delegating…");
+    first.resolve({ kind: "job", target: "codex@fixture", job: { spec: { id: `job_${suffix}` } } });
+    await Bun.sleep(0);
+    expect(f.row(0)).toBeUndefined();
+    expect(f.row(6)).toBeDefined();
+
+    f.fresh.resolve(f.tasks);
+    await Bun.sleep(0);
+    expect(f.row(0)).toBeUndefined();
+  } finally { f.pane.dispose(); }
+});
+
+test("Today keeps a failed delegation visible and checks an unconfirmed request before offering an idempotent retry", async () => {
+  const requestIds: string[] = [];
+  const f = todayDelegations(async request => {
+    requestIds.push(request.request_id);
+    if (requestIds.length === 1) throw new ApiClientError({ code: "INTERNAL", message: "Synthetic transport failure" });
+    throw new ApiClientError({ code: "CONFLICT", message: "The task changed." }, 409);
+  });
+  try {
+    await Bun.sleep(0);
+    const action = f.delegate(0);
+    action.click();
+    await Bun.sleep(0);
+    expect(action.parent?.parent?.textContent).toContain("Unable to confirm delegation");
+    expect(f.row(0)).toBeDefined();
+    action.click();
+    expect(requestIds).toHaveLength(1);
+    f.fresh.resolve(f.tasks);
+    await Bun.sleep(0);
+    expect(action.parent?.parent?.textContent).toContain("retry the same request");
+    action.click();
+    await Bun.sleep(0);
+    expect(requestIds).toHaveLength(2);
+    expect(requestIds[1]).toBe(requestIds[0]!);
+    expect(action.parent?.parent?.textContent).toContain("The task changed.");
+    expect(action.disabled).toBe(false);
+    f.fresh.resolve(f.tasks);
+  } finally { f.pane.dispose(); }
+});
+
+test("scoped invalidation supersedes the affected read and shares unrelated responses", async () => {
+  const old = Promise.withResolvers<WorkTask[]>();
+  let tasks = 0, notices = 0, runs = 0;
+  const live = new LiveData({
+    workTasks: () => ++tasks === 1 ? old.promise : Promise.resolve([]),
+    notices: async () => { notices++; return { notices: [], unread: 0 }; },
+    executionOverview: async () => { runs++; return emptyOverview(); },
+    proposals: async () => [], jobAttention: async () => [],
+  }, { attention: async () => [] });
+  const before = live.read();
+  live.invalidate(["tasks"]);
+  const after = live.read();
+  expect(after.notices).toBe(before.notices);
+  expect(after.execution).toBe(before.execution);
+  const current = await after.snapshot;
+  old.resolve([]);
+  await before.snapshot;
+  expect(live.latest).toBe(current);
+  expect(live.isCurrent(before)).toBe(false);
+  expect([tasks, notices, runs]).toEqual([2, 1, 1]);
+});
 
 test("marking a focused Today reminder removes it after the write and focuses the next row", async () => {
   const [first, second] = [syntheticNotice(1), syntheticNotice(2)];

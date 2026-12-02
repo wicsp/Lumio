@@ -92,6 +92,9 @@ export class KnowledgePane {
   private privateButton = h("button", { type: "button", class: "filter-btn", "aria-pressed": "false", title: t("Show notes marked private") });
   private generation = 0;
   private searchGeneration = 0;
+  private searchSignature?: string;
+  private detailReading?: symbol;
+  private detailRefreshPending = false;
   private active = true;
   private currentPath = "";
   private selected?: string;
@@ -169,6 +172,11 @@ export class KnowledgePane {
     this.listPane.append(this.filterHost, this.results, this.related);
     const reader = h("div", { class: "rail-host" }, this.detail, this.outline.element);
     onDetailInput(reader, () => this.markDetailRead());
+    const resumeDetail = () => queueMicrotask(() => {
+      if (this.detailRefreshPending) void this.refreshDetail();
+    });
+    this.detail.addEventListener("focusout", resumeDetail);
+    this.detail.addEventListener("lumio-refresh-unblocked", resumeDetail);
     this.split.append(this.listPane, this.graphHost, reader);
     this.renderFilters();
     this.showPlaceholder();
@@ -241,7 +249,51 @@ export class KnowledgePane {
   }
 
   resume(): void { this.editor?.refreshImageSettings(); }
-  liveRefresh():void{if(!this.dirty)void this.search(true);}
+  liveRefresh(): void {
+    void this.search(true);
+    void this.refreshDetail();
+  }
+
+  private canRefreshDetail(): boolean {
+    const focused = document.activeElement;
+    return this.active && !this.root.hidden && !!this.displayed && !this.dirty && !this.saver?.saving &&
+      !this.writing?.images.hasPending && !this.writing?.imageSave && !this.detail.querySelector("[data-menu-open]") &&
+      !document.querySelector("dialog[open]") &&
+      !(focused && this.detail.contains(focused) && focused.matches?.("input, textarea, select, [contenteditable=true]"));
+  }
+
+  private async refreshDetail(): Promise<void> {
+    const shown = this.displayed;
+    const selected = this.selected;
+    if (!shown || !selected || this.detailReading) return;
+    this.detailRefreshPending = !this.canRefreshDetail();
+    if (this.detailRefreshPending) return;
+    const generation = this.generation, includePrivate = this.includePrivate;
+    const reading = this.detailReading = Symbol();
+    const startRevision = this.saver?.base.revision;
+    const current = () => this.active && generation === this.generation && includePrivate === this.includePrivate;
+    try {
+      const doc = startRevision && shown.note.id ? await this.client.knowledgeDocument(shown.note.id) : undefined;
+      const note = doc?.document ?? await this.client.show(selected, { includePrivate });
+      if (!current()) return;
+      if (doc ? doc.revision === this.saver?.base.revision : JSON.stringify(note) === JSON.stringify(shown)) return;
+      const links = await this.client.links(selected, { includePrivate }).catch(() => undefined);
+      if (!current()) return;
+      if (!this.canRefreshDetail() || startRevision !== this.saver?.base.revision) {
+        this.detailRefreshPending = true;
+        return;
+      }
+      const scroll = this.detail.scrollTop;
+      this.generation++;
+      this.clearWriter();
+      this.render(note, links, doc, true);
+      this.detail.scrollTop = scroll;
+    } catch {
+      // Keep the open note readable through temporary failures.
+    } finally {
+      if (this.detailReading === reading) this.detailReading = undefined;
+    }
+  }
   private setGraphMode(graph: boolean): void {
     this.graphMode = graph;
     this.graphHost.hidden = !graph;
@@ -274,7 +326,7 @@ export class KnowledgePane {
     this.includePrivate = !this.includePrivate;
     this.renderFilters();
     // 关闭私密时：作废所有在途请求，清空列表与正文。
-    this.generation++; this.searchGeneration++;
+    this.generation++; this.searchGeneration++; this.searchSignature = undefined;
     clear(this.results); this.selected = undefined; this.showPlaceholder();
     void this.search();
   }
@@ -297,12 +349,18 @@ export class KnowledgePane {
       const result = await this.client.search(this.query.value.trim(), { includePrivate, limit: 60, ...(this.type ? { type: this.type as (typeof NOTE_TYPES)[number] } : {}) });
       if (!this.active || generation !== this.searchGeneration || includePrivate !== this.includePrivate) return;
       const hits = result.hits;
+      const signature = JSON.stringify([result.query, hits, includePrivate, this.type]);
+      if (this.searchSignature === signature) return;
+      this.searchSignature = signature;
       if (!hits.length) { clear(this.results, empty(this.query.value.trim() ? t("No matching notes.") : t("No notes yet."))); return; }
       const terms = matchTerms(result.query);
       clear(this.results, ...hits.map(hit => this.row(hit, terms)));
       markSelected(this.results, this.selected);
     } catch (error) {
-      if (!quiet && this.active && generation === this.searchGeneration) clear(this.results, failure(t("Knowledge is unavailable: {0}", errorText(error)), () => this.search()));
+      if (!quiet && this.active && generation === this.searchGeneration) {
+        this.searchSignature = undefined;
+        clear(this.results, failure(t("Knowledge is unavailable: {0}", errorText(error)), () => this.search()));
+      }
     }
   }
 
@@ -341,7 +399,7 @@ export class KnowledgePane {
     try { const base = new URL(this.currentPath, "https://vault.invalid/"); return decodeURIComponent(new URL(reference, base).pathname.slice(1)); } catch { return reference; }
   }
 
-  private render(note: NoteDetail, links: LinksResult | undefined): void {
+  private render(note: NoteDetail, links: LinksResult | undefined, doc?: KnowledgeDocument, quiet = false): void {
     this.displayed = note;
     this.focusChanged?.();
     this.currentPath = note.note.path;
@@ -380,8 +438,8 @@ export class KnowledgePane {
         h("div", { class: "backlinks" }, ...(links ? linkSections(links) : [])))));
     this.detail.scrollTop = 0;
     this.outlineEntries = () => renderedOutline(this.detail, body); this.outline.refresh();
-    this.markDetailRead();
-    if(editableId(note.note))void this.enableEditing(note);
+    if (!quiet) this.markDetailRead();
+    if(editableId(note.note))void this.enableEditing(note, doc);
     else this.markReadOnly();
   }
 
@@ -605,10 +663,10 @@ export class KnowledgePane {
     return session;
   }
 
-  private async enableEditing(note:NoteDetail):Promise<void>{
+  private async enableEditing(note: NoteDetail, fresh?: KnowledgeDocument): Promise<void> {
     const generation=this.generation;
     try{
-      const doc=await this.client.knowledgeDocument(note.note.id!);if(!this.active||generation!==this.generation)return;
+      const doc=fresh ?? await this.client.knowledgeDocument(note.note.id!);if(!this.active||generation!==this.generation)return;
       const article=this.detail.querySelector("article")!;const content=article.querySelector(".reader-content")!;
       const oldBody=content.querySelector(".markdown")!;const oldTitle=article.querySelector("h1")!;
       const title = h("textarea", { class: "reader-title note-title", rows: 1, maxlength: 500, "aria-label": t("Title") });
@@ -702,7 +760,13 @@ export class KnowledgePane {
             if (!this.split.closest("[hidden]")) history.replaceState(null, "", "#knowledge");
           }
           this.store.remove(`note:${id}`);
-          if (this.active) void this.search(true);
+          if (this.active) {
+            this.searchGeneration++;
+            this.searchSignature = undefined;
+            const row = Array.from(this.results.querySelectorAll<HTMLElement>("[data-id]")).find(item => item.dataset.id === id);
+            (row?.closest(".delete-row") ?? row)?.remove();
+            void this.search(true);
+          }
         },
         restored: item => {
           if (!this.active) return;
@@ -719,6 +783,7 @@ export class KnowledgePane {
     this.saveStatus.textContent=saver.saving?t("Saving…"):saver.error?t("Draft saved on this device"):saver.dirty?t("Unsaved changes"):"";
     if(saver.dirty&&!this.store.persistent)this.saveStatus.textContent=t("Browser storage unavailable; keep this page open until saved.");
     if(!saver.saving&&!saver.error&&!saver.dirty&&saver.base.revision!==this.linksRevision){this.linksRevision=saver.base.revision;void this.refreshLinks(saver);void this.search();}
+    if (this.detailRefreshPending && !saver.saving && !saver.dirty) void this.refreshDetail();
     clear(this.saveError);if(!saver.error)return;
     const conflict=(saver.error as {reason?:string}).reason==="revision_conflict";
     this.saveError.append(failure(conflict?t("The note changed elsewhere. Your draft is kept."):errorText(saver.error)),h("button",{type:"button",class:"btn btn-small",onclick:()=>conflict?void this.compareNote():void saver.save()},conflict?t("Compare saved version"):t("Retry same save")),

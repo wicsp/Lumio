@@ -31,6 +31,9 @@ export class ApprovalsPane {
   private status: Proposal["status"] = "pending";
   private proposals: Proposal[] = [];
   private selected?: string;
+  private shown?: Proposal;
+  private selectedStatus?: HTMLElement;
+  private listSignature?: string;
   private generation = 0;
   private detailGeneration = 0;
   private active = true;
@@ -69,23 +72,65 @@ export class ApprovalsPane {
 
   private showPlaceholder(): void {
     this.detailGeneration++;
+    this.shown = undefined;
+    this.selectedStatus = undefined;
     this.split.classList.remove("has-detail");
     clear(this.detail, placeholder("approvals"));
   }
 
   private async load(quiet = false): Promise<void> {
     const generation = ++this.generation;
-    if (!quiet || !this.list.childElementCount) clear(this.list, loading());
+    if (!quiet || !this.list.childElementCount) {
+      this.listSignature = undefined;
+      clear(this.list, loading());
+    }
     try {
       const proposals = await this.client.proposals(this.status);
       if (!this.active || generation !== this.generation) return;
       this.proposals = proposals;
-      if (!proposals.length) { clear(this.list, empty(this.status === "pending" ? t("No pending requests.") : t("Nothing here."))); return; }
-      clear(this.list, ...proposals.map(p => this.proposalRow(p)));
-      markSelected(this.list, this.selected);
+      this.renderList();
+      if (this.shown?.status === this.status && !proposals.some(proposal => proposal.id === this.selected) &&
+        !this.detail.querySelector(".is-busy, [aria-busy=true]")) {
+        this.selected = undefined;
+        this.showPlaceholder();
+      }
     } catch (error) {
-      if (this.active && generation === this.generation) clear(this.list, failure(errorText(error), () => this.load()));
+      if (this.active && generation === this.generation && !quiet) clear(this.list, failure(errorText(error), () => this.load()));
     }
+  }
+
+  private renderList(): void {
+    const signature = JSON.stringify([this.status, this.proposals]);
+    if (this.listSignature === signature) return;
+    this.listSignature = signature;
+    if (!this.proposals.length) {
+      clear(this.list, empty(this.status === "pending" ? t("No pending requests.") : t("Nothing here.")));
+      return;
+    }
+    clear(this.list, ...this.proposals.map(proposal => this.proposalRow(proposal)));
+    markSelected(this.list, this.selected);
+  }
+
+  private applyDecision(updated?: Proposal): void {
+    this.changed();
+    if (!this.active) return;
+    if (updated) {
+      this.generation++;
+      this.proposals = this.proposals.flatMap(item => item.id !== updated.id ? [item] : updated.status === this.status ? [updated] : []);
+      this.renderList();
+      if (this.selected === updated.id) {
+        this.shown = updated;
+        if (this.selectedStatus) {
+          this.selectedStatus.className = this.statusClass(updated);
+          this.selectedStatus.textContent = STATUS[updated.status];
+        }
+      }
+    }
+    void this.load(true);
+  }
+
+  private statusClass(proposal: Proposal): string {
+    return `pill ${proposal.status === "pending" ? "pill-ochre" : proposal.status === "accepted" ? "pill-green" : ""}`;
   }
 
   private proposalRow(p: Proposal): HTMLElement {
@@ -105,17 +150,19 @@ export class ApprovalsPane {
   private openProposal(proposal: Proposal): void {
     const generation = ++this.detailGeneration;
     this.selected = proposal.id; markSelected(this.list, proposal.id);
+    this.shown = proposal;
+    this.selectedStatus = undefined;
     this.split.classList.add("has-detail");
     const op = proposal.operation;
     if (isWorkProposal(proposal) || isProjectDeployment(proposal)) {
+      const status = this.selectedStatus = h("span", { class: this.statusClass(proposal), role: "status" }, STATUS[proposal.status]);
+      const context = { client: this.client, navigate: this.navigate, changed: (updated?: Proposal) => this.applyDecision(updated) };
       clear(this.detail, h("div", { class: "detail" },
         h("div", { class: "detail-crumbs" },
           h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Back to list"), "data-pad-back": true, onclick: () => { this.selected = undefined; markSelected(this.list, undefined); this.showPlaceholder(); } }, icon("back")),
           h("span", {}, title(proposal)),
-          h("span", { class: `pill ${proposal.status === "pending" ? "pill-ochre" : proposal.status === "accepted" ? "pill-green" : ""}` }, STATUS[proposal.status])),
-        isProjectDeployment(proposal)
-          ? projectDeploymentCard(proposal, { client: this.client, navigate: this.navigate, changed: () => { this.changed(); void this.load(); } })
-          : proposalCard(proposal, { client: this.client, navigate: this.navigate, changed: () => { this.changed(); void this.load(); } }, "approvals")));
+          status),
+        isProjectDeployment(proposal) ? projectDeploymentCard(proposal, context) : proposalCard(proposal, context, "approvals")));
       return;
     }
     if (op.op !== "exec.privileged") return;
@@ -129,14 +176,21 @@ export class ApprovalsPane {
     const decide = async (yes: boolean) => {
       if (pending) return;
       pending = true; buttons(); clear(note);
+      const control = yes ? accept : reject;
+      const label = control.textContent;
+      control.setAttribute("aria-busy", "true");
+      control.textContent = t("Submitting…");
       try {
-        await (yes ? this.client.acceptProposal(proposal.id) : this.client.rejectProposal(proposal.id));
+        const updated = await (yes ? this.client.acceptProposal(proposal.id) : this.client.rejectProposal(proposal.id));
         toast(yes ? t("Accepted") : t("Rejected"));
-        this.changed();
-        if (this.active) { this.selected = undefined; this.showPlaceholder(); void this.load(); }
+        if (this.active && this.selected === proposal.id) { this.selected = undefined; this.showPlaceholder(); }
+        this.applyDecision(updated);
       } catch (error) {
         clear(note, failure(t("{0} Refresh the list to check the current state; don't submit again.", errorText(error))));
         pending = false; buttons();
+      } finally {
+        control.removeAttribute("aria-busy");
+        control.textContent = label;
       }
     };
     reject.addEventListener("click", () => void decide(false));

@@ -84,7 +84,7 @@ export function riskyProposal(proposal: WorkProposal): boolean {
     && (stage.access === "full" || !!stage.hooks));
 }
 
-export interface ProposalContext { client: Client; navigate: Navigate; changed(): void }
+export interface ProposalContext { client: Client; navigate: Navigate; changed(updated?: Proposal): void }
 
 /** 今日与审批页共用的卡片。 */
 export function proposalCard(proposal: WorkProposal, ctx: ProposalContext, layout?: "approvals"): HTMLElement {
@@ -128,14 +128,20 @@ export function proposalCard(proposal: WorkProposal, ctx: ProposalContext, layou
   const decide = async (yes: boolean) => {
     if (busy) return;
     busy = true; approve.disabled = reject.disabled = true; clear(error);
+    card.classList.add("is-busy");
+    const submit = yes ? approve : reject;
+    clear(submit, h("span", { class: "spinner", "aria-hidden": "true" }), t("Submitting…"));
     try {
-      await (yes ? ctx.client.acceptProposal(proposal.id) : ctx.client.rejectProposal(proposal.id));
+      const updated = await (yes ? ctx.client.acceptProposal(proposal.id) : ctx.client.rejectProposal(proposal.id));
       clear(card, h("p", { class: "attn-done" }, icon("check"), yes ? (task ? t("Approved. Lumio is carrying it out.") : t("Approved. The template is saved.")) : t("Rejected.")));
       card.classList.add("is-done");
-      ctx.changed();
+      card.classList.remove("is-busy");
+      ctx.changed(updated);
     } catch (cause) {
       clear(error, failure(isConflict(cause) ? t("The task changed after this was proposed, so it can't be applied. Reject it and ask again if needed.") : errorText(cause)));
       busy = false; approve.disabled = reject.disabled = false;
+      clear(submit, icon(yes ? "check" : "close"), t(yes ? "Approve" : "Reject"));
+      card.classList.remove("is-busy");
     }
   };
   approve.addEventListener("click", () => void decide(true));
