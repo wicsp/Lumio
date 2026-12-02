@@ -5,6 +5,7 @@ import {
   type Capture, type Proposal, type WorkTask,
 } from "@lumio/schema";
 import { WorkError } from "@lumio/work";
+import { isCaptureTranscriptionJob, retainedCaptureJobNotice } from "./capture-job-attention.ts";
 import type { Capabilities } from "./capabilities.ts";
 import type { DecisionGate, NoticeDecisionInput } from "./decision-gate.ts";
 import { HubError } from "./errors.ts";
@@ -42,7 +43,7 @@ const visibleNotice = `(event NOT GLOB '${captureEventPrefix}*' OR EXISTS (
   WHERE capture.id=substr(workbench_notices.event, ${captureEventPrefix.length + 1})
     AND capture.owner=workbench_notices.owner
     AND coalesce(json_extract(capture.record,'$.capture.triage'),'')<>'discard'
-))`;
+)) AND (event NOT GLOB 'turn:*' OR ${retainedCaptureJobNotice})`;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const invalid = () => new HubError("INVALID", { key: "notices.invalid", args: [] });
 const ref = (module: ResourceRef["module"], id: string) => ResourceRef.parse({ module, id });
@@ -104,7 +105,7 @@ export class Notices {
   }
 
   round(job: Job, task?: string, alreadyPushed = false): void {
-    if (!job.result || !roundStatus(job.result.status)) return;
+    if (!job.result || !roundStatus(job.result.status) || isCaptureTranscriptionJob(this.hub.db, job.spec.id)) return;
     this.enqueue({ kind: "turn", event: "turn:" + job.spec.id, job: job.spec.id, task, alreadyPushed,
       owners: this.humans(), created: job.result.finished });
   }
@@ -161,6 +162,7 @@ export class Notices {
   private async details(source: Source, identity: Identity): Promise<Details | undefined> {
     switch (source.kind) {
       case "turn": {
+        if (isCaptureTranscriptionJob(this.hub.db, source.job)) return;
         try {
           const { result } = await this.modules.capabilities.execute("execution.job.show", { job: source.job }, identity);
           const job = Job.parse(result), status = job.result && roundStatus(job.result.status);

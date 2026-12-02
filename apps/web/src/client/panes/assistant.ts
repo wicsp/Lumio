@@ -123,7 +123,7 @@ export class AssistantPane {
       h("header", { class: "bar" },
         h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Conversations"), onclick: () => this.layout.classList.toggle("show-side") }, icon("assistant")),
         h("h1", { class: "bar-title" }, t("Assistant")),
-        h("div", { class: "segmented", role: "group", "aria-label": t("View") }, this.segChat, this.segMemory),
+        h("div", { class: "segmented", role: "group", "aria-label": t("View mode") }, this.segChat, this.segMemory),
         h("span", { class: "bar-spacer" }), this.exportButton,
         h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: () => void this.refresh() }, icon("refresh"))),
       this.layout);

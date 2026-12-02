@@ -12,6 +12,7 @@ import { HubError } from "./errors.ts";
 import { captureKind, extractCapture, normalizeCaptureUrl, type Extracted } from "./inbox-extract.ts";
 import { bilibiliDescription, bilibiliJobUrl, readBilibiliJob, startBilibiliJob } from "./inbox-bilibili.ts";
 import { CaptureFailure, type CaptureNetwork } from "./inbox-fetch.ts";
+import { transcriptionAuditPrefix } from "./capture-job-attention.ts";
 import { InboxFiles } from "./inbox-files.ts";
 import { Jobs } from "./jobs.ts";
 import type { InboxProxySettings } from "./inbox-proxy-settings.ts";
@@ -387,7 +388,7 @@ export class Inbox {
       value.transcriptionJob = job.spec.id;
       if (capture.kind === "video") this.state.put(value);
       else this.update(value, { kind: "video" });
-      this.hub.audit(this.hub.recoveryIdentity(capture.owner), "inbox.extract", "allow", undefined, `transcription:${job.spec.id}`);
+      this.hub.audit(this.hub.recoveryIdentity(capture.owner), "inbox.extract", "allow", undefined, transcriptionAuditPrefix + job.spec.id);
     })();
     return true;
   }

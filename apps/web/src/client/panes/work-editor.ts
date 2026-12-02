@@ -711,7 +711,7 @@ export class WorkEditor {
     void load();
     render();
     return h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("Tasks")),
-      h("div", { class: "detail-actions" }, h("div", { class: "segmented segmented-small", role: "group", "aria-label": t("View") }, listBtn, graphBtn))), body);
+      h("div", { class: "detail-actions" }, h("div", { class: "segmented segmented-small", role: "group", "aria-label": t("View mode") }, listBtn, graphBtn))), body);
   }
 
   /** 项目依赖图：未完成任务自左向右按依赖分层，可开工的高亮；项目外未完成的前置以虚线标出。 */

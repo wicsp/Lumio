@@ -6,6 +6,7 @@ import { AssistantConversation, AssistantMain, AssistantMainEnsure, AssistantMes
 import { newId } from "@lumio/foundation";
 import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
+import { captureTranscriptionJobs } from "./capture-job-attention.ts";
 import { WorkError } from "@lumio/work";
 import type { BusinessModules } from "./modules.ts";
 import { boundedText } from "./bounded-body.ts";
@@ -460,6 +461,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const tasks = modules.work.tasks();
         return store.executionStore.overview({
           visible: tasks.map(task => task.id),
+          background: captureTranscriptionJobs(store.db),
           current: tasks.flatMap(({ turn }) => [turn.job, ...(turn.parallel ?? []).map(branch => branch.job)].filter((id): id is string => !!id)),
           needs: tasks.flatMap(({ outcome, turn }) => outcome === "open" && turn.holder === "human" && turn.round && turn.job
             && (RESPONSE_REASONS as readonly string[]).includes(turn.reason) ? [turn.job] : []),
