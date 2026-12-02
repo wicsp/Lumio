@@ -36,7 +36,7 @@ describe("execution attention follows the current turn", () => {
   test("a current review or checkpoint needs attention even though the run is done", () => {
     const old = run(1, "waiting_for_human", 1), current = run(2, "done", 1, 3);
     const checkpoint = WorkAttention.parse({ ...attention(current), stage: "tag-ok", prompt: "Tag it?" });
-    const groups = executionGroups([current, old], [task(1, human("review", current))], [checkpoint]);
+    const groups = executionGroups([current, old], [task(1, { ...human("review", current), stage: checkpoint.stage })], [checkpoint]);
     expect(groups.needs).toEqual([current]);
     expect(groups.history).toEqual([old]);
   });
@@ -72,6 +72,21 @@ describe("execution attention follows the current turn", () => {
       task(1, { holder: "nobody", reason: "on_hold", since: at }),
     ];
     for (const current of turns) expect(executionGroups(jobs, [current])).toEqual({ needs: [], live: [], history: jobs });
+  });
+
+  test("stale attention stays in run history after a task is held, blocked or deleted", () => {
+    const job = run(1, "waiting_for_human", 1);
+    const current = task(1, human("answer", job));
+    const decision = attention(job, "question");
+    expect(executionGroups([job], [current], [decision]).needs).toEqual([job]);
+    for (const tasks of [
+      [task(1, { holder: "nobody", reason: "on_hold", since: at })],
+      [{ ...current, blocked_by: [id("task", 2)] }],
+      [],
+    ]) {
+      expect(executionGroups([job], tasks, [decision]).history).toEqual([job]);
+      expect(executionGroups([job], tasks).history).toEqual([job]);
+    }
   });
 
   test("matching the current job also checks the task id", () => {

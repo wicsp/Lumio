@@ -1,6 +1,6 @@
 import type { Notice, WorkTask } from "@lumio/schema";
 import { settled, type AttentionSnapshot, type LiveSnapshot } from "./live-data.ts";
-import { isBlocked } from "./turn.ts";
+import { isBlocked, matchesDecision } from "./turn.ts";
 
 /** 规则判为重要的（需要你回答、验收、处理失败、待批准）已经在「需要你处理」里，这里不重复。 */
 export function pendingNotices(notices: readonly Notice[]): Notice[] {
@@ -8,16 +8,24 @@ export function pendingNotices(notices: readonly Notice[]): Notice[] {
 }
 
 export function visibleDecisions(snapshot: AttentionSnapshot, tasks: WorkTask[] | undefined) {
-  const blocked = new Set(tasks?.filter(isBlocked).map(task => task.id));
-  const taskVisible = (id: string) => tasks !== undefined && !blocked.has(id);
+  const actionable = new Map(tasks?.filter(task => task.outcome === "open" && !isBlocked(task)).map(task => [task.id, task]));
   return {
     approvals: (settled(snapshot.proposals) ?? []).filter(proposal => {
       if (proposal.operation.op !== "work.command") return true;
       const { args } = proposal.operation.args.operation;
-      return !("task" in args) || taskVisible(args.task);
+      if (!("task" in args)) return true;
+      const task = actionable.get(args.task);
+      return task !== undefined && (args.expected_revision === undefined || args.expected_revision === task.revision);
     }),
-    rounds: (settled(snapshot.attention) ?? []).filter(item => taskVisible(item.task)),
-    liveRequests: (settled(snapshot.jobAttention) ?? []).filter(item => item.task === null || taskVisible(item.task)),
+    rounds: (settled(snapshot.attention) ?? []).filter(item => {
+      const task = actionable.get(item.task);
+      return task !== undefined && matchesDecision(item, task);
+    }),
+    liveRequests: (settled(snapshot.jobAttention) ?? []).filter(item => {
+      if (item.task === null) return true;
+      const turn = actionable.get(item.task)?.turn;
+      return turn?.reason === "working" && (turn.job === item.job || turn.parallel?.some(branch => branch.job === item.job));
+    }),
   };
 }
 

@@ -682,9 +682,10 @@ test("Today and its badge exclude task decisions until the prerequisites are res
   const prerequisite = "task_01JABCDEFGHJKMNPQRSTVWXYZ2";
   const blockedTask = WorkTask.parse({ ...task, schema_version: 3, type: "task", title: round.title, description: "",
     created_by: `act_${suffix}`, updated_by: `act_${suffix}`, created: round.since, updated: round.since,
+    turn: { ...task.turn, reason: "review" },
     tags: [], references: [], dependencies: [prerequisite], blocked_by: [prerequisite] });
   const blockedRequest = WorkTask.parse({ ...blockedTask, id: otherTaskId, title: "Synthetic live question",
-    turn: { holder: "codex@fixture", reason: "working", since: round.since } });
+    turn: { holder: "codex@fixture", reason: "working", since: round.since, job: "job_01JABCDEFGHJKMNPQRSTVWXYZ1", round: 1 } });
   const requests = JobAttention.parse([
     { task: otherTaskId, job: "job_01JABCDEFGHJKMNPQRSTVWXYZ1", kind: "question", expires: round.since },
     { task: null, job: "job_01JABCDEFGHJKMNPQRSTVWXYZ2", kind: "approval", expires: round.since },
@@ -725,6 +726,21 @@ test("Today and its badge exclude task decisions until the prerequisites are res
   expect(owner.textContent).toContain(round.title);
   expect(owner.textContent).toContain(blockedRequest.title);
   expect(button(owner, "Approve")).toBeDefined();
+
+  // The decision APIs can still return the older snapshots when these changes race a refresh.
+  tasks = [{ ...tasks[0]!, revision: blockedTask.revision + 1, turn: { holder: "nobody", reason: "on_hold", since: round.since } }];
+  live.invalidate();
+  pane.liveRefresh();
+  expect(needsYouCount(await live.get())).toBe(1);
+  expect(owner.find(node => node.attrs["data-task"] === round.task)).toBeUndefined();
+  expect(owner.textContent).not.toContain(blockedRequest.title);
+
+  tasks = [];
+  live.invalidate();
+  pane.liveRefresh();
+  expect(needsYouCount(await live.get())).toBe(1);
+  expect(owner.textContent).not.toContain(round.title);
+  expect(button(owner, "Approve")).toBeUndefined();
 
   taskError = new Error("Synthetic task read failed");
   live.invalidate();

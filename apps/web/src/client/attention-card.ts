@@ -15,7 +15,7 @@ import { answerCommand, engineTargets, formatTime, grantCommand, itemsPermission
 import type { StagePermissions } from "@lumio/schema";
 import { helperMissingNotice } from "./privileged-helper.ts";
 import { agentStages, checkpointCommand, type CheckpointAction } from "./plan.ts";
-import { finishCommand, handCommand } from "./turn.ts";
+import { finishCommand, handCommand, matchesDecision } from "./turn.ts";
 import { dispatchToast } from "./delegate.ts";
 import { autosize, clear, failure, h, icon, openMenu, select, toast } from "./dom.ts";
 import { speechButton } from "./speech-input.ts";
@@ -47,12 +47,6 @@ const KIND: Record<WorkAttention["kind"], { label: string; glyph: string; tone: 
   review: { label: "Ready for your review", glyph: "check", tone: "green" },
   failed: { label: "Run failed", glyph: "alert", tone: "red" },
 };
-
-export function matchesDecision(item: WorkAttention, task: WorkTask): boolean {
-  const reason = item.kind === "question" ? "answer" : item.kind;
-  return task.outcome === "open" && task.turn.holder === "human" && task.turn.reason === reason
-    && task.turn.job === item.job && task.turn.round === item.round && task.turn.stage === item.stage && task.turn.since === item.since;
-}
 
 /** where：today 显示任务标题；task 在任务页里，不重复标题；job 在执行详情里。 */
 export function attentionCard(item: WorkAttention, ctx: AttentionContext, where: "today" | "task" | "job" = "today"): HTMLElement {

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PROJECT_STATUSES, type WorkCommandRequest, type WorkProject, type WorkTask, type WorkTaskDetail } from "@lumio/schema";
-import { answerCommand, commentCommand, dispatchCommand, engineTargets, newRequestId, projectCreateCommand, taskCreateCommand, workPatchCommand } from "../commands.ts";
+import { answerCommand, commentCommand, dispatchCommand, engineTargets, projectCreateCommand, taskCreateCommand, workPatchCommand } from "../commands.ts";
 import { drafts } from "../drafts.ts";
 import { ago, dateInputValue, dueLabel, isoFromDateInput } from "../format.ts";
 import { t } from "../i18n.ts";
+import { confirmDelete, prepareWorkDelete } from "../trash-actions.ts";
 import { groupTasksByTurn, isBlocked, turnActionCommand, turnActions, TURN_ACTION_LABELS, TURN_GROUP_LABELS, turnGroup, turnText } from "../turn.ts";
 import { useDirty, useFocus, useWorkspace } from "./context.ts";
 import { useResource } from "./resources.ts";
@@ -116,7 +117,7 @@ function TaskView({ detail, saved, projects }: { detail: WorkTaskDetail; saved(v
     refresh(WORK);
   });
 
-  const reviewJob = turnGroup(task) === "needs" && detail.executions.at(-1)?.job;
+  const reviewJob = turnGroup(task) === "needs" && task.turn.job;
   return <div className="rx-stack">
     {reviewJob && <ReviewRound task={task} job={reviewJob} text={discussion} setText={setDiscussion} busy={action.busy} submit={run} />}
     <Group title={task.title}>
@@ -206,13 +207,16 @@ function WorkFields<T extends WorkTask | WorkProject>({ record, saved, projects 
   }
 
   function remove() {
-    const text = record.type === "task" ? t("Delete this task?") : t("Delete this project?");
-    if (!window.confirm(text + "\n" + record.title + "\n" + t("It stays in Recently deleted for 30 days, where you can restore it or delete it permanently."))) return;
-    const request_id = newRequestId("delete");
-    void action.run(() => session.client.workCommand(record.type === "task"
-      ? { request_id, operation: { op: "work.task.delete", args: { task: record.id, expected_revision: record.revision } } }
-      : { request_id, operation: { op: "work.project.delete", args: { project: record.id, expected_revision: record.revision } } }),
-    () => { refresh(WORK); navigate("trash"); });
+    const route = location.hash;
+    const current = () => !session.signal.aborted && location.hash === route;
+    void action.run(() => prepareWorkDelete(session.client, record), target => {
+      if (!current() || document.querySelector("dialog[open]")) return;
+      confirmDelete(session.client, {
+        ...target,
+        deleted: () => { refresh(WORK); if (current()) navigate("trash"); },
+        restored: () => refresh(WORK),
+      });
+    });
   }
 
   return <div className="rx-form">

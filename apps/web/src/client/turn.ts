@@ -2,7 +2,7 @@
  * 任务的「轮到谁」（ADR 0032）：界面按它分组、显示与操作。
  * 任务没有状态和负责人；只有结局（open / done / cancelled）与轮到谁（持有者 + 原因）。
  */
-import { RESPONSE_REASONS, type WorkCommandRequest, type WorkTask } from "@lumio/schema";
+import { RESPONSE_REASONS, type WorkAttention, type WorkCommandRequest, type WorkTask } from "@lumio/schema";
 import { statusIcon } from "./dom.ts";
 import { t, translated } from "./i18n.ts";
 import { newRequestId } from "./commands.ts";
@@ -18,6 +18,12 @@ const REASON_LABELS: Record<string, string> = translated({
 });
 
 export const needsYou = (task: WorkTask) => task.outcome === "open" && task.turn.holder === "human" && (RESPONSE_REASONS as readonly string[]).includes(task.turn.reason);
+
+export function matchesDecision(item: WorkAttention, task: WorkTask): boolean {
+  const reason = item.kind === "question" ? "answer" : item.kind;
+  return task.outcome === "open" && task.turn.holder === "human" && task.turn.reason === reason
+    && task.turn.job === item.job && task.turn.round === item.round && task.turn.stage === item.stage && task.turn.since === item.since;
+}
 
 /** 被阻塞（ADR 0039）：结局 open 且有未完成的前置。它叠加在「轮到谁」之上，不改变交接。 */
 export const isBlocked = (task: WorkTask) => task.outcome === "open" && (task.blocked_by?.length ?? 0) > 0;
