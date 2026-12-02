@@ -29,6 +29,7 @@ export class JobOutput {
   private readonly active = new Map<string, Extract<JobActivityEvent, { type: "tool_started" }>["tool"]>();
   report?: string;
   sessionId?: string;
+  piFailure?: "connection" | "model";
   constructor(private readonly engine: Engine, private readonly cwd: string, private readonly emit: (event: Payload) => void = () => {}, private readonly redact: (value: string) => string = value => value) {}
 
   push(chunk: Buffer, end = false) {
@@ -99,7 +100,13 @@ export class JobOutput {
     } else if (row.type === "tool_execution_end") {
       this.finish(row.toolCallId, row.isError ? "failed" : "completed");
     } else if (row.type === "message_end" && row.message?.role === "assistant") {
-      if (row.message.stopReason === "error") { this.emit({ type: "error", category: "engine" }); return; }
+      if (row.message.stopReason === "error") {
+        this.piFailure = typeof row.message.errorMessage === "string" && /\bconnection error\b/i.test(row.message.errorMessage)
+          ? "connection" : "model";
+        this.emit({ type: "error", category: "engine" });
+        return;
+      }
+      if (row.message.stopReason === "stop" || row.message.stopReason === "toolUse") this.piFailure = undefined;
       const content = row.message.content;
       if (!Array.isArray(content)) return;
       const text = content.filter(part => part?.type === "text" && typeof part.text === "string").map(part => part.text).join("\n").trim();
