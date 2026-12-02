@@ -4,7 +4,7 @@
 import { App } from "./app.ts";
 import { lang, t } from "./i18n.ts";
 import { applyTheme } from "./theme.ts";
-import { sharedCapture, stashShare } from "./panes/inbox.ts";
+import { sharedCapture, stashShare } from "./capture-input.ts";
 import { preventPageZoom, trackViewport } from "./viewport.ts";
 import { registerMathElement } from "./math-element.ts";
 import { toast } from "./dom.ts";

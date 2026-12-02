@@ -21,6 +21,8 @@ import { isBlocked, turnGroup, turnIcon, turnText } from "../turn.ts";
 import { isWorkProposal, proposalCard } from "../proposal-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
 import { personalSchedule } from "./personal.ts";
+import { pendingNotices, visibleDecisions } from "../workbench-data.ts";
+export { needsYouCount, pendingNotices } from "../workbench-data.ts";
 import { LiveData, settled, settleRead, type AttentionSnapshot, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 
 type Personal = Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>;
@@ -536,29 +538,3 @@ function byFocus(a: WorkTask, b: WorkTask): number {
   return b.updated.localeCompare(a.updated);
 }
 const byDue = byFocus;
-
-/** 规则判为重要的（需要你回答、验收、处理失败、待批准）已经在「需要你处理」里，这里不重复。 */
-export function pendingNotices(notices: readonly Notice[]): Notice[] {
-  return notices.filter(notice => !notice.read && notice.level !== "silent" && !(notice.level === "important" && notice.graded.by === "rule"));
-}
-
-function visibleDecisions(snapshot: AttentionSnapshot, tasks: WorkTask[] | undefined) {
-  const blocked = new Set(tasks?.filter(isBlocked).map(task => task.id));
-  const taskVisible = (id: string) => tasks !== undefined && !blocked.has(id);
-  return {
-    approvals: (settled(snapshot.proposals) ?? []).filter(proposal => {
-      if (!isWorkProposal(proposal)) return true;
-      const { args } = proposal.operation.args.operation;
-      return !("task" in args) || taskVisible(args.task);
-    }),
-    rounds: (settled(snapshot.attention) ?? []).filter(item => taskVisible(item.task)),
-    liveRequests: (settled(snapshot.jobAttention) ?? []).filter(item => item.task === null || taskVisible(item.task)),
-  };
-}
-
-/** 「需要你处理」的卡片数；侧栏 Today 的数字用同一套前置筛选。 */
-export function needsYouCount(snapshot: LiveSnapshot): number {
-  const { approvals, rounds, liveRequests } = visibleDecisions(snapshot, settled(snapshot.tasks));
-  return rounds.length + liveRequests.length
-    + (settled(snapshot.execution)?.standalone_attention.total ?? 0) + approvals.length;
-}

@@ -18,6 +18,12 @@
     "@lumio/api-client": "workspace:*",
     "@lumio/schema": "workspace:*",
     "katex": "0.19.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
     "uqr": "^0.1.2"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0"
   }
 }
