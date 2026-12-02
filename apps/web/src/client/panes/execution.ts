@@ -288,7 +288,7 @@ export class ExecutionPane {
               onclick: () => this.navigate("work", "tasks", sourceTaskIntent([{ module: "execution", id: routine }, { module: "execution", id: job.spec.id, label: jobTitle(job, this.taskTitles).slice(0, 200) }])) }, t("Follow up on this run")),
             live && h("button", { type: "button", class: "btn btn-small", disabled: cancelling, onclick: () => this.cancel(job) }, icon("stop"), cancelling ? t("Cancelling…") : t("Cancel run")))),
         h("div", { class: "detail-head" },
-          h("h2", { class: "inline-title" }, h("span", { class: "button-row" }, statusIcon(job.status), jobTitle(job, this.taskTitles))),
+          h("h2", { class: "run-title" }, statusIcon(job.status), h("span", {}, jobTitle(job, this.taskTitles))),
           h("p", { class: "detail-sub button-row" }, h("span", { class: `pill ${pillFor(job.status)}` }, JOB_LABELS[job.status]), h("span", {}, jobSubtitle(job, this.runtimeName)), h("span", { class: "mono" }, job.spec.id))),
         job.status === "unknown" && h("div", { class: "notice" }, icon("alert"), h("span", {}, t("This run's result can't be confirmed. Check the device and files first; it won't be rerun automatically."))),
         job.result?.error && failure(job.result.error),
