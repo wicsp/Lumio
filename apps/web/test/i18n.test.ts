@@ -34,4 +34,12 @@ describe("web i18n", () => {
     expect(t("not a key {0}", 1)).toBe("not a key 1");
     setLang("en", false);
   });
+  test("View distinguishes an action from a display mode", () => {
+    setLang("zh", false);
+    try {
+      expect(t("View")).toBe("查看");
+      expect(t("View mode")).toBe("视图");
+    } finally { setLang("en", false); }
+    expect(t("View")).toBe("View");
+  });
 });

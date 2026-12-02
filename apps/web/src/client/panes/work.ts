@@ -69,7 +69,7 @@ export class WorkPane {
     root.append(
       h("header", { class: "bar" },
         h("h1", { class: "bar-title" }, t("Work")),
-        h("div", { class: "segmented", role: "group", "aria-label": t("View") },
+        h("div", { class: "segmented", role: "group", "aria-label": t("View mode") },
           h("button", { type: "button", "data-pad-row": "work:tasks", "aria-pressed": String(mode === "tasks"), onclick: () => navigate("work", "tasks") }, t("Tasks")),
           h("button", { type: "button", "data-pad-row": "work:projects", "aria-pressed": String(mode === "projects"), onclick: () => navigate("work", "projects") }, t("Projects")),
           h("button", { type: "button", "aria-label": t("Runs and routines"), onclick: () => navigate("execution") },
