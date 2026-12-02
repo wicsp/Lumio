@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
-import { InstanceGitHub, pairingReference } from "./instance-github.ts";
+import { GitHubOwner } from "./github-owner.ts";
+import { GitHubAccount } from "./github-account.ts";
+import { readFileSync } from "node:fs";
+import { InstanceGitHub } from "./instance-github.ts";
 import { HubGitDelivery } from "./hub-git-delivery.ts";
 import { ProjectOperations } from "./project-operations.ts";
 import { ProjectDeliverySetup } from "./project-delivery-setup.ts";
@@ -91,6 +93,7 @@ export class BusinessModules {
   readonly workCommands: WorkCommands;
   readonly projectOperations: ProjectOperations;
   readonly hubGitDelivery: HubGitDelivery;
+  readonly githubAccount: GitHubAccount;
   readonly instanceGitHub: InstanceGitHub;
   readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
@@ -193,14 +196,14 @@ export class BusinessModules {
     const managedApp = projectGitHubAppSource({ LUMIO_GITHUB_APP_CONFIG_FILE: managedPath }, config.publicUrl);
     const githubApp = () => options.githubProjectApp ?? externalApp() ?? managedApp();
     const externalPath = process.env.LUMIO_GITHUB_APP_CONFIG_FILE;
-    this.instanceGitHub = new InstanceGitHub(config.publicUrl, managedPath, () => !!githubApp(), identity => {
-      const token = store.db.query<{ created: string }, [string, string]>(
-        "SELECT created FROM tokens WHERE label=? AND actor_id=? AND revoked IS NULL").get(identity.label, identity.actor.id);
-      return token && !(externalPath && existsSync(externalPath)) ? pairingReference(identity, token.created) : undefined;
-    }, () => {
+    const managers = new GitHubOwner(store.db, () => {
       if (process.env.LUMIO_GITHUB_APP_ADMIN_PAIRING) return process.env.LUMIO_GITHUB_APP_ADMIN_PAIRING;
       try { return externalPath && readFileSync(externalPath + ".administrator", "utf8").trim(); } catch { return undefined; }
     });
+    this.githubAccount = new GitHubAccount(store, this.work, githubApp, managers, config.publicUrl);
+    this.instanceGitHub = new InstanceGitHub(config.publicUrl, managedPath, () => !!githubApp(), identity => managers.reference(identity),
+      () => undefined, fetch, identity => managers.manages(identity),
+      (login,grant,client) => this.githubAccount.adopt(login,grant,client));
     this.projectDeliverySetup = new ProjectDeliverySetup(store, this.work, this.projectOperations, githubApp,
       installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined,
       this.instanceGitHub);

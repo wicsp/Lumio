@@ -1,3 +1,4 @@
+import { githubSettings } from "../github-settings.ts";
 import { observationSettings } from "../observation-settings.ts";
 import type { UsageObservations } from "../usage-observations.ts";
 /**
@@ -160,6 +161,10 @@ export class SettingsPane {
           this.group(t("Project concurrency"), concurrency.projects),
           this.group(t("Task execution"), interaction.element)),
           dispose: () => { interaction.dispose(); concurrency.dispose(); } };
+      }
+      case "github": {
+        const settings = githubSettings(this.session.client);
+        return { ...settings, element: page(settings.element) };
       }
       case "devices": {
         const hubRows = h("div", { class: "set-rows" }), runtimeRows = h("div", { class: "set-rows" });

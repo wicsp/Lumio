@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InstanceGitHubCommand, InstanceGitHubView } from "@lumio/schema";
-import { projectGitHubAppSource } from "../src/github-project-app.ts";
+import { createGitHubProjectApp, GitHubLoginExpired, projectGitHubAppSource } from "../src/github-project-app.ts";
 import { InstanceGitHub, pairingReference } from "../src/instance-github.ts";
 import type { Identity } from "../src/store.ts";
 
@@ -101,7 +101,7 @@ test("only a live manifest registration opens the GitHub form, with a page-local
   await f.send({ action: "cancel", state: start.registration_state });
   expect(f.instance.registrationPage(start.registration_state!, now).status).toBe(410);
 });
-test("a human sees only their own public reference until deployment pins that exact pairing", async () => {
+test("settings privately migrate a designated owner session without revealing browser references", async () => {
   const { HubStore } = await import("../src/store.ts");
   const { readConfig } = await import("../src/config.ts");
   const { startHub } = await import("../src/server.ts");
@@ -112,6 +112,7 @@ test("a human sees only their own public reference until deployment pins that ex
   const actor = store.createActor("fixture-browser-owner", "human");
   const browser = store.replaceToken("primary", actor.name);
   const other = store.replaceToken("secondary", actor.name);
+  const ownerRef = pairingReference({actor,label:"primary"},store.tokens().find(t=>t.label === "primary")!.created);
   store.close();
   const configPath = join(dir, "external-app.json");
   const original = process.env.LUMIO_GITHUB_APP_CONFIG_FILE;
@@ -130,9 +131,9 @@ test("a human sees only their own public reference until deployment pins that ex
     const view = async (token: string) => ProjectDeliverySetupView.parse(await (await call(path + "/delivery-setup", token)).json());
     const first = await view(browser);
     expect(first.instance_setup).toBeUndefined();
-    expect(first.pairing_reference).toHaveLength(32);
-    expect((await view(other)).pairing_reference).not.toBe(first.pairing_reference);
-    writeFileSync(configPath + ".administrator", first.pairing_reference!);
+    expect(first.pairing_reference).toBeUndefined();
+    expect((await view(other)).pairing_reference).toBeUndefined();
+    writeFileSync(configPath + ".administrator", ownerRef);
     expect((await view(browser)).instance_setup).toBe(true);
     expect((await view(other)).instance_setup).toBeUndefined();
     const url = path + "/instance-github";
@@ -149,4 +150,33 @@ test("a human sees only their own public reference until deployment pins that ex
     else process.env.LUMIO_GITHUB_APP_CONFIG_FILE = original;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("account provider paginates installation repositories and checks user administration", async () => {
+  const paths: string[] = [];
+  const fetcher = (async (input, init) => {
+    const url = new URL(String(input));
+    paths.push(url.pathname + url.search);
+    if (url.pathname === "/login/oauth/access_token") {
+      expect(JSON.parse(String(init?.body)).grant_type).toBe("refresh_token");
+      return Response.json({ error: "bad_refresh_token" });
+    }
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic");
+    if (url.pathname === "/user/installations") return Response.json({ installations: [
+      { id: 4, app_slug: "fixture-app" }, { id: 5, app_slug: "other" },
+      { id: 6, app_slug: "fixture-app", suspended_at: now.toISOString() },
+    ] });
+    if (url.pathname === "/user/installations/4/repositories") {
+      const repositories = url.searchParams.get("page") === "1"
+        ? Array.from({ length: 100 }, (_, i) => ({ id: i+1, full_name: "fixture/r"+i, permissions: { admin: i === 0 } }))
+        : [{ id: 101, full_name: "fixture/last" }];
+      return Response.json({ repositories });
+    }
+    if (url.pathname === "/repos/fixture/last") return Response.json({ id: 101, permissions: { admin: true } });
+    throw Error("unexpected endpoint");
+  }) as typeof fetch;
+  const provider = createGitHubProjectApp({ ...credentials, privateKey: pem, callback: origin }, fetcher).account;
+  expect(await provider.repositories("synthetic")).toEqual([{ id: 101, name: "fixture/last" }, { id: 1, name: "fixture/r0" }]);
+  expect(paths).toContain("/user/installations/4/repositories?per_page=100&page=2");
+  await expect(provider.renew("fixture-refresh")).rejects.toBeInstanceOf(GitHubLoginExpired);
 });

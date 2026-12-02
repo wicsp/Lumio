@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants, existsSync, linkSync, openSync, closeSync, fstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { GitHubAppImport, InstanceGitHubCommand, InstanceGitHubView } from "@lumio/schema";
-import { createGitHubProjectApp, setupError } from "./github-project-app.ts";
+import { createGitHubProjectApp, setupError, type UserGrant } from "./github-project-app.ts";
 import { text as msg } from "./messages.ts";
 import { HubError } from "./errors.ts";
 import type { Identity } from "./store.ts";
@@ -55,12 +55,14 @@ export class InstanceGitHub {
   }
   constructor(private readonly origin: string | undefined, private readonly file: string,
     private readonly configured: () => boolean, private readonly reference: (identity: Identity) => string | undefined,
-    private readonly administrator: () => string | undefined, private readonly fetcher: Fetch = fetch) {}
+    private readonly administrator: () => string | undefined, private readonly fetcher: Fetch = fetch, private readonly manages?: (identity: Identity) => boolean,
+    private readonly adopt?: (user: {id:number;login:string}, grant: UserGrant, client: string) => void) {}
 
   access(identity: Identity) {
     if (identity.actor.role !== "human" || !this.origin?.startsWith("https://")) return {};
     const id = this.reference(identity);
     if (!id) return {};
+    if (this.manages) return this.manages(identity) ? { instance_setup: true as const } : {};
     return id === this.administrator() ? { instance_setup: true as const } : { pairing_reference: id };
   }
 
@@ -87,7 +89,7 @@ export class InstanceGitHub {
     // GitHub accepts manifests as HTML form posts. Limit that CSP exception to this single-purpose page.
     const target = flow.organization ? "https://github.com/organizations/" + flow.owner + "/settings/apps/new" : "https://github.com/settings/apps/new";
     const manifest = JSON.stringify({ url: this.origin, redirect_url: this.origin + "/", callback_urls: [this.origin + "/"],
-      public: false, hook_attributes: { url: this.origin, active: false }, default_events: [],
+      setup_url: this.origin + "/#settings/github", public: false, hook_attributes: { url: this.origin, active: false }, default_events: [],
       default_permissions: { contents: "write", pull_requests: "write" } }).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
     const scriptNonce = nonce();
     const button = msg("delivery-setup.registration-continue");
@@ -170,10 +172,13 @@ export class InstanceGitHub {
         if (input.action === "cancel") { this.status = "unconfigured"; }
         else {
           let credentials: Credentials;
+          let authorized: { user: {id:number;login:string}; grant: UserGrant } | undefined;
           if (flow.imported) {
             this.status = "verify-failed";
             credentials = flow.imported.credentials;
-            await this.app(credentials).userToken(input.code, flow.imported.verifier);
+            const account = this.app(credentials).account;
+            const grant = await account.exchange(input.code, flow.imported.verifier);
+            if (this.adopt) authorized = { grant, user: await account.login(grant.access) };
           } else {
             const response = await this.fetcher("https://api.github.com/app-manifests/" + input.code + "/conversions", {
               method: "POST", redirect: "error", signal: AbortSignal.timeout(15000), headers: { Accept: "application/vnd.github+json" },
@@ -188,6 +193,7 @@ export class InstanceGitHub {
           this.unsaved = { credentials, owner: flow.owner };
           this.status = "save-pending";
           await this.publish(now);
+          if (authorized) this.adopt?.(authorized.user, authorized.grant, credentials.client);
         }
       }
     } catch (error) {

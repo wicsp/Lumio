@@ -1,3 +1,4 @@
+import { chooseGitHubRepository } from "../github-settings.ts";
 import { editProjectHelpers } from "../project-helpers.ts";
 import { openProjectDeliverySetup } from "../project-delivery-setup.ts";
 import { editProjectOperations } from "../project-operation-controls.ts";
@@ -330,12 +331,17 @@ export class WorkEditor {
           } }, r.helpers ? t("Edit limits") : t("Require individual approval"))),
           row(t("Project concurrency"), "clock", this.textInput("max_concurrent", r.max_concurrent?.toString(), "1", "number"))),
         group(t("Repository and worktrees"),
-          row(t("Repository"), "link", this.textInput("repo", r.repo, t("URL or path, for reference"))),
+          row(t("Remote repository"), "link", h("button",{type:"button",class:"prop-btn",onclick:async()=>{
+            if (!await this.flush() || this.record.type !== "project") return;
+            await chooseGitHubRepository(this.client,this.record,next=>{
+              if (this.active && this.record.id === next.id) { this.record=next; this.writer.accept(next); this.renderProps(); this.hooks.changed(); }
+            });
+          }},r.repo ?? t("Select a repository"))),
           row(t("Automatic Git worktrees"), "folder", worktree),
           row(t("Worktree base"), "route", this.textInput("worktree_base", r.worktree_base, "origin/main")),
           row(t("Project operations"), "check", h("div", { class: "button-row" },
             h("button", { type: "button", class: "prop-btn",
-              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Connect GitHub")),
+              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Set up managed delivery")),
             h("button", { type: "button", class: "prop-btn",
               onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Advanced"))))),
         h("div", { class: "props" }, tags), this.updated);

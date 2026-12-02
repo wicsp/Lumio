@@ -79,6 +79,11 @@ export const V2_ROUTES = [
   { operation: "project-operation.policy", method: "GET", pattern: /^\/v2\/work\/project-deployments\/(prop_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/work/project-deployments/<id>" },
   { operation: "project-operation.start", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/start$/, path: "/v2/runtime/project-operations/start" },
   ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
+    pattern: /^\/v2\/settings\/github$/, path: "/v2/settings/github" })),
+  ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
+    pattern: /^\/v2\/settings\/github\/app$/, path: "/v2/settings/github/app" })),
+  { operation: "delivery-setup.owner", method: "POST", pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/github-repository$/, path: "/v2/work/projects/<id>/github-repository" },
+  ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
     pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/instance-github$/, path: "/v2/work/projects/<id>/instance-github" })),
   ...(["GET", "POST"] as const).map(method => ({ operation: "delivery-setup.owner" as const, method,
     pattern: /^\/v2\/work\/projects\/(prj_[0-9A-HJKMNP-TV-Z]{26})\/delivery-setup$/, path: "/v2/work/projects/<id>/delivery-setup" })),
@@ -157,20 +162,30 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     }
     if (route.operation === "delivery-setup.owner") {
       const project = route.pattern.exec(new URL(request.url).pathname)![1]!;
+      const origin = request.headers.get("origin");
+      if (route.path === "/v2/settings/github") {
+        const account = modules.githubAccount;
+        const result = route.method === "GET" ? await account.view(identity,now) : await account.command(identity,origin,await json(request),now);
+        return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (route.path.endsWith("/github-repository")) return Response.json(await modules.githubAccount.select(project,identity,origin,await json(request),now));
       const service = modules.projectDeliverySetup;
-      if (route.path.endsWith("/instance-github")) {
-        service.view(project, identity, now);
+      if (route.path.endsWith("/instance-github") || route.path === "/v2/settings/github/app") {
+        if (project) service.view(project, identity, now);
         const setup = modules.instanceGitHub;
         let view = setup.view(identity, now);
         if (route.method === "POST") {
           let body: unknown;
           try { body = JSON.parse(await boundedText(request.body, 24000)); }
           catch { throw new HubError("INVALID", { key: "runtime.request_body_must_be_json", args: [] }); }
-          view = await setup.command(project, body, identity, request.headers.get("origin"), now);
+          view = await setup.command(project ?? "settings", body, identity, request.headers.get("origin"), now);
         }
         return Response.json(view, { headers: { "Cache-Control": "no-store" } });
       }
-      const view = route.method === "GET" ? service.view(project, identity, now) : await service.command(project, await json(request), identity, now);
+      const command = route.method === "POST" ? await json(request) : undefined;
+      const action = (command as {action?: string} | undefined)?.action;
+      if (modules.githubAccount.usesInstanceAuthorization() && (action === "connect" || action === "finish")) throw new HubError("CONFLICT",{key:"delivery-setup.changed",args:[]});
+      const view = route.method === "GET" ? service.view(project, identity, now) : await service.command(project, command, identity, now);
       return Response.json(view, { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "delivery-setup.device") {

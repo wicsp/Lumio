@@ -1,3 +1,4 @@
+import { GitHubOwner } from "./github-owner.ts";
 import { text as msg } from "./messages.ts";
 import { extraServices, healthVersion, publicHubChecks } from "./hub-checks.ts";
 import { version } from "./version.ts";
@@ -154,13 +155,31 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
   let token: string, runtimeToken: string;
   const name = await rememberLocalRuntime(state, runtimeName(host));
   try {
-    let human = store.actors().find((actor) => actor.role === "human");
+    const managers = new GitHubOwner(store.db, () => undefined);
+    let previousOwner;
+    if (previous?.token) {
+      try { previousOwner = store.authenticate("Bearer " + previous.token, new Date())?.actor; } catch { /* Revoked local login. */ }
+    }
+    let human = store.actors().find(actor => actor.role === "human" && actor.id === managers.actor())
+      ?? (previousOwner?.role === "human" ? previousOwner : undefined)
+      ?? store.actors().find((actor) => actor.role === "human");
+    const firstOwner = !human;
     human ??= store.createActor("owner", "human");
     const runtime = store.actors().find((actor) => actor.name === name);
     if (runtime && runtime.role !== "runtime") throw new HubError("CONFLICT", { key: "setup.local_runtime_name_conflicts_with_an_existing_non_runtime_actor", args: [] });
     const localRuntime = runtime ?? store.createActor(name, "runtime");
     for (const old of store.tokens()) if (old.actor_id === localRuntime.id && !old.revoked) store.revokeToken(old.label);
     token = store.replaceToken(`cli@${host}`, human.name);
+    if (firstOwner || managers.actor() === human.id || !managers.actor() && previousOwner?.id === human.id) {
+      const installer = { actor: human, label: `cli@${host}` };
+      managers.establish(installer);
+      if (config.publicUrl?.startsWith("https://")) {
+        const link = new URL("/",config.publicUrl);
+        link.hash = "settings/github?join=" + managers.invite(installer,new Date());
+        const html = '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><a href="' + link.href + '">' + msg("delivery-setup.owner-browser") + '</a>';
+        await privateFile(join(dirname(configPath),"owner-browser.html"),html);
+      }
+    }
     runtimeToken = store.replaceToken(`runtime@${name}`, name);
   } finally { store.close(); }
   await privateFile(configPath, JSON.stringify(CliConfig.parse({ hub_url: url, token, vault }), null, 2) + "\n");

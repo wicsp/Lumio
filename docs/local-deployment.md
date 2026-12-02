@@ -173,11 +173,11 @@ LUMIO_BILIBILI_TRANSCRIPTION_COMMAND=/absolute/path/bilibili-transcribe.sh
 
 ### 网页开通受管交付（ADR 0092、0095）
 
-在网页「项目操作 → 连接 GitHub」打开当前项目的向导。首次由管理员接入已有 App 或注册新 App，GitHub 返回同一项目。已有 App 可在其 GitHub 设置中生成所缺的客户端密钥及 PEM，回调地址为 Hub 的 HTTPS 根地址。网页选取文件并验证。App 需要 Contents 和 Pull requests 写权限以及 GitHub 自动授予的 metadata 读权限。之后的项目直接安装并授权仓库，然后选择设备、检查并启用。一个在线 Runtime 负责本地开发与检查，Hub 负责 GitHub 操作。已配对设备需支持 `hub_git_delivery`；仓库 checkout 的 origin 必须与项目匹配。
+在「设置 → GitHub」接入已有 App 或注册 App，再选择授权仓库。在各项目「远程仓库」选择相应仓库；所有项目复用同一次账户连接。需要受管交付时再检查设备并启用。一个在线 Runtime 负责本地开发与检查，Hub 负责 GitHub 操作。已配对设备需支持 `hub_git_delivery`；仓库 checkout 的 origin 必须与项目匹配。
 
 #### 管理员部署参数
 
-首次网页设置时，从预定管理员自己的已配对浏览器取得向导显示的「配对标识」。部署方将它指定为 `LUMIO_GITHUB_APP_ADMIN_PAIRING`，或在已有 `LUMIO_GITHUB_APP_CONFIG_FILE` 旁的同名加 `.administrator` 文件保存这一行标识。Mio 的文件是 `/etc/lumio-mio-trial/github-app.json.administrator`，由部署方写入、服务只读，立即生效。重新配对需重新指定。标识不能用于登录。Hub 将通过网页接入的配置存于私有状态目录的 `instance-github-app.json`，文件仅服务账号可读写。域名来自 `LUMIO_PUBLIC_URL`，需要 HTTPS。已有配置优先。
+安装机为所有者生成仅其可读的 `~/.config/lumio/owner-browser.html`，在十分钟内打开，可为同一人的已登录浏览器启用管理权限。已授权浏览器可从「设置 → GitHub」签发十分钟有效的一次性链接。旧部署显式指定的浏览器在首次访问时迁入所有者会话。Hub 将通过网页接入的配置存于私有状态目录的 `instance-github-app.json`，文件仅服务账号可读写。域名来自 `LUMIO_PUBLIC_URL`，需要 HTTPS。已有配置优先。
 
 兼容部署可继续用 GitHub App 的 `LUMIO_GITHUB_APP_CLIENT_ID`、
 `LUMIO_GITHUB_APP_CLIENT_SECRET`、`LUMIO_GITHUB_APP_SLUG` 和
@@ -194,7 +194,7 @@ Mio 使用 `--mio --recovery-file <私有路径>`，部署配置须先将 Hub �
 公开地址匹配且尚无配置文件时开放。其他部署可用 `--output` 和 `--key-path` 生成
 私有的 `github-app.env` 和 PEM 文件。所有者在 GitHub 页面亲自填写名称并创建 App。
 回调核对账户、权限和单次状态后保存部署凭据。如果 SSH 接入失败，部署方可在原机器用
-`--resume` 重试同一份私有凭据。随后所有者回到项目向导，只为所选仓库安装并授权。
+`--resume` 重试同一份私有凭据。随后所有者回到「设置 → GitHub」，在 GitHub 选择授权仓库，再在各项目中选仓。
 
 管理员将签名的 macOS 交付组件发布到可信 HTTPS 地址后，可用
 `LUMIO_DELIVERY_MAC_INSTALLER_URL` 将下载入口显示在开通向导中。
@@ -203,5 +203,4 @@ Mio 使用 `--mio --recovery-file <私有路径>`，部署配置须先将 Hub �
 无通用 Agent 引擎的 Runtime，名称为开发设备名加 `-delivery` 和 `-check`。两种入口使用同一个登记仓库 URL，
 并设置 `github_app: true`。已有使用私有环境令牌登记的入口仍可手动配置。
 
-项目所有者从「项目操作 → 设置受管交付」进入，按提示在 GitHub 选择当前项目仓库，
-返回 Lumio 连接并检查配对设备，就绪后确认启用。
+解除一个项目的仓库绑定只影响该项目。在设置中断开 GitHub 会列出受影响的项目，确认后停止相应项目的新交付。
