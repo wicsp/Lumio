@@ -48,6 +48,12 @@ export class LiveData {
   /** 最近一次的快照（可能为空）；渲染时先用它，避免空白闪烁。 */
   get latest(): LiveSnapshot | undefined { return this.last; }
 
+  /** Opening a detail can precede the application of the current snapshot. */
+  get currentNoticeRead(): LiveRead["notices"] | undefined {
+    if (this.inflight && this.inflightEpoch === this.epoch) return this.inflight.notices;
+    if (this.last) return Promise.resolve(this.last.notices);
+  }
+
   /** 数据刚被改过：之后的 get 必须重新读取。 */
   invalidate(): void { this.epoch++; this.last = undefined; }
 

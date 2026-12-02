@@ -140,7 +140,8 @@ export class KnowledgePane {
     event.returnValue = "";
   };
 
-  constructor(root: HTMLElement, private client: Client, initialReference?: string, private focusChanged?: () => void, private navigate?: Navigate) {
+  constructor(private root: HTMLElement, private client: Client, initialReference?: string, private focusChanged?: () => void,
+    private navigate?: Navigate, private onReadSubject?: (id: string) => void) {
     this.listButton.addEventListener("click", () => this.setGraphMode(false));
     this.graphButton.addEventListener("click", () => this.setGraphMode(true));
     this.filterHost.append(h("label", { class: "search-box" }, icon("search"), this.query), this.typeButton, this.privateButton);
@@ -166,7 +167,13 @@ export class KnowledgePane {
         h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: () => { void this.search(); if (this.selected) void this.open(this.selected, true); } }, icon("refresh"))),
       this.split);
     this.listPane.append(this.filterHost, this.results, this.related);
-    this.split.append(this.listPane, this.graphHost, h("div", { class: "rail-host" }, this.detail, this.outline.element));
+    const reader = h("div", { class: "rail-host" }, this.detail, this.outline.element);
+    const readOnInput = (event: Event) => { if (event.isTrusted) this.markDetailRead(); };
+    // Render and layout changes can scroll the detail without user input.
+    for (const type of ["pointerdown", "click", "wheel", "touchmove", "keydown"]) {
+      reader.addEventListener(type, readOnInput, { capture: true, passive: true });
+    }
+    this.split.append(this.listPane, this.graphHost, reader);
     this.renderFilters();
     this.showPlaceholder();
     this.unbindKeys = listKeys(this.results, id => void this.open(id));
@@ -223,11 +230,20 @@ export class KnowledgePane {
     this.unbindKeys();
   }
   async open(reference: string, reload = false): Promise<void> {
-    if (!reload && reference === this.selected && this.detail.querySelector(".reader")) return;
+    if (!reload && reference === this.selected && this.detail.querySelector(".reader")) {
+      this.markDetailRead();
+      return;
+    }
     if (!(await this.beforeLeave()) || !this.active) return;
     this.returnPoint = this.restorePoint = undefined;
     await this.read(reference);
   }
+  private markDetailRead(): void {
+    if (!this.onReadSubject || !this.active || this.root.hidden || document.visibilityState === "hidden") return;
+    const id = this.displayed?.note.id;
+    if (id) this.onReadSubject(id);
+  }
+
   resume(): void { this.editor?.refreshImageSettings(); }
   liveRefresh():void{if(!this.dirty)void this.search(true);}
   private setGraphMode(graph: boolean): void {
@@ -368,6 +384,7 @@ export class KnowledgePane {
         h("div", { class: "backlinks" }, ...(links ? linkSections(links) : [])))));
     this.detail.scrollTop = 0;
     this.outlineEntries = () => renderedOutline(this.detail, body); this.outline.refresh();
+    this.markDetailRead();
     if(editableId(note.note))void this.enableEditing(note);
     else this.markReadOnly();
   }

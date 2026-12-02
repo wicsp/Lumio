@@ -36,6 +36,11 @@ const SIDEBAR_KEY = "lumio.web.sidebar-collapsed";
 type PaneKey = Section | "projects";
 type MountedPane = { target: HTMLElement; pane: Pane };
 
+function unreadSubject(notice: Notice): string | undefined {
+  if (notice.read || notice.level === "silent") return undefined;
+  return notice.subject?.id;
+}
+
 export class WorkbenchView {
   private gamepad: GamepadInput;
   private speech: SpeechService;
@@ -66,16 +71,20 @@ export class WorkbenchView {
   private readonly onActivity = () => { this.lastActivity = Date.now(); };
   /** 未读提醒按对象分组（A1-5）：行上标小圆点，打开对象时标为已读。 */
   private unread = new Map<string, string[]>();
+  private readonly readingNotices = new Set<string>();
   private marking = false;
-  private readonly decorate = () => {
+  private decorate(): void {
     if (this.marking) return;
     this.marking = true;
     requestAnimationFrame(() => {
       this.marking = false;
-      for (const row of this.main.querySelectorAll<HTMLElement>("[data-id]")) row.classList.toggle("has-unread", this.unread.has(row.dataset.id!));
+      for (const row of this.main.querySelectorAll<HTMLElement>("[data-id]")) {
+        const ids = this.unread.get(row.dataset.id!);
+        row.classList.toggle("has-unread", ids?.some(id => !this.readingNotices.has(id)) ?? false);
+      }
     });
-  };
-  private observer = new MutationObserver(this.decorate);
+  }
+  private observer = new MutationObserver(() => this.decorate());
 
   private routeGeneration = 0;
   private readonly onRoute = async () => {
@@ -353,7 +362,7 @@ export class WorkbenchView {
     this.current = mounted;
     this.clearHighlights();
     this.dock?.pageChanged();
-    if (id && section !== "work") this.readSubject(id);
+    if (id && section !== "work" && section !== "knowledge") this.readSubject(id);
     this.padNavigation.routeChanged(!!id && section !== "settings");
     if (intent) mounted.pane.intent?.(intent);
   }
@@ -387,7 +396,8 @@ export class WorkbenchView {
     const activate = () => {
       if (!LoadedPane || disposed || target.hidden) return;
       target.replaceChildren();
-      const pane = new LoadedPane(target, this.session.client, id, () => this.dock?.pageChanged(), (s, i, n) => void this.go(s, i, n));
+      const pane = new LoadedPane(target, this.session.client, id, () => this.dock?.pageChanged(),
+        (s, i, n) => void this.go(s, i, n), subject => this.readSubject(subject));
       mounted.pane = pane;
       if (intent) pane.intent(intent);
     };
@@ -479,16 +489,38 @@ export class WorkbenchView {
   /** 标记当前对象上已经看到的未读提醒。 */
   private readSubject(id: string): void {
     const ids = this.unread.get(id);
-    if (!ids?.length) return;
-    this.unread.delete(id); this.decorate();
-    void this.session.client.readNotices(newRequestId("notice"), ids).then(() => void this.refreshCounts(), () => {});
+    if (ids?.length) {
+      this.markNoticesRead(id, ids);
+      return;
+    }
+    // A direct link can finish loading while the workbench's first notice request is pending.
+    void this.live.currentNoticeRead?.then(result => {
+      const notices = settled(result);
+      if (notices) this.markNoticesRead(id, notices.filter(notice => unreadSubject(notice) === id).map(notice => notice.id));
+    });
+  }
+
+  private markNoticesRead(subject: string, ids: string[]): void {
+    const pending = ids.filter(id => !this.readingNotices.has(id));
+    if (!pending.length) return;
+    for (const id of pending) this.readingNotices.add(id);
+    this.decorate();
+    void this.session.client.readNotices(newRequestId("notice"), pending).then(() => {
+      const remaining = this.unread.get(subject)?.filter(id => !pending.includes(id));
+      if (remaining?.length) this.unread.set(subject, remaining);
+      else this.unread.delete(subject);
+      this.changed();
+    }, () => { /* The unread entries remain available for the next interaction to retry. */ }).finally(() => {
+      for (const id of pending) this.readingNotices.delete(id);
+      this.decorate();
+    });
   }
 
   private applyNotices(notices: Notice[]): void {
     this.unread = new Map();
     for (const notice of notices) {
-      if (notice.read || notice.level === "silent" || !notice.subject) continue;
-      this.unread.set(notice.subject.id, [...this.unread.get(notice.subject.id) ?? [], notice.id]);
+      const subject = unreadSubject(notice);
+      if (subject) this.unread.set(subject, [...this.unread.get(subject) ?? [], notice.id]);
     }
     this.decorate();
     void this.dock.refreshExplorations();
