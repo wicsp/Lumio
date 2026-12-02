@@ -188,7 +188,14 @@ export class WorkCommands {
         const runtime = this.store.runtimes(this.now()).find(value => value.actor === parent.spec.runtime);
         const target = runtime && parent.spec.run.engine + "@" + runtime.registration.name;
         const account = this.store.jobActivity.account(row.job);
-        const details = children.map(({ task, job, record }) => msg("work.helper_report", task, job, record?.status ?? "unknown"));
+        const details = children.flatMap(({ task, job, record }) => {
+          const child = this.records.task(task);
+          return [
+            msg("work.helper_report", task, job, record?.status ?? "unknown"),
+            ...(child?.outcome === "open" && child.turn.job === job && child.turn.reason === "waiting"
+              && record && this.canTakeOverHelper(parent, record) ? [msg("work.helper_local_takeover", task)] : []),
+          ];
+        });
         const resumed = this.work.resumeCoordinator(parent, { target, unavailable: msg("work.helper_coordinator_unavailable"),
           inputSuffix: [msg("work.helper_resume_instruction"), ...details].join("\n"),
           account: account && { owner: account.owner, connection: account.connection } });
@@ -197,17 +204,25 @@ export class WorkCommands {
     }
   }
 
-  private canReviewHelper(identity: Identity, taskId: string): boolean {
-    if (!identity.job || identity.actor.role !== "agent") return false;
+  private canTakeOverHelper(coordinator: Job, helper: Job): boolean {
+    if (!helper.result || (helper.status !== "failed" && (helper.status !== "done" || helper.result.report?.trim()))) return false;
+    return coordinator.spec.runtime === helper.spec.runtime && coordinator.spec.workdir === helper.spec.workdir
+      && !coordinator.spec.worktree && !helper.spec.worktree;
+  }
+
+  private helperCompletion(identity: Identity, taskId: string): "review" | "takeover" | undefined {
+    if (!identity.job || identity.actor.role !== "agent") return;
     const coordinator = this.store.executionStore.get(identity.job);
     const root = coordinator?.spec.source?.task;
     const task = this.records.task(taskId);
     const helper = task?.turn.job ? this.store.executionStore.get(task.turn.job) : undefined;
     if (!coordinator || !root || !task || task.outcome !== "open" || task.turn.reason !== "waiting" || !helper?.result
-      || helper.status !== "done" || !this.activeRoot(identity.job, root) || !this.childOf(root, taskId)
-      || coordinator.project !== (task.project ?? null)) return false;
+      || !this.activeRoot(identity.job, root) || !this.childOf(root, taskId)
+      || coordinator.project !== (task.project ?? null)) return;
     const returned = this.store.db.query("SELECT 1 FROM work_helper_runs WHERE root=? AND task=? AND job=?").get(root, taskId, helper.spec.id);
-    return !!returned && this.records.executions(taskId).every(execution => execution.applied);
+    if (!returned || !this.records.executions(taskId).every(execution => execution.applied)) return;
+    if (helper.status === "done" && helper.result.report?.trim()) return "review";
+    if (this.canTakeOverHelper(coordinator, helper)) return "takeover";
   }
 
   decision(identity: Identity, request: WorkCommandRequest) {
@@ -218,7 +233,7 @@ export class WorkCommands {
       const replay = receipt?.operation === JSON.stringify(operation)
         && this.store.db.query("SELECT 1 FROM work_helper_review_receipts WHERE actor=? AND request=? AND job=?")
           .get(identity.actor.id, request_id, identity.job);
-      helperReview = !!replay || this.canReviewHelper(identity, operation.args.task);
+      helperReview = !!replay || !!this.helperCompletion(identity, operation.args.task);
     }
     return this.decide(identity.actor, { operation: "work.command", command: operation.op, args: operation.args, helperReview });
   }
@@ -328,9 +343,14 @@ export class WorkCommands {
         this.store.audit(identity, operation.op, decision.result, proposal.id, "pending_approval");
         return WorkCommandResult.parse({ kind: "proposal", proposal: proposal.id });
       }
+      const helperTakeover = operation.op === "work.task.finish" && operation.args.outcome === "done"
+        && this.helperCompletion(identity, operation.args.task) === "takeover";
       const permissionJob = operation.op === "work.task.grant" ? this.work.task(operation.args.task).turn.job : undefined;
       const value = this.work.command(request, identity.actor.id, undefined, { role: identity.actor.role, job: identity.job, helperLimits: helper?.limits });
       if (operation.op === "work.task.finish" && operation.args.outcome === "done" && identity.actor.role === "agent" && identity.job) {
+        if (helperTakeover) this.work.command({ request_id: `helper-takeover-${identity.job}-${operation.args.task}`,
+          operation: { op: "work.task.comment", args: { task: operation.args.task, body: msg("work.helper_taken_over", identity.job) } },
+        }, this.store.workActor().id, undefined, { role: "agent" });
         this.store.db.query("INSERT INTO work_helper_review_receipts(actor,request,job) VALUES(?,?,?)")
           .run(identity.actor.id, request.request_id, identity.job);
       }
