@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PNG } from "pngjs";
 import { encode } from "jpeg-js";
 import { newId } from "@lumio/foundation";
-import { AIConnection, AIProfile, AssistantEvent, AssistantMain, AssistantChatResult, AssistantChatRequest, Capture, CaptureCreateResult, GLANCE_LIMITS, Glance, GlanceCreate, KnowledgeOriginal, KnowledgeCreateResult, SearchResult, NoteDetail, AssistantModelRequest, AssistantToolCall, ExecutionTarget, JobResult, Proposal, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, WorkCommandResult, WorkTask, WorkTaskDetail, toolName, type AssistantModelResponse } from "@lumio/schema";
+import { AIConnection, AIProfile, AssistantEvent, AssistantMain, AssistantChatResult, AssistantChatRequest, Capture, CaptureCreateResult, Collection, CollectionSubmit, GLANCE_LIMITS, Glance, GlanceCreate, KnowledgeOriginal, KnowledgeCreateResult, SearchResult, NoteDetail, AssistantModelRequest, AssistantToolCall, ExecutionTarget, JobResult, Proposal, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, WorkCommandResult, WorkTask, WorkTaskDetail, toolName, type AssistantModelResponse } from "@lumio/schema";
 import { backupBusiness, verifyBusinessBackup } from "@lumio/storage";
 import type { AssistantModel } from "@lumio/assistant";
 import { ChatCompletionsModel } from "../src/assistant-model.ts";
@@ -83,6 +83,45 @@ async function setup(root: string, model?: AssistantModel | ((input: AssistantMo
 }
 
 const transcriptionCommand = "/synthetic/bilibili-transcribe";
+test("iPhone screenshot collections use a readable title and retain the device OCR", async () => {
+  const ocrText = "20:04 764 ☰ 示例咨询 · 让管理落地，让改进持续";
+  const generatedTitle = "示例咨询 · 管理改进";
+  let calls = 0;
+  await fixture(async f => {
+    for (const expected of [generatedTitle, /^iPhone (?:截图|screenshot)$/]) {
+      const glance = Glance.parse(await (await f.upload(meta({
+        app: { name: "iPhone" }, window_title: undefined, pointer: undefined,
+        ocr: [{ text: ocrText, box: { x: 0, y: 0, w: pixels.width, h: pixels.height } }], ocr_engine: "ios-vision@1",
+      }), png)).json());
+      const input = CollectionSubmit.parse({ request_id: randomUUID(), entry: "iphone-save", glance: glance.id });
+      const submitted = Collection.parse(await (await f.request("/v2/collections", "POST", input)).json());
+      let result = submitted;
+      for (let attempt = 0; attempt < 200 && result.state !== "completed"; attempt++) {
+        await Bun.sleep(10);
+        result = Collection.parse(await (await f.request(`/v2/collections/${submitted.id}`)).json());
+      }
+      expect(result).toMatchObject({ state: "completed", material: { kind: "screen" }, outcomes: [{ intent: { kind: "save" } }] });
+      const capture = await f.ready(result.outcomes[0]!.capture!);
+      const original = KnowledgeOriginal.parse(await (await f.request(`/v2/knowledge/originals?ref=${capture.entity!.id}`)).json());
+      const note = NoteDetail.parse(await (await f.request(`/v2/knowledge/notes/${capture.entity!.id}`)).json());
+      for (const value of [capture.title, note.note.title]) {
+        if (typeof expected === "string") expect(value).toBe(expected);
+        else expect(value).toMatch(expected);
+      }
+      expect(original.body).toContain(ocrText);
+      expect(result.material?.title).toBeUndefined();
+    }
+  }, input => {
+    calls++;
+    expect(input.tools).toEqual([]);
+    expect(input.messages[0]?.content).toContain("Ignore the status bar");
+    expect(input.messages[1]?.content).toContain(ocrText);
+    const title = calls === 1 ? ` ${generatedTitle} \n` : "\n\t";
+    return { content: JSON.stringify({ intents: [{ kind: "save" }], title }), tool_calls: [] };
+  });
+  expect(calls).toBe(2);
+});
+
 test("desktop Bilibili saves archive the transcription with the screenshot", () => fixture(async f => {
   const video = "https://www.bilibili.com/video/BV1xx411c7mD";
   const html = await readFile(new URL("../../../fixtures/i1-inbox/article.html", import.meta.url), "utf8");
