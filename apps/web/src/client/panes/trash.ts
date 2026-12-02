@@ -19,6 +19,8 @@ export class TrashPane {
   private list = h("div", { class: "trash-list" });
   private kind: TrashKind | "" = "";
   private generation = 0;
+  private items: TrashItem[] = [];
+  private signature?: string;
   private active = true;
 
   constructor(root: HTMLElement, private client: Client, private navigate: Navigate, private changed: () => void) {
@@ -45,16 +47,31 @@ export class TrashPane {
 
   private async load(quiet = false): Promise<void> {
     const generation = ++this.generation;
-    if (!quiet) clear(this.list, loading());
+    if (!quiet) { this.signature = undefined; clear(this.list, loading()); }
     try {
       const { items } = await this.client.trash(this.kind ? { kind: this.kind } : {});
       if (!this.active || generation !== this.generation) return;
-      const sorted = items.slice().sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
-      if (!sorted.length) { clear(this.list, empty(this.kind ? t("Nothing of this type was deleted in the last 30 days.") : t("Nothing deleted in the last 30 days."))); return; }
-      clear(this.list, ...sorted.map(item => this.row(item)));
+      this.items = items.slice().sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+      this.render();
     } catch (cause) {
       if (this.active && generation === this.generation && !quiet) clear(this.list, failure(errorText(cause), () => this.load()));
     }
+  }
+
+  private render(): void {
+    const items = this.items.filter(item => !this.kind || item.kind === this.kind);
+    const signature = JSON.stringify([this.kind, items, new Date().toDateString()]);
+    if (signature === this.signature) return;
+    this.signature = signature;
+    if (!items.length) { clear(this.list, empty(this.kind ? t("Nothing of this type was deleted in the last 30 days.") : t("Nothing deleted in the last 30 days."))); return; }
+    clear(this.list, ...items.map(item => this.row(item)));
+  }
+
+  private removeItem(id: string): void {
+    this.generation++;
+    this.items = this.items.filter(item => item.id !== id);
+    this.render();
+    void this.load(true);
   }
 
   private row(item: TrashItem): HTMLElement {
@@ -63,10 +80,16 @@ export class TrashPane {
       : item.kind === "note" && item.path ? item.path : "";
     const restore = h("button", { type: "button", class: "btn btn-small", "data-pad-action": "primary", onclick: async () => {
       restore.disabled = purge.disabled = true;
+      restore.setAttribute("aria-busy", "true");
+      clear(restore, h("span", { class: "spinner", "aria-hidden": "true" }), t("Restoring…"));
       const ok = await restoreItem(this.client, item, undefined, true);
       if (!this.active) return;
-      if (ok) { this.changed(); void this.load(true); this.offerOpen(item); }
-      else restore.disabled = purge.disabled = false;
+      if (ok) { this.removeItem(item.id); this.changed(); this.offerOpen(item); }
+      else {
+        restore.disabled = purge.disabled = false;
+        restore.removeAttribute("aria-busy");
+        clear(restore, icon("restore"), t("Restore"));
+      }
     } }, icon("restore"), t("Restore"));
     const purge = h("button", { type: "button", class: "icon-btn row-delete", "data-pad-action": "purge", title: t("Delete permanently"), "aria-label": t("Delete {0} permanently", item.title || KIND_LABEL[item.kind]),
       onclick: () => this.confirmPurge(item) }, icon("trash"));
@@ -97,7 +120,7 @@ export class TrashPane {
       run: () => this.client.purgeTrash(item.id, { request_id: requestId }),
       completed: () => {
         toast(t("Deleted permanently"));
-        if (this.active) void this.load(true);
+        if (this.active) this.removeItem(item.id);
       },
     });
   }

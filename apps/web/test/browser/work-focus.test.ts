@@ -347,7 +347,7 @@ test("project to-dos delegate in place and refresh into the agents group", async
   expect(find("run")).toHaveLength(2);
   expect(find("quick-delegate")).toHaveLength(1);
   const delegate = find("quick-delegate")[0]!;
-  expect(find("task-action-row")[0]?.children).toEqual([find("run")[0], find("quick-delegate-group")[0]]);
+  expect(find("task-action-row")[0]?.children).toEqual([find("run")[0], find("quick-delegate-group")[0], find("quick-delegate-error")[0]]);
   delegate.dispatchEvent(new Event("click"));
   delegate.dispatchEvent(new Event("click"));
   await Bun.sleep(0);

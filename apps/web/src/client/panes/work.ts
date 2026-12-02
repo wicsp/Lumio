@@ -22,6 +22,8 @@ import { WorkEditor } from "./work-editor.ts";
 import { attentionFor } from "../attention-card.ts";
 import { taskTurnMenu } from "../turn-menu.ts";
 import { t } from "../i18n.ts";
+import { ConfirmedDispatches } from "../delegate.ts";
+import { settleRead, type LiveSource } from "../live-data.ts";
 
 type Mode = "tasks" | "projects";
 const PROJECT_ORDER = ["active", "planning", "paused", "done"] as const;
@@ -50,12 +52,21 @@ export class WorkPane {
   private listGeneration = 0;
   private detailGeneration = 0;
   private active = true;
+  private detailRefreshPending = false;
+  private listSignature?: string;
+  private readonly dispatched = new ConfirmedDispatches();
   private unbindKeys: () => void;
 
   constructor(private root: HTMLElement, private client: Client, private hub: HubExtras, private mode: Mode, initialId: string | undefined,
-    private navigate: Navigate, private changed: () => void, private focusChanged?: (resetSharing: boolean) => void,
+    private navigate: Navigate, private changed: (sources?: readonly LiveSource[]) => void, private focusChanged?: (resetSharing: boolean) => void,
     private onReadSubject?: (id: string) => void) {
     onDetailInput(this.detailLayout, () => this.markDetailRead());
+    const resumeDetail = () => queueMicrotask(() => {
+      if (this.active && this.detailRefreshPending) this.refreshDetail();
+    });
+    this.detailLayout.addEventListener("focusout", resumeDetail);
+    this.detailLayout.addEventListener("input", resumeDetail);
+    this.detailLayout.addEventListener("lumio-refresh-unblocked", resumeDetail);
     this.query.placeholder = mode === "tasks" ? t("Search tasks") : t("Search projects");
     this.statusButton.addEventListener("click", () => this.pickStatusFilter());
     this.projectButton.addEventListener("click", () => this.pickProjectFilter());
@@ -71,7 +82,7 @@ export class WorkPane {
           h("button", { type: "button", "aria-label": t("Runs and routines"), onclick: () => navigate("execution") },
             h("span", { class: "full-label" }, t("Runs and routines")), h("span", { class: "compact-label" }, t("Runs")))),
         h("span", { class: "bar-spacer" }),
-        h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: (event: Event) => { spin(event); void this.load(); if (this.selected) void this.open(this.selected, true); } }, icon("refresh")),
+        h("button", { type: "button", class: "icon-btn", title: t("Refresh"), "aria-label": t("Refresh"), onclick: (event: Event) => { spin(event); void this.load(); this.refreshDetail(); } }, icon("refresh")),
         h("button", { type: "button", class: "btn btn-primary bar-create", "aria-label": t("New"), title: t("New (C)"), onclick: () => this.create() }, icon("plus"), h("span", { class: "full-label" }, t("New")))),
       this.split);
     this.split.append(
@@ -102,6 +113,7 @@ export class WorkPane {
   }
   /** 静默刷新列表；详情只在没有未保存内容、焦点不在详情里时重新载入。 */
   private closeDetail(): void {
+    this.detailRefreshPending = false;
     this.detailGeneration++; this.editor?.dispose(); this.editor = undefined; this.clearFocus(true);
     this.clearDock();
     this.selected = undefined; markSelected(this.list, undefined); this.showPlaceholder();
@@ -109,7 +121,13 @@ export class WorkPane {
 
   liveRefresh(): void {
     void this.load(true);
-    if (this.selected && this.canRefreshDetail()) void this.open(this.selected, true, true);
+    this.refreshDetail();
+  }
+
+  private refreshDetail(): void {
+    if (!this.selected) return;
+    this.detailRefreshPending = !this.canRefreshDetail();
+    if (!this.detailRefreshPending) void this.open(this.selected, true, true);
   }
   /**
    * 详情可以静默重画的条件：没有未保存内容、没有进行中的操作、讨论框里没有没发的字、没有打开的菜单，
@@ -194,31 +212,60 @@ export class WorkPane {
   private async load(quiet = false): Promise<void> {
     const generation = ++this.listGeneration;
     if (!this.list.childElementCount) clear(this.list, loading());
-    try {
-      const projects = await this.client.workProjects();
-      if (generation !== this.listGeneration || !this.active) return;
-      this.projects = projects; this.renderFilters();
-      const q = this.query.value.trim();
-      if (this.mode === "projects") {
-        const tasks = await this.client.workTasks();
-        if (generation !== this.listGeneration || !this.active) return;
-        this.tasks = tasks;
-        const visible = projects.filter(p => (!this.statusFilter || p.status === this.statusFilter) && (!q || p.title.toLowerCase().includes(q.toLowerCase())));
-        const groups = PROJECT_ORDER.map(status => [status, visible.filter(project => project.status === status)] as const)
-          .filter(([, list]) => list.length);
-        this.renderGroups(groups, p => this.projectRow(p), PROJECT_LABELS, statusIcon,
-          q || this.statusFilter ? t("No matching projects") : t("No projects yet. A project groups the tasks behind one goal."));
-        return;
-      }
-      const all = await this.client.workTasks({ project: this.projectFilter || undefined, query: q || undefined });
-      if (generation !== this.listGeneration || !this.active) return;
-      this.tasks = all;
-      const tasks = all.filter(task => (!this.statusFilter || turnGroup(task) === this.statusFilter) && (!this.tagFilter || task.tags.includes(this.tagFilter)));
-      this.renderGroups(groupTasksByTurn(tasks), task => this.taskRow(task), TURN_GROUP_LABELS, turnIcon,
-        q || this.statusFilter || this.projectFilter || this.tagFilter ? t("No matching tasks. Try another search or clear the filters.") : t("No tasks yet. Press C to create the first one."));
-    } catch (error) {
-      if (!quiet && generation === this.listGeneration && this.active) clear(this.list, failure(errorText(error), () => this.load()));
+    const q = this.query.value.trim();
+    const current = () => generation === this.listGeneration && this.active && q === this.query.value.trim();
+    const projects = settleRead(this.client.workProjects());
+    const tasks = settleRead(this.client.workTasks(this.mode === "projects" ? undefined : { project: this.projectFilter || undefined, query: q || undefined }));
+    const [projectResult, taskResult] = await Promise.all([
+      projects.then(result => {
+        if (current() && result.status === "fulfilled") {
+          const changed = JSON.stringify(this.projects) !== JSON.stringify(result.value);
+          this.projects = result.value;
+          if (changed) this.renderFilters();
+          if (this.mode === "projects" || this.tasks.length) this.renderList();
+        }
+        return result;
+      }),
+      tasks.then(result => {
+        if (current() && result.status === "fulfilled") {
+          this.dispatched.reconcile(result.value);
+          this.tasks = result.value;
+          this.renderList();
+        }
+        return result;
+      }),
+    ]);
+    const relevant = this.mode === "projects" ? projectResult : taskResult;
+    if (current() && relevant.status === "rejected" && !quiet) {
+      this.listSignature = undefined;
+      clear(this.list, failure(errorText(relevant.reason), () => this.load()));
     }
+  }
+
+  private renderList(): void {
+    const q = this.query.value.trim();
+    const signature = JSON.stringify([this.projects, this.tasks, this.tasks.map(task => this.dispatched.target(task)), q, this.statusFilter, this.projectFilter, this.tagFilter]);
+    if (signature === this.listSignature) return;
+    this.listSignature = signature;
+    if (this.mode === "projects") {
+      const visible = this.projects.filter(p => (!this.statusFilter || p.status === this.statusFilter) && (!q || p.title.toLowerCase().includes(q.toLowerCase())));
+      const groups = PROJECT_ORDER.map(status => [status, visible.filter(project => project.status === status)] as const)
+        .filter(([, list]) => list.length);
+      this.renderGroups(groups, p => this.projectRow(p), PROJECT_LABELS, statusIcon,
+        q || this.statusFilter ? t("No matching projects") : t("No projects yet. A project groups the tasks behind one goal."));
+      return;
+    }
+    const classify = (task: WorkTask) => this.dispatched.target(task) ? "agents" : turnGroup(task);
+    const tasks = this.tasks.filter(task => (!this.statusFilter || classify(task) === this.statusFilter) && (!this.tagFilter || task.tags.includes(this.tagFilter)));
+    this.renderGroups(groupTasksByTurn(tasks, classify), task => this.taskRow(task), TURN_GROUP_LABELS, turnIcon,
+      q || this.statusFilter || this.projectFilter || this.tagFilter ? t("No matching tasks. Try another search or clear the filters.") : t("No tasks yet. Press C to create the first one."));
+  }
+
+  private applyRecord(record: WorkTask | WorkProject): void {
+    this.listGeneration++;
+    if (record.type === "task") this.tasks = this.tasks.map(task => task.id === record.id && task.revision <= record.revision ? record : task);
+    else this.projects = this.projects.map(project => project.id === record.id && project.revision <= record.revision ? record : project);
+    this.renderList();
   }
 
   private renderGroups<Group extends string, Item extends WorkTask | WorkProject>(
@@ -241,12 +288,13 @@ export class WorkPane {
 
   private taskRow(task: WorkTask): HTMLElement {
     const due = dueLabel(task.due);
-    const group = turnGroup(task);
+    const target = this.dispatched.target(task);
+    const group = target ? "agents" : turnGroup(task);
     const project = !this.projectFilter && task.project ? this.projects.find(p => p.id === task.project)?.title : undefined;
-    const statusBtn = h("button", { type: "button", class: "status-btn", "data-pad-action": "more", title: turnText(task), "aria-label": t("Change who has it (now: {0})", turnText(task)),
+    const statusBtn = h("button", { type: "button", class: "status-btn", disabled: !!target, "data-pad-action": "more", title: turnText(task), "aria-label": t("Change who has it (now: {0})", turnText(task)),
       onclick: (event: Event) => { event.stopPropagation(); this.quickTurn(task, statusBtn); } }, turnIcon(group));
     // 不是轮到你的待办时，副标题说明轮到谁（agent、外部、搁置、需要你处理的原因）。
-    const holder = group === "todo" || group === "blocked" || group === "done" || group === "cancelled" ? undefined : turnText(task);
+    const holder = target ? t("Delegation submitted to {0}", target) : group === "todo" || group === "blocked" || group === "done" || group === "cancelled" ? undefined : turnText(task);
     const sub = [project && h("span", { class: "project-chip" }, icon("folder", "icon"), project),
       holder && h("span", { class: `who-chip${group === "needs" ? " is-needs" : ""}` }, icon(group === "agents" ? "bot" : group === "external" ? "clock" : group === "hold" ? "pause" : "alert"), holder),
       task.plan && h("span", { class: "who-chip", title: t("Has a handoff plan") }, icon("route")),
@@ -254,13 +302,13 @@ export class WorkPane {
       isBlocked(task) && h("span", { class: "who-chip is-blocked", title: t("Waiting on: {0}", blockingTitles(task, new Map(this.tasks.map(item => [item.id, item]))).join(t(", "))) },
         icon("link"), t("Waiting on {0}", task.blocked_by!.length))].filter(Boolean) as HTMLElement[];
     const row = h("div", { class: `row t-${group}`, "data-id": task.id, "data-pad-menu": true,
-      "data-pad-delegate": task.outcome === "open" && task.turn.reason !== "working" && task.turn.holder !== "nobody" && !isBlocked(task), role: "button", tabindex: "0",
+      "data-pad-delegate": !target && task.outcome === "open" && task.turn.reason !== "working" && task.turn.holder !== "nobody" && !isBlocked(task), role: "button", tabindex: "0",
       onclick: () => void this.open(task.id), onkeydown: (event: Event) => { if ((event as KeyboardEvent).key === "Enter" && event.target === event.currentTarget) void this.open(task.id); } },
       statusBtn,
       h("span", { class: "row-main" }, h("span", { class: "row-title" }, task.title), sub.length ? h("span", { class: "row-sub" }, ...sub) : null),
       h("span", { class: "row-meta" },
         due && task.outcome === "open" && h("span", { class: `due${due.overdue ? " overdue" : due.soon ? " soon" : ""}`, title: t("Due") }, due.text)));
-    row.addEventListener("lumio-task-menu", () => this.quickTurn(task, row, [{ label: t("Delete"), run: () => void this.deleteWork(task) }]));
+    row.addEventListener("lumio-task-menu", () => { if (!target) this.quickTurn(task, row, [{ label: t("Delete"), run: () => void this.deleteWork(task) }]); });
     return deletableRow(row, task.title, () => void this.deleteWork(task));
   }
 
@@ -317,7 +365,14 @@ export class WorkPane {
         }
         store.remove(`work:${record.id}`);
         store.remove(`comment:${record.id}`);
-        if (this.active) { this.changed(); void this.load(); }
+        if (this.active) {
+          this.listGeneration++;
+          this.tasks = this.tasks.filter(task => task.id !== record.id);
+          this.projects = this.projects.filter(project => project.id !== record.id);
+          this.renderList();
+          this.changed();
+          void this.load(true);
+        }
       },
       restored: restored => {
         if (!this.active) return;
@@ -328,11 +383,12 @@ export class WorkPane {
   }
 
   private quickTurn(task: WorkTask, anchor: HTMLElement, extra?: { label: string; run(): void }[]): void {
-    taskTurnMenu(this.client, task, anchor, async () => {
+    taskTurnMenu(this.client, task, anchor, updated => {
+      if (updated) this.applyRecord(updated);
       this.changed();
-      await this.load();
-      if (this.selected === task.id && !this.editor?.dirty) void this.open(task.id, true);
-    }, () => { void this.load(); }, extra);
+      void this.load(true);
+      if (this.selected === task.id) this.refreshDetail();
+    }, () => { void this.load(true); }, extra);
   }
 
   // ───────────── 详情 ─────────────
@@ -379,9 +435,12 @@ export class WorkPane {
         isTask ? attentionFor(this.hub, id).then(item => item ?? null, () => undefined) : Promise.resolve(null),
       ]);
       if (!this.active || generation !== this.detailGeneration) return;
-      if (live && !this.canRefreshDetail()) return;
+      if (live && !this.canRefreshDetail()) { this.detailRefreshPending = true; return; }
+      this.detailRefreshPending = false;
+      if (live && "task" in object && this.editor?.awaitingDispatch?.(object.task)) return;
       if (live && JSON.stringify(object) === JSON.stringify(this.displayed) && JSON.stringify(attention) === JSON.stringify(this.displayedAttention)) {
         if ("task" in object) void this.editor?.refreshRelatedTasks(() => this.canRefreshDetail());
+        else this.editor?.refreshProjectTasks?.();
         return;
       }
       const scroll = this.detail.scrollTop;
@@ -405,8 +464,23 @@ export class WorkPane {
 
   private renderEditor(object: WorkTaskDetail | WorkProject, id: string, attention?: WorkAttention | null): void {
     this.editor = new WorkEditor(this.detail, this.dock, this.client, this.hub, object, this.projects, {
-      changed: () => { this.changed(); this.focusChanged?.(false); void this.load(); },
-      reload: () => void this.open(id, true),
+      changed: record => {
+        if (record) {
+          this.applyRecord(record);
+          if (this.selected === record.id) this.detailGeneration++;
+        }
+        this.changed(record ? ["tasks", "attention"] : undefined);
+        this.focusChanged?.(false);
+        void this.load(true);
+        if (this.detailRefreshPending) this.refreshDetail();
+      },
+      reload: () => { if (this.selected === id) this.refreshDetail(); },
+      dispatched: (task, target) => {
+        if (!this.active) return;
+        this.listGeneration++;
+        this.dispatched.add(task, target);
+        this.renderList();
+      },
       back: () => { if (this.canLeave()) this.closeDetail(); },
       navigate: this.navigate,
       openProject: projectId => this.navigate("work", projectId),
@@ -461,7 +535,7 @@ export class WorkPane {
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (pending) return;
-      pending = true; save.disabled = true; clear(error);
+      pending = true; save.disabled = true; save.textContent = t("Saving…"); clear(error);
       // 同样的内容重试时复用 request_id，Hub 据此去重；内容变了才换新的。
       const key = JSON.stringify([title.value, description.value, project.value, goal.value, workdir.value, autoWorktree.checked, worktreeBase.value, concurrency.value]);
       if (prior && key !== prior) requestId = newRequestId();
@@ -478,12 +552,21 @@ export class WorkPane {
         dialog.dataset.dirty = "false"; dialog.close();
         toast(isTask ? t("Task created") : t("Project created"));
         this.changed();
-        if (parent && result.kind === "task") { await this.load(); await this.open(parent, true); }
-        else if (preset && result.kind === "task") { await this.load(); await this.open(preset, true); }
-        else if (result.kind === "task" || result.kind === "project") { await this.load(); await this.open(result.kind === "task" ? result.task.id : result.project.id); }
+        if (result.kind === "task" && this.mode === "tasks" && !this.query.value.trim() &&
+          (!this.projectFilter || result.task.project === this.projectFilter)) {
+          if (!this.tasks.some(task => task.id === result.task.id)) this.tasks = [result.task, ...this.tasks];
+          this.renderList();
+        }
+        if (result.kind === "project" && this.mode === "projects") {
+          if (!this.projects.some(project => project.id === result.project.id)) this.projects = [result.project, ...this.projects];
+          this.renderList();
+        }
+        void this.load(true);
+        if (result.kind === "task" && (parent || preset)) await this.open((parent || preset)!, true);
+        else if (result.kind === "task" || result.kind === "project") await this.open(result.kind === "task" ? result.task.id : result.project.id);
       } catch (cause) {
         clear(error, failure(t("{0} Your input is kept; if the connection dropped, refresh the list to check whether it was created.", errorText(cause))));
-      } finally { pending = false; save.disabled = false; }
+      } finally { pending = false; save.disabled = false; save.textContent = t("Save"); }
     });
     title.focus();
   }

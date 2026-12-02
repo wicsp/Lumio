@@ -51,6 +51,7 @@ export class SettingsPane {
   private health?: Promise<Health>;
   private runtimeRows?: HTMLElement;
   private runtimeLoad = 0;
+  private runtimes: RuntimeInfo[] = [];
 
   constructor(owner: HTMLElement, private session: Session, private name: string, private logout: () => void,
     private back: () => void, private navigate: (section?: SettingsSection) => void, initial?: string, private gamepad?: GamepadInput, private observations?: UsageObservations) {
@@ -360,28 +361,43 @@ export class SettingsPane {
         danger: true,
       });
       if (!confirmed || !this.active || !button.isConnected) return;
+      button.setAttribute("aria-busy", "true");
+      button.setAttribute("aria-label", t("Removing {0}…", name));
       await this.session.client.removeRuntime(name);
       if (this.active) {
         toast(t("Removed {0}.", name));
         const rows = this.runtimeRows;
-        if (rows?.isConnected) await this.loadRuntimes(rows);
+        if (rows?.isConnected) {
+          this.runtimeLoad++;
+          this.runtimes = this.runtimes.filter(runtime => runtime.registration.name !== name);
+          this.renderRuntimes(rows, this.runtimes);
+          void this.loadRuntimes(rows, true);
+        }
       }
     } catch (error) {
       if (this.active && button.isConnected) toast(t("Could not remove {0}. {1}", name, errorText(error)), "error");
     } finally {
       button.disabled = false;
+      button.setAttribute("aria-busy", "false");
+      button.setAttribute("aria-label", t("Remove runtime {0}", name));
     }
   }
 
-  private async loadRuntimes(rows: HTMLElement): Promise<void> {
+  private async loadRuntimes(rows: HTMLElement, quiet = false): Promise<void> {
     const request = ++this.runtimeLoad;
     const current = () => this.active && this.runtimeRows === rows && this.runtimeLoad === request;
     let runtimes: RuntimeInfo[];
     try { runtimes = await this.session.client.runtimes(); } catch (error) {
-      if (current()) clear(rows, h("p", { class: "set-empty" }, errorText(error)));
+      if (current() && !quiet) clear(rows, h("p", { class: "set-empty" }, errorText(error)));
       return;
     }
     if (!current()) return;
+    const previous = this.runtimes;
+    this.runtimes = runtimes;
+    if (!quiet || JSON.stringify(previous) !== JSON.stringify(runtimes)) this.renderRuntimes(rows, runtimes);
+  }
+
+  private renderRuntimes(rows: HTMLElement, runtimes: RuntimeInfo[]): void {
     if (!runtimes.length) { clear(rows, h("p", { class: "set-empty" }, t("No runtimes yet. Run lumio runtime add <name> to pair a machine."))); return; }
     clear(rows, ...runtimes.map(runtime => {
       const name = runtime.registration.name;

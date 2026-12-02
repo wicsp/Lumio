@@ -183,6 +183,7 @@ export class InboxPane {
 
   /** Merge live updates, preserving the collection order and excluding removed items. */
   private upsert(capture: Capture): void {
+    this.generation++;
     this.captures = collectionCaptures([capture, ...this.captures.filter(item => item.id !== capture.id)]);
     this.render();
     this.schedule();

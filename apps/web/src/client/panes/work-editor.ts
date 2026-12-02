@@ -18,7 +18,7 @@ import { attentionCard, attentionFor } from "../attention-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
 import { jobInteractionChoice, jobInteractionStatus } from "../job-interaction-settings.ts";
 import { answerCommand, commentCommand, dispatchCommand, engineTargets, formatTime, newRequestId, workPatchCommand } from "../commands.ts";
-import { dispatchToast, nextTargetText, quickDelegateActions } from "../delegate.ts";
+import { ConfirmedDispatches, dispatchToast, nextTargetText, quickDelegateActions } from "../delegate.ts";
 import { permissionFact, roundPermissionBase, roundPermissionsText } from "../round-permissions.ts";
 import { autosize, clear, confirmDialog, failure, field, h, icon, openDialog, openMenu, promptDialog, select, statusIcon, toast, type MenuItem } from "../dom.ts";
 import { speechButton } from "../speech-input.ts";
@@ -40,8 +40,9 @@ import { t, tParts } from "../i18n.ts";
 export type EditableWork = WorkTask | WorkProject;
 
 export interface EditorHooks {
-  changed(): void;
+  changed(record?: EditableWork): void;
   reload(): void;
+  dispatched?(task: WorkTask, target: string): void;
   back(): void;
   navigate: Navigate;
   openProject(id: string): void;
@@ -71,12 +72,14 @@ export class WorkEditor {
   private messageNav?: MessageRail;
   private busy = false;
   private active = true;
+  refreshProjectTasks?: () => void;
   private updated = h("p", { class: "detail-sub" });
   /** 其他任务（不含回收站）：显示前置 / 父任务 / 子任务的标题，挑选候选（ADR 0039）。 */
   private allTasks: WorkTask[] = [];
   private byId = new Map<string, WorkTask>();
   private relations = h("div", {});
   private delegateButton?: HTMLButtonElement;
+  private dispatchReceipt?: { target: string; job: string; revision: number };
   private detailInput?: WorkTaskDetail;
 
   /** 讨论输入框聚焦并按提醒类型改写提示（「需要你处理」的回答、意见、带修改重试都在这里写）。 */
@@ -247,9 +250,13 @@ export class WorkEditor {
     this.saveStatus.hidden = !this.writer.error && !(this.writer.dirty && !this.store.persistent);
     this.saveStatus.textContent = this.writer.error ? t("Draft saved on this device") : "";
     if (this.writer.dirty && !this.store.persistent) this.saveStatus.textContent = t("Browser storage unavailable; keep this page open until saved.");
-    if (changed) { this.renderMeta(); this.hooks.changed(); }
+    if (changed) { this.renderMeta(); this.hooks.changed(this.record); }
     if (this.writer.error) this.showFailure(this.writer.error);
     else clear(this.note);
+  }
+
+  awaitingDispatch(task: WorkTask): boolean {
+    return !!this.dispatchReceipt && task.revision <= this.dispatchReceipt.revision && task.turn.reason !== "working";
   }
 
   private renderMeta(): void {
@@ -274,9 +281,11 @@ export class WorkEditor {
     const tags = row(t("Tags"), "flag", this.tagControl(r));
 
     if (r.type === "task") {
-      const turn = h("button", { type: "button", class: "prop-btn", title: t("Who has the task now"),
-        onclick: () => this.pickTurn(turn) }, turnIcon(turnGroup(r)), h("span", {}, turnText(r)));
-      const jobs = r.turn.reason === "working" ? (r.turn.parallel?.map(branch => ({ job: branch.job, agent: branch.agent }))
+      const receipt = this.dispatchReceipt;
+      const turn = h("button", { type: "button", class: "prop-btn", title: t("Who has the task now"), disabled: !!receipt,
+        onclick: () => this.pickTurn(turn) }, turnIcon(receipt ? "agents" : turnGroup(r)),
+        h("span", {}, receipt ? t("Delegation submitted to {0}", receipt.target) : turnText(r)));
+      const jobs = receipt ? [{ job: receipt.job, agent: receipt.target }] : r.turn.reason === "working" ? (r.turn.parallel?.map(branch => ({ job: branch.job, agent: branch.agent }))
         ?? (r.turn.job ? [{ job: r.turn.job, agent: r.turn.holder }] : [])) : [];
       const rounds = jobs.length ? h("div", { class: "property-rounds" }, ...jobs.map(({ job, agent }) =>
         h("button", { type: "button", class: "prop-btn", onclick: () => this.hooks.navigate("execution", job) },
@@ -402,10 +411,11 @@ export class WorkEditor {
     const r = this.record, button = this.delegateButton;
     if (!button || r.type !== "task") return;
     const blocked = isBlocked(r);
-    const available = r.outcome === "open" && r.turn.reason !== "working" && r.turn.holder !== "nobody" && !blocked;
+    const available = !this.dispatchReceipt && r.outcome === "open" && r.turn.reason !== "working" && r.turn.holder !== "nobody" && !blocked;
     if (available) button.setAttribute("data-pad-action", "delegate");
     else button.removeAttribute("data-pad-action");
-    button.disabled = blocked;
+    button.disabled = blocked || !!this.dispatchReceipt;
+    if (this.dispatchReceipt) clear(button, icon("check"), t("Delegation submitted to {0}", this.dispatchReceipt.target));
     button.title = blocked ? t("Prerequisites not done: {0}", blockingTitles(r, this.byId).join(t(", "))) : "";
   }
 
@@ -575,10 +585,16 @@ export class WorkEditor {
     this.record = result.kind === "task" ? result.task : result.project;
     this.writer.accept(this.record);
     this.renderMeta();
-    this.hooks.changed();
+    this.hooks.changed(this.record);
   }
 
-  private setBusy(value: boolean): void { this.busy = value; if (!value && this.writer.dirty && !this.writer.error) this.timer = setTimeout(() => void this.flush(), 0); }
+  private setBusy(value: boolean): void {
+    this.busy = value;
+    if (!value) {
+      if (this.writer.dirty && !this.writer.error) this.timer = setTimeout(() => void this.flush(), 0);
+      this.root.dispatchEvent(new Event("lumio-refresh-unblocked", { bubbles: true }));
+    }
+  }
 
   private showFailure(cause: unknown): void {
     const conflict = isConflict(cause);
@@ -662,30 +678,48 @@ export class WorkEditor {
     const VIEW_KEY = "lumio.web.project-task-view";
     let view = (() => { try { return localStorage.getItem(VIEW_KEY) === "graph" ? "graph" : "list"; } catch { return "list"; } })();
     const listBtn = h("button", { type: "button" }, t("List")), graphBtn = h("button", { type: "button" }, t("Dependency graph"));
-    let tasks: WorkTask[] | undefined, generation = 0;
+    let tasks: WorkTask[] | undefined, generation = 0, deferred = false;
+    const dispatched = new ConfirmedDispatches();
     const render = () => {
       listBtn.setAttribute("aria-pressed", String(view === "list")); graphBtn.setAttribute("aria-pressed", String(view === "graph"));
       if (!tasks || !this.active) return;
+      if (body.querySelector(".is-busy, [data-menu-open]")) { deferred = true; return; }
+      deferred = false;
       if (view === "graph") {
         const current = tasks;
-        void this.renderProjectGraph(body, current, project.id, () => view === "graph" && tasks === current);
+        void this.renderProjectGraph(body, current, project.id, () => view === "graph" && tasks === current, dispatched);
         return;
       }
       if (!tasks.length) { clear(body, h("p", { class: "muted" }, t("No tasks in this project yet."))); return; }
-      const groups = groupTasksByTurn(tasks);
+      const groups = groupTasksByTurn(tasks, task => dispatched.target(task) ? "agents" : turnGroup(task));
       const materials = tasks.filter(task => task.references.some(ref => ref.module === "knowledge"));
       clear(body, ...groups.map(([group, list]) => h("div", { class: "project-task-group" },
         h("p", { class: "project-task-head" }, turnIcon(group), TURN_GROUP_LABELS[group], h("span", { class: "count" }, list.length)),
         h("div", { class: "runs" }, ...list.map(task => {
-          const row = h("button", { type: "button", class: "run", onclick: () => this.hooks.navigate("work", task.id) },
+          const target = dispatched.target(task);
+          const row = h("button", { type: "button", class: "run", "data-pad-row": task.id, onclick: () => this.hooks.navigate("work", task.id) },
             turnIcon(group), h("span", { class: "run-round" }, task.title),
+            target ? h("span", { class: "muted" }, t("Delegation submitted to {0}", target)) :
             group === "todo" || group === "done" || group === "cancelled" ? null : group === "blocked" ? h("span", { class: "muted" }, t("Waiting on {0}", task.blocked_by!.length)) : h("span", { class: "muted" }, turnText(task)),
             h("span", { class: "row-meta" }, icon("chevron")));
-          const delegation = quickDelegateActions(this.client, task, this.hooks.navigate, changed => {
-            if (changed) this.hooks.changed();
-            return load();
+          let wrapper: HTMLElement = row;
+          const delegation = target ? undefined : quickDelegateActions(this.client, task, this.hooks.navigate, {
+            dispatched: actualTarget => {
+              dispatched.add(task, actualTarget);
+              this.hooks.dispatched?.(task, actualTarget);
+              const focused = !!document.activeElement && wrapper.contains(document.activeElement);
+              render();
+              if (deferred) wrapper.hidden = true;
+              if (focused) {
+                const next = [...body.querySelectorAll<HTMLElement>("[data-pad-row]")].find(item => item.dataset.padRow === task.id && !item.closest("[hidden]"));
+                (next ?? listBtn).focus({ preventScroll: true });
+              }
+            },
+            refresh: changed => { if (changed) this.hooks.changed(); return load(); },
+            settled: () => { if (deferred) render(); },
           });
-          return delegation ? h("div", { class: "task-action-row" }, row, delegation) : row;
+          if (delegation) wrapper = h("div", { class: "task-action-row" }, row, delegation.controls, delegation.error);
+          return wrapper;
         })))));
       if (materials.length) body.append(h("details", { class: "project-materials" },
         h("summary", {}, t("Sources used by these tasks")),
@@ -698,6 +732,7 @@ export class WorkEditor {
       try {
         const list = await this.client.workTasks({ project: project.id });
         if (!this.active || request !== generation || JSON.stringify(tasks) === JSON.stringify(list)) return;
+        dispatched.reconcile(list);
         tasks = list;
         render();
       } catch (cause) {
@@ -708,6 +743,8 @@ export class WorkEditor {
     };
     const choose = (next: "list" | "graph") => { view = next; try { localStorage.setItem(VIEW_KEY, next); } catch { /* 只在本次显示 */ } render(); };
     listBtn.addEventListener("click", () => choose("list")); graphBtn.addEventListener("click", () => choose("graph"));
+    this.refreshProjectTasks = () => void load();
+    body.addEventListener("lumio-refresh-unblocked", () => queueMicrotask(() => { if (deferred) render(); }));
     void load();
     render();
     return h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("Tasks")),
@@ -715,7 +752,7 @@ export class WorkEditor {
   }
 
   /** 项目依赖图：未完成任务自左向右按依赖分层，可开工的高亮；项目外未完成的前置以虚线标出。 */
-  private async renderProjectGraph(body: HTMLElement, tasks: WorkTask[], projectId: string, canRender: () => boolean): Promise<void> {
+  private async renderProjectGraph(body: HTMLElement, tasks: WorkTask[], projectId: string, canRender: () => boolean, dispatched: ConfirmedDispatches): Promise<void> {
     const open = tasks.filter(task => task.outcome === "open");
     if (!open.length) { clear(body, h("p", { class: "muted" }, t("No unfinished tasks to draw."))); return; }
     if (open.length > MAX_TASK_NODES) { clear(body, h("p", { class: "muted" }, t("This project has {0} unfinished tasks — too many for a readable graph. Use the list instead.", open.length))); return; }
@@ -725,8 +762,9 @@ export class WorkEditor {
     if (!this.active || !canRender()) return;
     const projectTitle = (id?: string) => this.projects.find(p => p.id === id)?.title;
     const { nodes, edges } = taskGraph(tasks, all, task => {
-      const group = turnGroup(task), outside = task.project !== projectId;
-      const sub = group === "blocked" ? t("Waiting on {0}", task.blocked_by!.length) : group === "todo" ? t("Ready to start") : turnText(task);
+      const target = dispatched.target(task);
+      const group = target ? "agents" : turnGroup(task), outside = task.project !== projectId;
+      const sub = target ? t("Delegation submitted to {0}", target) : group === "blocked" ? t("Waiting on {0}", task.blocked_by!.length) : group === "todo" ? t("Ready to start") : turnText(task);
       return { state: group, sub: outside ? t("{0} · {1}", projectTitle(task.project) ?? t("No project"), sub) : sub };
     });
     const legend = h("div", { class: "graph-legend" },
@@ -770,7 +808,7 @@ export class WorkEditor {
   // ───────────── 委派 ─────────────
 
   private async dispatch(): Promise<void> {
-    if (this.record.type !== "task" || this.busy) return;
+    if (this.record.type !== "task" || this.busy || this.dispatchReceipt) return;
     if (!(await this.flush())) return;
     const task = this.record;
     if (task.outcome !== "open") { toast(t("Reopen the task before delegating it."), "error"); return; }
@@ -867,15 +905,22 @@ export class WorkEditor {
         const selection = JSON.stringify([target.value, interactive.checked, selected]);
         if (previousTarget && previousTarget !== selection) requestId = newRequestId();
         previousTarget = selection; pending = true; submit.disabled = true;
+        clear(submit, h("span", { class: "spinner", "aria-hidden": "true" }), t("Delegating…"));
         try {
           const result = await this.client.workCommand(dispatchCommand(task, target.value, requestId, interactive.checked, selected));
+          if (result.kind === "job") {
+            const actualTarget = result.target ?? target.value;
+            this.dispatchReceipt = { target: actualTarget, job: result.job.spec.id, revision: task.revision };
+            this.hooks.dispatched?.(task, actualTarget);
+            dispatchToast(actualTarget, () => this.hooks.navigate("execution", result.job.spec.id, "from-dispatch-toast"));
+            if (this.active) this.renderProps();
+          } else if (result.kind === "proposal") toast(t("Waiting for your approval"));
           dialog.close();
-          dispatchToast(target.value, result.kind === "job"
-            ? () => this.hooks.navigate("execution", result.job.spec.id, "from-dispatch-toast") : undefined);
           if (this.active) { this.hooks.changed(); this.hooks.reload(); }
         } catch (cause) {
           clear(error, failure(t("{0} Check the runs to see whether it was dispatched.", errorText(cause))));
           submit.disabled = false; pending = false;
+          clear(submit, icon("play"), t("Confirm"));
         }
       });
     } catch (cause) { if (this.active) this.showFailure(cause); }

@@ -102,8 +102,10 @@ export function projectDeploymentCard(proposal: Deployment, ctx: ProposalContext
   const reject = h("button", { type: "button", class: "btn", "data-pad-action": "reject" }, t("Reject"));
   const status = h("p", { role: "status" }, t("Loading…"));
   const error = h("div", { role: "alert" });
+  let sending = false;
   const load = () => {
     void ctx.client.projectDeployment(proposal.id).then(({ ready, receipt }) => {
+      if (sending) return;
       approve.disabled = !ready;
       status.textContent = receipt.status === "succeeded" && receipt.result.kind === "deploy"
         ? t("Verified running version {0}", receipt.result.running_version)
@@ -113,12 +115,20 @@ export function projectDeploymentCard(proposal: Deployment, ctx: ProposalContext
   };
   load();
   const decide = async (yes: boolean) => {
-    approve.disabled = reject.disabled = true;
+    if (sending) return;
+    sending = approve.disabled = reject.disabled = true;
+    status.textContent = t("Submitting…");
+    status.setAttribute("aria-busy", "true");
     clear(error);
     try {
-      await (yes ? ctx.client.acceptProposal(proposal.id) : ctx.client.rejectProposal(proposal.id));
-      ctx.changed();
-    } catch (cause) { clear(error, failure(errorText(cause))); reject.disabled = false; load(); }
+      const updated = await (yes ? ctx.client.acceptProposal(proposal.id) : ctx.client.rejectProposal(proposal.id));
+      status.textContent = yes ? t("Accepted") : t("Rejected");
+      status.removeAttribute("aria-busy");
+      ctx.changed(updated);
+    } catch (cause) {
+      status.removeAttribute("aria-busy");
+      clear(error, failure(errorText(cause))); sending = reject.disabled = false; load();
+    }
   };
   approve.addEventListener("click", () => void decide(true));
   reject.addEventListener("click", () => void decide(false));

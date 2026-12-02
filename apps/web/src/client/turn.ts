@@ -30,9 +30,9 @@ export function turnGroup(task: WorkTask): TurnGroup {
   return "agents";
 }
 
-export function groupTasksByTurn(tasks: readonly WorkTask[]): (readonly [TurnGroup, WorkTask[]])[] {
+export function groupTasksByTurn(tasks: readonly WorkTask[], classify = turnGroup): (readonly [TurnGroup, WorkTask[]])[] {
   return TURN_GROUPS.map(group => {
-    const list = tasks.filter(task => turnGroup(task) === group);
+    const list = tasks.filter(task => classify(task) === group);
     // 完成时会更新 turn.since，之后编辑任务只会更新 updated。
     if (group === "done") list.sort((a, b) => Date.parse(b.turn.since) - Date.parse(a.turn.since));
     return [group, list] as const;
