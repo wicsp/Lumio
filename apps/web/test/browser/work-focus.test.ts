@@ -266,7 +266,7 @@ test("opening a Work card clears its own unread reminders after the detail loads
   const view = f.view as typeof f.view & { readSubject(id: string): void };
   const unread = new Map([[first.task.id, ["notice:first", "notice:follow-up"]], [second.task.id, ["notice:second"]]]);
   const reads: string[][] = [];
-  Object.assign(view, { unread, decorate() {}, refreshCounts() {},
+  Object.assign(view, { unread, readingNotices: new Set<string>(), decorate() {}, changed() {},
     session: { client: { async readNotices(_request: string, ids: string[]) { reads.push(ids); } } },
   });
   Object.assign(f.pane, { onReadSubject: (id: string) => view.readSubject(id), canRefreshDetail: () => true });
