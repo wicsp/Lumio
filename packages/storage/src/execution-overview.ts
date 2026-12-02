@@ -5,7 +5,8 @@ const status = "json_extract(record, '$.status')";
 const sourceTask = "json_extract(record, '$.spec.source.task')";
 const created = "julianday(json_extract(record, '$.spec.created'))";
 const live = `${status} IN ('queued', 'assigned', 'running')`;
-const standalone = `${sourceTask} IS NULL AND ${status} IN ('waiting_for_human', 'failed', 'unknown')`;
+const standalone = `${sourceTask} IS NULL AND ${status} IN ('waiting_for_human', 'failed', 'unknown')
+  AND id NOT IN (SELECT value FROM json_each($background))`;
 
 // The covering index keeps prompts and reports out of both counts and ranking.
 export const overviewIndex = `CREATE INDEX IF NOT EXISTS jobs_overview ON jobs(${sourceTask}, ${status}, ${created}, id)`;
@@ -13,6 +14,7 @@ export interface OverviewTurns {
   visible: string[];
   current: string[];
   needs: string[];
+  background?: string[];
 }
 
 /** Called inside the Hub's read transaction with its snapshot of Work turns. */
@@ -35,16 +37,17 @@ export function readExecutionOverview(db: Database, turns: OverviewTurns, before
     ORDER BY live DESC, time DESC, id DESC LIMIT 5
   `).all(JSON.stringify(turns.current), JSON.stringify(turns.visible));
 
-  const counts = db.query<{ execution: number; attention: number }, [string]>(`
-    SELECT count(*) FILTER (WHERE ${live} OR (${standalone}) OR id IN (SELECT value FROM json_each(?))) AS execution,
+  const background = JSON.stringify(turns.background ?? []);
+  const counts = db.query<{ execution: number; attention: number }, { $background: string; $needs: string }>(`
+    SELECT count(*) FILTER (WHERE ${live} OR (${standalone}) OR id IN (SELECT value FROM json_each($needs))) AS execution,
       count(*) FILTER (WHERE ${standalone}) AS attention
     FROM jobs INDEXED BY jobs_overview
-  `).get(JSON.stringify(turns.needs))!;
-  const page = db.query<{ id: string }, (number | string)[]>(`
+  `).get({ $background: background, $needs: JSON.stringify(turns.needs) })!;
+  const page = db.query<{ id: string }, { $background: string; $time?: number; $cursor?: string }>(`
     SELECT id FROM jobs INDEXED BY jobs_overview WHERE ${standalone}
-    ${cursor ? `AND (${created}, id) < (?, ?)` : ""}
+    ${cursor ? `AND (${created}, id) < ($time, $cursor)` : ""}
     ORDER BY ${created} DESC, id DESC LIMIT 21
-  `).all(...(cursor && before ? [cursor.time, before] : []));
+  `).all({ $background: background, ...(cursor && before ? { $time: cursor.time, $cursor: before } : {}) });
 
   const selectItem = db.query<Record<string, string | number | null>, [number, string]>(`
     SELECT id, ${status} AS status, json_extract(record, '$.spec.created') AS created, ${sourceTask} AS task,

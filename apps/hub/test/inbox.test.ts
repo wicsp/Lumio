@@ -10,7 +10,7 @@ import { newId } from "@lumio/foundation";
 import {
   AIConnection, AIProfile, AiNote, Capture, CaptureCreate, CaptureCreateResult, CaptureList, KnowledgeAIBinding,
   KnowledgeOriginal, NoteDetail, NoticeList, ORIGINAL_CAPABILITY_NAME, Paper, SearchResult, SecurityReviewResult, Source, TrashListResult, TrashRestoreResult,
-  JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
+  ExecutionOverview, Job, JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
 import { captureNetwork, fetchCapture, isPublicAddress, type CaptureNetwork } from "../src/inbox-fetch.ts";
@@ -496,5 +496,29 @@ test("Bilibili link failures can be retried with pasted text without dispatching
     const ready = await f.wait(created.capture.id);
     expect(ready).toMatchObject({ state: "ready", attempt: 2 });
     expect((await f.original(ready.entity!.id!)).body.trim()).toBe("手动字幕");
+  } finally { await f.close(); }
+});
+
+test("a failed Bilibili job stays in execution history and Inbox without requiring attention", async () => {
+  const f = await fixture("Chinese", transcriptionEnv);
+  try {
+    const runtime = (path: string, body: unknown) => f.api(`/v1/runtime/${path}`, "POST", body, f.runtime.token);
+    RuntimeRegistered.parse(await (await runtime("register", {
+      protocol_version: 2, name: "transcriber", engines: [], tags: [], max_concurrent: 1,
+    })).json());
+    const created = await f.create(biliUrl);
+    await f.wait(created.capture.id, value => value.state === "extracting");
+    const { jobs: [job] } = RuntimeSync.parse(await (await runtime("sync", { running: [], queued: [], outbox: 0 })).json());
+    expect(job).toBeDefined();
+    RuntimeAck.parse(await (await runtime("ack", { accepted: [job!.id] })).json());
+    expect((await runtime("results", JobResult.parse({
+      job: job!.id, lease: job!.lease, status: "failed", finished: new Date().toISOString(), exit_code: 1,
+    }))).status).toBe(200);
+    expect((await f.wait(created.capture.id)).state).toBe("failed");
+    const overview = ExecutionOverview.parse(await (await f.api("/v2/execution/overview")).json());
+    expect(overview.standalone_attention).toMatchObject({ total: 0, items: [] });
+    expect(Job.parse(await (await f.api(`/v2/execution/jobs/${job!.id}`)).json()).status).toBe("failed");
+    expect(NoticeList.parse(await (await f.api("/v2/notices")).json()).notices).toEqual([]);
+    expect(f.hub.store.db.query("SELECT event FROM workbench_notice_sources WHERE event=?").get("turn:" + job!.id)).toBeNull();
   } finally { await f.close(); }
 });
