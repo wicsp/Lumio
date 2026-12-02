@@ -1,4 +1,4 @@
-import { InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
+import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
@@ -226,8 +226,14 @@ export function createClient(options: { url: string; token?: string; language?: 
     undoAssistantTool(tool: string, request_id: string) { return request(`/v2/assistant/tools/${validate(idOf("tool"), tool)}/undo`, {}, WorkCommandResult, { request_id: validate(RequestId, request_id) }); },
     workAttention() { return request("/v2/work/attention", {}, WorkAttention.array()); },
     workCommand(input: WorkCommandRequest) { return request("/v2/work/commands", {}, WorkCommandResult, validate(WorkCommandRequest, input)); },
+    githubAccount(command?: GitHubAccountCommand) {
+      return request("/v2/settings/github", {}, GitHubAccountView, command && validate(GitHubAccountCommand,command));
+    },
+    selectGitHubRepository(project: string, selection: GitHubProjectSelection) {
+      return request(`/v2/work/projects/${validate(idOf("prj"),project)}/github-repository`, {}, WorkCommandResult, validate(GitHubProjectSelection,selection));
+    },
     instanceGitHub(project: string, command?: InstanceGitHubCommand) {
-      return request(`/v2/work/projects/${validate(idOf("prj"), project)}/instance-github`, {}, InstanceGitHubView,
+      return request(project === "settings" ? "/v2/settings/github/app" : `/v2/work/projects/${validate(idOf("prj"), project)}/instance-github`, {}, InstanceGitHubView,
         command && validate(InstanceGitHubCommand, command));
     },
     projectDeliverySetup(project: string) {

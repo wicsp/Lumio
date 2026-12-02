@@ -65,3 +65,26 @@ export type ProjectDeliverySetupView = z.infer<typeof ProjectDeliverySetupView>;
 export type ProjectDeliveryDeviceProbe = z.infer<typeof ProjectDeliveryDeviceProbe>;
 export type ProjectDeliveryDeviceReport = z.infer<typeof ProjectDeliveryDeviceReport>;
 export type ProjectGitHubCredential = z.infer<typeof ProjectGitHubCredential>;
+
+export const GitHubAccountCommand = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("connect") }),
+  z.strictObject({ action: z.literal("finish"), state, code: opaque }),
+  z.strictObject({ action: z.literal("disconnect"), fingerprint: state }),
+  z.strictObject({ action: z.literal("invite") }),
+  z.strictObject({ action: z.literal("join"), ticket: state }),
+]);
+export const GitHubAccountView = z.strictObject({
+  status: z.enum(["owner-required","setup","disconnected","connected","reconnect","unavailable"]),
+  login: githubOwner.optional(),
+  repositories: z.array(z.strictObject({ id: z.number().int().positive(), name: z.string() })),
+  projects: z.array(z.strictObject({ id: idOf("prj"), title: z.string() })),
+  fingerprint: state.optional(), ticket: state.optional(),
+  install_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
+  authorize_url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }).optional(),
+});
+export const GitHubProjectSelection = z.strictObject({
+  repository_id: z.number().int().positive().nullable(), expected_revision: z.number().int().positive(),
+});
+export type GitHubAccountCommand = z.infer<typeof GitHubAccountCommand>;
+export type GitHubAccountView = z.infer<typeof GitHubAccountView>;
+export type GitHubProjectSelection = z.infer<typeof GitHubProjectSelection>;

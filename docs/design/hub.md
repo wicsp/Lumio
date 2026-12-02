@@ -52,4 +52,4 @@
 - 原生通道使用 runtime 身份。协商支持后，连接授权状态通过关联的命令回执返回且不持久化设备码；变更仅限连接所有者。MCP 是独立范围凭据，不能复用普通 Hub 接口。业务备份仍需一致性快照，原生认证按设备私有数据另行保护。
 - 本机只部署到日常实例 7420。更新前备份，原位更新时保留业务库、配置、凭据和已有功能。隔离测试使用合成数据与临时端口，见[本机部署流程](../local-deployment.md)。
 
-实例的 GitHub App 由部署方指定的已配对人类客户端从项目网页接入。注册回调、已有 App 的凭据验证和持久化由 Hub 负责，项目单独授权仓库。见 [ADR 0096](../adr/0096-instance-github-app-connection.md)。
+GitHub 连接属于实例，由所有者在「设置 → GitHub」管理。仓库选择属于项目，Hub 在保存时复核 GitHub 授权、仓库稳定 ID 和项目修订号。实例断开停止其绑定项目的新交付。见 [ADR 0097](../adr/0097-self-service-github-connection.md) 和 [ADR 0098](../adr/0098-instance-github-repository-selection.md)。

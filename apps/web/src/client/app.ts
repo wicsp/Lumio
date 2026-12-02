@@ -21,7 +21,10 @@ export class App {
   private deliveryCallback?: ReturnType<typeof takeDeliveryCallback>;
   constructor(private root: HTMLElement, private storage: LoginStorage = browserLoginStorage()) {}
 
+  private managerTicket?: string;
   mount(): void {
+    const join = /^#settings\/github\?join=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+    if (join) { this.managerTicket = join[1]; history.replaceState(null,"","#settings/github"); }
     this.deliveryCallback = takeDeliveryCallback();
     onLang(() => this.relabel());
     window.addEventListener("storage", event => {
@@ -109,16 +112,27 @@ export class App {
   private async resumeDeliverySetup(session: Session, generation: number) {
     const callback = this.deliveryCallback;
     this.deliveryCallback = undefined;
+    if (this.managerTicket) {
+      const ticket = this.managerTicket;
+      this.managerTicket = undefined;
+      try { await session.client.githubAccount({action:"join",ticket}); window.dispatchEvent(new Event("lumio-github-updated")); }
+      catch(error) { toast(errorText(error)); }
+    }
     if (!callback) return;
     let message: string | undefined;
     try {
-      if (callback.instance) {
+      if (callback.account) {
+        if (callback.command) await session.client.githubAccount(callback.command);
+        else message = t("GitHub authorization was canceled.");
+      } else if (callback.instance) {
         await session.client.instanceGitHub(callback.project, callback.command ?? { action: "cancel", state: callback.state });
         if (!callback.command) message = t("GitHub authorization was canceled.");
       } else if (callback.command) await session.client.projectDeliverySetupCommand(callback.project, callback.command);
       else message = t("GitHub authorization was canceled.");
     } catch (cause) { message = errorText(cause); }
-    if (generation === this.generation) await openProjectDeliverySetup(session.client, callback.project, message);
+    if (generation !== this.generation) return;
+    if (callback.project === "settings") { if (message) toast(message); window.dispatchEvent(new Event("lumio-github-updated")); return; }
+    await openProjectDeliverySetup(session.client, callback.project, message);
   }
 
 }

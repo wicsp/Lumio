@@ -25,7 +25,21 @@ export type GitHubProjectBinding = {
   main: string;
 };
 
+export class GitHubLoginExpired extends HubError {
+  constructor() { super("CONFLICT", { key: "delivery-setup.github", args: [] }); }
+}
+
+export type UserGrant = { access: string; refresh?: string; expires?: number };
+export interface AccountProvider {
+  client: string;
+  exchange(code: string, verifier: string): Promise<UserGrant>;
+  renew(refresh: string): Promise<UserGrant>;
+  login(access: string): Promise<{id:number; login:string}>;
+  repositories(access: string): Promise<{ id: number; name: string }[]>;
+  bind(repo: string, access: string, now: Date): Promise<GitHubProjectBinding>;
+}
 export interface GitHubProjectApp {
+  account?: AccountProvider;
   readonly installationUrl: string;
   installed?(repo: string, now: Date): Promise<boolean>;
   authorizationUrl(state: string, challenge: string): string;
@@ -97,7 +111,8 @@ export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubF
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       if (response.ok) return await response.json();
-    } catch { /* Provider messages can contain private repository or request data. */ }
+      if (response.status === 401) throw new GitHubLoginExpired();
+    } catch (error) { if (error instanceof GitHubLoginExpired) throw error; /* Provider messages can contain private repository or request data. */ }
     throw setupError("github");
   };
   const api = (path: string, token: string, body?: object) => request("https://api.github.com" + path, token, body);
@@ -112,15 +127,68 @@ export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubF
     if (!result.success || Date.parse(result.data.expires_at) <= now.valueOf()) throw setupError("github");
     return result.data;
   };
-  const userToken = async (code: string, verifier: string) => {
-    const response = await request("https://github.com/login/oauth/access_token", undefined, {
-      client_id: config.client, client_secret: config.secret, code, code_verifier: verifier, redirect_uri: config.callback,
-    }) as { access_token?: unknown } | null;
-    if (typeof response?.access_token !== "string" || !response.access_token) throw setupError("github");
-    return response.access_token;
+  const grant = async (params: Record<string, string>): Promise<UserGrant> => {
+    const res = await request("https://github.com/login/oauth/access_token", undefined, {
+      client_id: config.client, client_secret: config.secret, ...params,
+    }) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
+    if (["bad_refresh_token", "expired_token", "incorrect_client_credentials"].includes(res?.error ?? "")) throw new GitHubLoginExpired();
+    if (!res?.access_token) throw setupError("github");
+    return { access: res.access_token, refresh: res.refresh_token, expires: res.expires_in ? Date.now() + res.expires_in * 1000 : undefined };
+  };
+  const exchange = (code: string, verifier: string) => grant({ code, code_verifier: verifier, redirect_uri: config.callback });
+  const userToken = async (code: string, verifier: string) => (await exchange(code, verifier)).access;
+  const bind = async (repo: string, token: string, now: Date) => {
+      const [visible, installation] = await Promise.all([
+        api("/repos/" + repo, token),
+        api("/repos/" + repo + "/installation", jwt(now)),
+      ]);
+      const target = visible as { full_name?: unknown; id?: number; default_branch?: unknown; permissions?: { admin?: unknown } } | null;
+      const installed = installation as { id?: number; suspended_at?: unknown; permissions?: { contents?: unknown; pull_requests?: unknown } } | null;
+      if (typeof target?.full_name !== "string" || target.full_name.toLowerCase() !== repo.toLowerCase()
+        || !Number.isSafeInteger(target.id) || target.id! <= 0 || target.permissions?.admin !== true
+        || typeof target.default_branch !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(target.default_branch)
+        || !Number.isSafeInteger(installed?.id) || installed!.id! <= 0 || installed?.suspended_at
+        || installed?.permissions?.contents !== "write" || installed.permissions.pull_requests !== "write") throw setupError("github");
+      const binding = { application: config.client, repo: target.full_name,
+        repository_id: target.id!, installation: installed.id!, main: target.default_branch };
+      const proof = await credential(binding, "read", now);
+      const detail = await api("/repos/" + binding.repo, proof.token) as { id?: unknown } | null;
+      if (detail?.id !== binding.repository_id) throw setupError("github");
+      return binding;
+  };
+  async function pages(path: string, key: string, access: string) {
+    const items: Record<string, unknown>[] = [];
+    for (let page = 1; ; page++) {
+      const data = await api(path + "?per_page=100&page=" + page, access) as Record<string, unknown>;
+      const rows = data?.[key];
+      if (!Array.isArray(rows)) throw setupError("github");
+      items.push(...rows);
+      if (rows.length < 100) return items;
+    }
+  }
+  const account: AccountProvider = {
+    client: config.client, exchange, bind,
+    renew: refresh => grant({ grant_type: "refresh_token", refresh_token: refresh }),
+    async login(access) {
+      const user = await api("/user", access) as { id: number; login: string };
+      if (!user?.login || !Number.isSafeInteger(user.id) || user.id < 1) throw setupError("github");
+      return {id:user.id, login:user.login};
+    },
+    async repositories(access) {
+      const result = [];
+      for (const installation of await pages("/user/installations", "installations", access)) {
+        if (!Number.isSafeInteger(installation.id) || installation.app_slug !== config.slug || installation.suspended_at) continue;
+        for (const repo of await pages("/user/installations/" + installation.id + "/repositories", "repositories", access)) {
+          if (typeof repo.full_name !== "string" || !Number.isSafeInteger(repo.id)) continue;
+          const detail = repo.permissions ? repo : await api("/repos/" + repo.full_name, access) as typeof repo;
+          if ((detail.permissions as { admin?: boolean })?.admin && detail.id === repo.id) result.push({ id: Number(repo.id), name: repo.full_name });
+        }
+      }
+      return result.sort((a,b) => a.name.localeCompare(b.name));
+    },
   };
   return {
-    userToken,
+    account, userToken,
     async installed(repo: string, now: Date) {
       try {
         const response = await fetcher("https://api.github.com/repos/" + repo + "/installation", {
@@ -144,24 +212,7 @@ export function createGitHubProjectApp(config: GitHubAppConfig, fetcher: GitHubF
       return url.href;
     },
     async connect(repo: string, code: string, verifier: string, now: Date) {
-      const token = await userToken(code, verifier);
-      const [visible, installation] = await Promise.all([
-        api("/repos/" + repo, token),
-        api("/repos/" + repo + "/installation", jwt(now)),
-      ]);
-      const target = visible as { full_name?: unknown; id?: number; default_branch?: unknown; permissions?: { admin?: unknown } } | null;
-      const installed = installation as { id?: number; suspended_at?: unknown; permissions?: { contents?: unknown; pull_requests?: unknown } } | null;
-      if (typeof target?.full_name !== "string" || target.full_name.toLowerCase() !== repo.toLowerCase()
-        || !Number.isSafeInteger(target.id) || target.id! <= 0 || target.permissions?.admin !== true
-        || typeof target.default_branch !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(target.default_branch)
-        || !Number.isSafeInteger(installed?.id) || installed!.id! <= 0 || installed?.suspended_at
-        || installed?.permissions?.contents !== "write" || installed.permissions.pull_requests !== "write") throw setupError("github");
-      const binding = { application: config.client, repo: target.full_name,
-        repository_id: target.id!, installation: installed.id!, main: target.default_branch };
-      const proof = await credential(binding, "read", now);
-      const detail = await api("/repos/" + binding.repo, proof.token) as { id?: unknown } | null;
-      if (detail?.id !== binding.repository_id) throw setupError("github");
-      return binding;
+      return bind(repo, await userToken(code, verifier), now);
     },
     credential,
   };

@@ -3,7 +3,7 @@
  * 地址是 `#settings/<分类>`；没有分类时桌面显示「通用」，窄屏显示分类列表。
  * 分类按用途分成几组显示（个人 / AI 与执行 / 资料），组名只是导航里的小标题，不进地址。
  */
-export type SettingsSection = "general" | "controls" | "notifications" | "ai" | "execution" | "devices" | "agents" | "capture" | "data" | "about";
+export type SettingsSection = "github" | "general" | "controls" | "notifications" | "ai" | "execution" | "devices" | "agents" | "capture" | "data" | "about";
 
 export interface SettingsSectionInfo {
   key: SettingsSection;
@@ -20,6 +20,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionInfo[] = [
   { key: "notifications", label: "Notifications", icon: "bell", group: "Personal" },
   { key: "ai", label: "AI models", icon: "assistant", group: "AI & agents" },
   { key: "execution", label: "Execution", icon: "execution", group: "AI & agents" },
+  { key: "github", label: "GitHub", icon: "link", group: "AI & agents" },
   { key: "devices", label: "Hub & runtimes", icon: "device", group: "AI & agents" },
   { key: "agents", label: "Connected agents", icon: "link", group: "AI & agents" },
   { key: "capture", label: "Capture", icon: "inbox", group: "Library" },

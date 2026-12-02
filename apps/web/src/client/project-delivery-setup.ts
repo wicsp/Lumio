@@ -1,5 +1,6 @@
-import { instancePendingKey, instanceSetupPanel } from "./instance-github.ts";
-import type { InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView } from "@lumio/schema";
+import { instancePendingKey } from "./instance-github.ts";
+import { githubAccountPending } from "./github-settings.ts";
+import type { ProjectDeliverySetupCommand, ProjectDeliverySetupView } from "@lumio/schema";
 import { errorText, type Client } from "./api.ts";
 import { clear, confirmDialog, field, h, loading, openDialog, select } from "./dom.ts";
 import { t } from "./i18n.ts";
@@ -14,18 +15,21 @@ export function takeDeliveryCallback() {
   let callback: ReturnType<typeof deliveryCallback>;
   const urlState = url.searchParams.get("state")!;
   let instance = false;
+  let account = false;
   try {
-    callback = deliveryCallback(url, sessionStorage.getItem(instancePendingKey));
-    if (callback) { instance = true; sessionStorage.removeItem(instancePendingKey); }
-    else callback = deliveryCallback(url, sessionStorage.getItem(pendingKey));
-    if (callback && !instance) sessionStorage.removeItem(pendingKey);
+    callback = deliveryCallback(url,sessionStorage.getItem(githubAccountPending));
+    if (callback) { account = true; sessionStorage.removeItem(githubAccountPending); }
+    else callback = deliveryCallback(url, sessionStorage.getItem(instancePendingKey));
+    if (callback && !account) { instance = true; sessionStorage.removeItem(instancePendingKey); }
+    else if (!callback) callback = deliveryCallback(url, sessionStorage.getItem(pendingKey));
+    if (callback && !instance && !account) sessionStorage.removeItem(pendingKey);
   } catch { /* Session storage can be disabled by the browser. */ }
   if (callback) {
-    url.hash = `work/${callback.project}`;
+    url.hash = callback.project === "settings" ? "settings/github" : `work/${callback.project}`;
   } else if (!url.searchParams.has("code") && !url.searchParams.has("error")) return;
   for (const key of ["code", "state", "error", "error_description", "error_uri"]) url.searchParams.delete(key);
   history.replaceState(history.state, "", url);
-  if (callback) return { ...callback, instance, state: urlState };
+  if (callback) return { ...callback, account, instance, state: urlState };
 }
 
 const roleLabel = (role: ProjectDeliverySetupView["checks"][number]["role"]) => ({
@@ -40,10 +44,10 @@ const resultLabel = (result: ProjectDeliverySetupView["checks"][number]["result"
 export async function openProjectDeliverySetup(client: Client, project: string, initialError?: string) {
   const content = h("div", { class: "props" });
   const alert = h("div", { role: "alert", class: "form-error" }, initialError);
-  const dialog = openDialog(t("Connect GitHub"), h("div", {}, content, alert), []);
+  const dialog = openDialog(t("Set up managed delivery"), h("div", {}, content, alert), []);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
-  let instance: InstanceGitHubView | undefined;
+
   let state: ProjectDeliverySetupView | undefined;
   const button = (label: string, fn: () => void, primary = false) =>
     h("button", { type: "button", class: primary ? "btn btn-primary" : "btn", disabled: busy, onclick: fn }, label);
@@ -57,7 +61,7 @@ export async function openProjectDeliverySetup(client: Client, project: string, 
     for (const control of content.querySelectorAll<HTMLButtonElement>("button")) control.disabled = true;
     try {
       state = command ? await client.projectDeliverySetupCommand(project, command) : await client.projectDeliverySetup(project);
-      instance = state.instance_setup ? await client.instanceGitHub(project) : undefined;
+
       if (!dialog.open) return;
       if (state.authorize_url) {
         const authorization = new URL(state.authorize_url);
@@ -87,18 +91,9 @@ export async function openProjectDeliverySetup(client: Client, project: string, 
     const connected = view.github === "connected";
     const githubStatus = h("div", { class: "field" }, h("strong", {}, t("GitHub")),
       view.repository ? h("span", {}, view.repository) : h("p", { class: "muted" }, t("Set a GitHub repository in the project settings.")),
-      view.github === "unavailable" ? (view.repository && instance ? instanceSetupPanel(client, project, view.repository, instance, refresh)
-        : view.repository ? h("div", {}, h("p", { class: "muted" }, t("A Lumio administrator must connect the GitHub App.")),
-          view.pairing_reference && h("p", {}, t("Browser pairing reference"), " ", h("code", {}, view.pairing_reference))) : null)
-        : h("div", { class: "button-row" }, connected ? h("span", { role: "status" }, t("Connected"))
-          : view.installation_required && view.install_url ? link(t("Install for this repository"), view.install_url) : null,
-        button(connected ? t("Reconnect GitHub") : view.installation_required ? t("Continue after installation") : t("Connect GitHub"), () => submit({ action: "connect" }), !connected)));
+      connected ? h("span",{role:"status"},t("Connected")) : h("a",{href:"#settings/github",onclick:()=>dialog.close()},t("GitHub settings")));
     clear(content, githubStatus);
-    if (!connected) {
-      if (view.pairing_reference) timer = setTimeout(() => void update(undefined, true), 5000);
-      if (!instance || instance.status === "busy" || instance.status === "waiting") content.append(button(t("Refresh"), refresh));
-      return;
-    }
+    if (!connected) return;
     const enabled = view.state === "enabled";
     const devices = select("delivery-device", [["", t("Choose a paired Mac")], ...view.devices.map(({ id, name, online }) =>
       [id, online ? name : t("{0} (offline)", name)] as [string, string])], view.device);

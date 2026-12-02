@@ -7,7 +7,7 @@ export function deliveryCallback(url: URL, pending: string | null) {
   const state = url.searchParams.get("state") ?? "";
   if (!deliveryStatePattern.test(state)) return;
   const [expected, project] = pending?.split("/") ?? [];
-  if (expected !== state || !project || !projectPattern.test(project)) return;
+  if (expected !== state || !project || (project !== "settings" && !projectPattern.test(project))) return;
   const code = url.searchParams.get("code") ?? "";
   return { project, command: !url.searchParams.has("error") && codePattern.test(code) ? { action: "finish", code, state } as const : undefined };
 }
