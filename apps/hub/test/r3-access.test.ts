@@ -395,6 +395,82 @@ test("a single-slot coordinator yields, waits for every helper across restart, r
   expect(hub.modules.work.detail(b).executions).toHaveLength(2);
 });
 
+test("the coordinator can finish failed same-device work and preserve its execution history", async () => {
+  const gpu = hub.store.createActor("gpu", "runtime").id;
+  const gpuToken = hub.store.createToken("synthetic-gpu-takeover", "gpu");
+  const server = hub.store.runtimes(now).find(device => device.registration.name === "server")!.actor;
+  hub.store.registerRuntime(gpu, { protocol_version: 2, name: "gpu", engines: [{ name: "pi", version: "test", sandbox: "none" }],
+    tags: [], max_concurrent: 1 }, now);
+  const projectResult = await command("work.project.create", { title: "Inspect devices", helpers: {
+    targets: [{ runtime: server, target: "pi@server" }, { runtime: gpu, target: "pi@gpu" }],
+    max_jobs: 3, max_minutes: 10, gpu_ids: [], max_gpu_minutes: 0,
+  } });
+  if (projectResult.kind !== "project") throw new Error("Expected project");
+  const project = projectResult.project.id;
+  const create = async (title: string, token = human, parent?: string) => {
+    const result = await command("work.task.create", { title, project, parent, timeout_minutes: 3 }, token);
+    if (result.kind !== "task") throw new Error("Expected task");
+    return result.task.id;
+  };
+  const dispatch = async (task: string, to: string, token = human) => {
+    const result = await command("work.task.dispatch", { task, to }, token);
+    if (result.kind !== "job") throw new Error("Expected job");
+    return result.job;
+  };
+  const complete = async (spec: Job["spec"], result: object, token = runtime) =>
+    expect((await api("/v1/runtime/results", { job: spec.id, lease: spec.lease, finished: now.toISOString(), ...result }, token)).status).toBe(200);
+  const root = await create("Coordinate inspections");
+  const initial = await dispatch(root, "pi@server");
+  const initialToken = (await delivery()).access![0]!.token;
+  await ack(initial);
+  const local = await create("Local failure", initialToken, root);
+  const legacy = await create("Legacy empty report", initialToken, root);
+  const remote = await create("Remote failure", initialToken, root);
+  const localJob = await dispatch(local, "pi@server", initialToken);
+  const legacyJob = await dispatch(legacy, "pi@server", initialToken);
+  const remoteJob = await dispatch(remote, "pi@gpu", initialToken);
+  await complete(initial.spec, { status: "done", report: "Dispatched" });
+  const failure = { status: "failed", report: "", error: "Pi could not connect to its model", exit_code: 0 };
+  for (const [job, result] of [[localJob, failure], [legacyJob, { status: "done", report: " ", exit_code: 0 }]] as const) {
+    expect((await delivery()).jobs.map(value => value.id)).toEqual([job.spec.id]);
+    await ack(job);
+    await complete(job.spec, result);
+  }
+  const gpuSync = RuntimeSync.parse(await (await api("/v1/runtime/sync", heartbeat, gpuToken, true)).json());
+  expect(gpuSync.jobs.map(value => value.id)).toEqual([remoteJob.spec.id]);
+  expect((await api("/v1/runtime/ack", { accepted: [remoteJob.spec.id] }, gpuToken)).status).toBe(200);
+  await complete(remoteJob.spec, failure, gpuToken);
+  const resumed = await delivery();
+  const round = resumed.jobs[0]!;
+  if (round.run.kind !== "agent") throw new Error("Expected agent round");
+  expect(round.run.prompt).toContain(`lumio task finish ${local}`);
+  expect(round.run.prompt).toContain(`lumio task finish ${legacy}`);
+  expect(round.run.prompt).not.toContain(`lumio task finish ${remote}`);
+  await ack(Job.parse(hub.store.executionStore.get(round.id)));
+  const token = resumed.access![0]!.token;
+  const finish = (task: string) => ({ request_id: `finish-takeover-${task}`, operation: { op: "work.task.finish",
+    args: { task, expected_revision: hub.modules.work.task(task).revision, outcome: "done" } } });
+  expect((await api("/v2/work/commands", finish(root), token)).status).toBe(403);
+  expect((await api("/v2/work/commands", finish(remote), token)).status).toBe(403);
+  expect((await api("/v2/work/commands", finish(local), manual)).status).toBe(403);
+  for (const task of [local, legacy]) {
+    await command("work.task.comment", { task, body: "Verified locally using existing permissions." }, token);
+    const request = finish(task);
+    for (let i = 0; i < 2; i++) {
+      const response = await api("/v2/work/commands", request, token);
+      expect(response.status).toBe(200);
+      expect(WorkCommandResult.parse(await response.json())).toMatchObject({ kind: "task", task: { id: task, outcome: "done" } });
+    }
+    const detail = hub.modules.work.detail(task);
+    expect(detail.comments.filter(comment => comment.body.includes(`lumio:${round.id}`))).toHaveLength(1);
+    expect(detail.executions).toHaveLength(1);
+  }
+  expect(hub.store.executionStore.get(localJob.spec.id)?.result).toMatchObject(failure);
+  await complete(round, { status: "done", report: "Local results verified; remote inspection remains blocked." });
+  const attention = WorkAttention.array().parse(await (await api("/v2/work/attention")).json());
+  expect(attention.map(value => value.task)).toEqual([root]);
+});
+
 test("a late helper result after the owner cancels the coordinating task remains in history", async () => {
   const { task: root, job: parent } = await round();
   const { token } = (await delivery()).access![0]!;
