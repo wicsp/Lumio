@@ -264,3 +264,33 @@ test("a manually authorized helper remains one level deep after human handoff to
   await ack(followup.job);
   expect((await delegate(root.id, next.token)).status).toBe(403);
 });
+
+test("a project without a repository or fixed directory can dispatch preauthorized GPU status checks", async () => {
+  const gpu = hub.store.createActor("gpu", "runtime").id;
+  const gpuToken = hub.store.createToken("synthetic-gpu", "gpu");
+  hub.store.registerRuntime(gpu, { protocol_version: 2, name: "gpu",
+    engines: [{ name: "pi", version: "test", sandbox: "none" }], tags: [], max_concurrent: 1 }, now);
+  const owner = hub.store.actors().find(actor => actor.role === "human")!.id;
+  hub.store.agentConcurrency.update(owner, { target: { kind: "default", engine: "pi" }, group: null, max_concurrent: 2 });
+  const configured = await command("work.project.create", { title: "GPU status", max_concurrent: 2, helpers: {
+    targets: [{ runtime: gpu, target: "pi@gpu" }], max_jobs: 1, max_minutes: 5, gpu_ids: [], max_gpu_minutes: 0,
+  } });
+  if (configured.kind !== "project") throw new Error("Expected project");
+  expect(configured.project.workdir).toBeUndefined();
+  expect(configured.project.repo).toBeUndefined();
+  const project = configured.project.id;
+  const root = await command("work.task.create", { title: "Summarize runtime status", project });
+  if (root.kind !== "task") throw new Error("Expected root task");
+  const started = await command("work.task.dispatch", { task: root.task.id, to: "pi@server" });
+  if (started.kind !== "job") throw new Error("Expected root job");
+  const { token } = (await delivery()).access![0]!;
+  await ack(started.job);
+  const child = await command("work.task.create", { title: "Report the GPU process status", project, parent: root.task.id }, token);
+  if (child.kind !== "task") throw new Error("Expected helper task");
+  const delegated = await command("work.task.dispatch", { task: child.task.id, to: "pi@gpu" }, token);
+  if (delegated.kind !== "job") throw new Error("Expected preauthorized job");
+  const sync = RuntimeSync.parse(await (await api("/v1/runtime/sync", heartbeat, gpuToken, true)).json());
+  expect(sync.jobs).toEqual([delegated.job.spec]);
+  expect(sync.jobs[0]).toMatchObject({ runtime: gpu, workdir: "~", gpus: [], timeout_seconds: 300 });
+  expect(sync.jobs[0]?.worktree).toBeUndefined();
+});
