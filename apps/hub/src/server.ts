@@ -141,20 +141,21 @@ async function startHubInstance(config: HubConfig, options: {
     const inboxProxy = await InboxProxySettings.open(config.stateDir);
     modules.imageHosting = await ImageHosting.open(config, store, options.imageHostingSend);
     modules.glances = new Glances(config, store, modules.artifacts, action => watch.exclusive(action), () => server.port!, now);
+    const collectionModel = (owner: string) => {
+      if (options.assistantModel) return { model: options.assistantModel, settings: { model: "default" } };
+      const profile = modules!.ai.defaultAssistantProfile(owner);
+      if (profile) return modules!.ai.model(owner, profile);
+      if (model) return { model: configuredModel(model), settings: { model: model.model } };
+    };
     const inbox = modules.inbox = new Inbox(config, store, modules.ai, () => modules!.trash,
-      action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inboxProxy, options.inbox,
+      action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inboxProxy, { ...options.inbox, titleModel: collectionModel },
       capture => modules!.notices.capture(capture), modules.glances, modules.artifacts);
     modules.trash = new Trash(config, store, modules, action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inbox);
     await modules.trash.sweep();
     modules.trash.start();
     const authoring = modules.collectionAuthoring = new KnowledgeAuthoring(config, store, action => watch.exclusive(action),
       (path, message) => watch.issue(path, message), options.paperFetch, modules.semantic);
-    modules.collections = new Collections(store, modules, config, () => options.inbox?.network ?? inboxProxy.network(), now, owner => {
-      if (options.assistantModel) return { model: options.assistantModel, settings: { model: "default" } };
-      const profile = modules!.ai.defaultAssistantProfile(owner);
-      if (profile) return modules!.ai.model(owner, profile);
-      if (model) return { model: configuredModel(model), settings: { model: model.model } };
-    });
+    modules.collections = new Collections(store, modules, config, () => options.inbox?.network ?? inboxProxy.network(), now, collectionModel);
     modules.voiceIdeas = new VoiceIdeas(config, store, modules.assistantStore, modules.glances, authoring, modules.resources);
     const speech = new SpeechSessions(modules.speech, modules.funAsr, store, options.now ?? (() => new Date()), log);
     const updateArtifacts = new UpdateArtifacts(config.stateDir, store.runtimeVersion);

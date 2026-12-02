@@ -14,6 +14,7 @@ import { captureKind, extractCapture, normalizeCaptureUrl, type Extracted } from
 import { bilibiliDescription, bilibiliJobUrl, readBilibiliJob, startBilibiliJob } from "./inbox-bilibili.ts";
 import { CaptureFailure, type CaptureNetwork } from "./inbox-fetch.ts";
 import { transcriptionAuditPrefix } from "./capture-job-attention.ts";
+import { candidateTitle, suggestCaptureTitle } from "./capture-title.ts";
 import { InboxFiles } from "./inbox-files.ts";
 import { Jobs } from "./jobs.ts";
 import type { InboxProxySettings } from "./inbox-proxy-settings.ts";
@@ -47,6 +48,7 @@ export interface InboxOptions {
   network?: CaptureNetwork;
   vision?: AIConfigurationService["describeImage"];
   model?: (owner: string, profile: string) => SummaryModel;
+  titleModel?: (owner: string) => SummaryModel | undefined;
 }
 
 export class Inbox {
@@ -80,13 +82,13 @@ export class Inbox {
 
   collectionCapture(id: string, owner: string): Capture { return this.state.get(id, owner).capture; }
 
-  async saveCollection(owner: string, request_id: string, source: CollectionSubmit, material: CollectionMaterial): Promise<Capture> {
+  async saveCollection(owner: string, request_id: string, source: CollectionSubmit, material: CollectionMaterial, displayTitle?: string): Promise<Capture> {
     if (!this.config.vault) throw invalid("knowledge.no_vault");
     const channel = source.entry === "extension" ? "extension" : source.entry.startsWith("desktop-") ? "desktop" : "share";
     const body = material.text ?? (material.kind === "video" ? material.url : undefined);
     const content = body ? { format: "markdown" as const, body } : undefined;
     const input = CaptureCreate.parse({
-      request_id, channel, title: material.title,
+      request_id, channel, title: material.title ?? displayTitle,
       ...(source.glance ? { glance: source.glance } : { url: material.url, content }),
     });
     const capture = await this.exclusive(async () => this.hub.db.transaction(() => {
@@ -94,11 +96,13 @@ export class Inbox {
       const stored = this.state.get(created.capture.id, owner);
       if (created.duplicate === "existing" && stored.capture.state === "failed" && content && !stored.plan) {
         stored.fromCollection = true;
+        stored.displayTitle = displayTitle;
         stored.collectedContent = content;
         return this.update(stored, { state: "queued", error: undefined, attempt: stored.capture.attempt + 1 });
       }
       if (created.duplicate !== "none" || stored.capture.state !== "queued") return stored.capture;
       stored.fromCollection = true;
+      stored.displayTitle = displayTitle;
       stored.collectedContent = content;
       return this.update(stored, { ...(material.kind === "video" || material.kind === "paper" ? { kind: material.kind } : {}) });
     }).immediate());
@@ -231,7 +235,7 @@ export class Inbox {
       const body = archived?.body ?? await this.glances.pageText(glance);
       if (body) return {
         note: { kind: "web", title: capture.title ?? this.glanceTitle(glance), url: capture.url, tags: [] },
-        body, extractor: glance.page.extractor, lang: glance.page.lang,
+        body, extractor: glance.page.extractor, lang: glance.page.lang, sourceTitle: glance.page.title,
       };
     }
     const binding = this.state.binding(capture.owner, "knowledge.vision");
@@ -430,6 +434,21 @@ export class Inbox {
     this.hub.audit(this.hub.recoveryIdentity(capture.owner), "inbox.extract", "allow", undefined, error.code);
   }
 
+  private async displayTitle(value: StoredCapture, extracted: Extracted, glance?: Glance): Promise<string | undefined> {
+    if (value.fromCollection) return value.displayTitle;
+    if (glance?.used_by.message && value.input.title) return value.input.title;
+    const { capture } = value;
+    try {
+      const provider = this.options.titleModel?.(capture.owner);
+      if (provider) {
+        const signal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(10_000)]);
+        const title = await suggestCaptureTitle(provider, extracted.note.title, extracted.body, signal);
+        if (title) return title;
+      }
+    } catch { this.stopping.signal.throwIfAborted(); }
+    if (glance && !capture.url) return candidateTitle(glance.window_title) ?? msg("glance.screenshot_title", glance.app.name);
+  }
+
   private async process(value: StoredCapture, transcription?: Extracted) {
     const capture = transcription ? value.capture : this.update(value, { state: "extracting" });
     try {
@@ -439,6 +458,7 @@ export class Inbox {
       const extracted = value.plan ? undefined : transcription ?? (glance && !content ? await this.glanceOriginal(glance, capture)
         : await extractCapture(capture.url, capture.kind!, capture.title, content,
           this.stopping.signal, this.options.network ?? this.proxy.network()));
+      const title = extracted && !capture.entity ? await this.displayTitle(value, extracted, glance) : undefined;
       await this.exclusive(async () => {
         if (!value.plan) {
           const now = this.now();
@@ -452,7 +472,7 @@ export class Inbox {
               ...(glance.window_title !== undefined && { window: glance.window_title }),
               ...(screenshot && { screenshot }),
             },
-          });
+          }, title);
           this.state.put(value);
         }
         const plan = value.plan;

@@ -114,7 +114,7 @@ test("iPhone screenshot collections use a readable title and retain the device O
   }, input => {
     calls++;
     expect(input.tools).toEqual([]);
-    expect(input.messages[0]?.content).toContain("Ignore the status bar");
+    expect(input.messages[0]?.content).toContain("status bars");
     expect(input.messages[1]?.content).toContain(ocrText);
     const title = calls === 1 ? ` ${generatedTitle} \n` : "\n\t";
     return { content: JSON.stringify({ intents: [{ kind: "save" }], title }), tool_calls: [] };
@@ -456,6 +456,8 @@ test("capture vision receives the screenshot and OCR together, with OCR fallback
   let sentText: string | undefined;
   const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const input = await request.json() as { messages: { content: unknown }[] };
+    if (typeof input.messages[1]!.content === "string")
+      return Response.json({ choices: [{ message: { content: '{"title":"Synthetic screen"}' } }] });
     const parts = input.messages[1]!.content as { text?: string; image_url?: { url: string } }[];
     sentText = parts.find(part => part.text)?.text;
     sentImage = parts.find(part => part.image_url)?.image_url?.url;
@@ -499,7 +501,10 @@ test("photo captures embed a visual description card with only a vision binding,
   const description = "A red bicycle leans against a brick wall beside a potted plant.";
   const requests: { messages: { content: string | { text?: string; image_url?: { url: string } }[] }[] }[] = [];
   const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    requests.push(await request.json() as typeof requests[number]);
+    const input = await request.json() as typeof requests[number];
+    if (typeof input.messages[1]!.content === "string")
+      return Response.json({ choices: [{ message: { content: '{"title":"Bicycle by a brick wall"}' } }] });
+    requests.push(input);
     const result = JSON.stringify({ kind: "photo", body: description });
     return Response.json({ choices: [{ message: { content: requests.length === 1 ? result : `\`\`\`json\n${result}\n\`\`\`` } }] });
   } });

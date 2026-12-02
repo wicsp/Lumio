@@ -575,6 +575,65 @@ test("independent collection checks the platform before ASR and another capture 
   } finally { await f.close(); }
 });
 
+test("all collection entries use an Agent title and keep the page title in source information", async () => {
+  const sourceTitle = "Synthetic basalts - Example Forum";
+  const title = "Cooling experiment with synthetic basalts";
+  const entries = ["extension", "desktop-tap", "desktop-hold", "iphone-save", "iphone-ask"] as const;
+  const requests: Array<{ entry?: string; title?: string; text?: string; material?: { title: string; text: string } }> = [];
+  const f = await fixture("English", {}, { async complete(input) {
+    requests.push(JSON.parse(input.messages[1]!.content));
+    expect(input.tools).toEqual([]);
+    const content = input.messages[0]!.content.includes("single independent capture")
+      ? { intents: [{ kind: "save" }], title } : { title };
+    return { content: JSON.stringify(content), tool_calls: [] };
+  } });
+  try {
+    f.replacePage((await readFixture("article.html")).replace("<title>Synthetic basalts</title>", `<title>${sourceTitle}</title>`));
+    expect((await f.bind()).status).toBe(200);
+    const checkSaved = async (id: string) => {
+      const saved = await f.wait(id);
+      expect(saved).toMatchObject({ state: "ready", title, card: "ready" });
+      const note = await f.note(saved.entity!.id!);
+      expect(note.note.title).toBe(title);
+      expect(note.body).toContain("**原始标题** Synthetic basalts \\- Example Forum");
+      expect((await f.note(saved.ai_note!)).note.title).toBe(title);
+      expect((await f.original(saved.entity!.id!)).body).toContain("xenolithmarker");
+    };
+    for (const entry of entries) {
+      const url = `${article}/${entry}`;
+      let glance: string | undefined;
+      if (entry !== "extension") {
+        const form = new FormData();
+        form.set("meta", JSON.stringify(GlanceCreate.parse({
+          request_id: randomUUID(), captured: new Date().toISOString(), app: { name: "Synthetic browser" }, url,
+          selection_text: "Synthetic selection",
+        })));
+        glance = Glance.parse(await (await fetch(new URL("/v2/glances", f.hub.server.url), {
+          method: "POST", body: form, headers: { Authorization: `Bearer ${f.owner.token}` },
+        })).json()).id;
+      }
+      const input = CollectionSubmit.parse({
+        request_id: randomUUID(), entry, glance, source: { kind: "link", url },
+        instruction: entry === "desktop-hold" || entry === "iphone-ask" ? "Save this for later" : undefined,
+      });
+      let result = Collection.parse(await (await f.api("/v2/collections", "POST", input)).json());
+      for (let attempt = 0; attempt < 200 && result.state !== "completed" && result.state !== "failed"; attempt++) {
+        await Bun.sleep(10);
+        result = Collection.parse(await (await f.api(`/v2/collections/${result.id}`)).json());
+      }
+      expect(result).toMatchObject({ state: "completed", material: { title: sourceTitle } });
+      await checkSaved(result.outcomes[0]!.capture!);
+    }
+    await checkSaved((await f.create(`${article}/direct-inbox`)).capture.id);
+    expect(requests.slice(0, entries.length).map(request => request.entry)).toEqual([...entries]);
+    for (const request of requests.slice(0, entries.length)) {
+      expect(request.material).toMatchObject({ title: sourceTitle, text: expect.stringContaining("xenolithmarker") });
+    }
+    expect(requests).toHaveLength(entries.length + 1);
+    expect(requests.at(-1)?.text).toContain("xenolithmarker");
+  } finally { await f.close(); }
+});
+
 test("a spoken capture can answer while the same owner has an active main turn", async () => {
   const began = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

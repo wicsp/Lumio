@@ -75,8 +75,9 @@ function readTranscript(raw: string, capture: Pick<Capture, "title" | "url">, de
   const [header, titleJson, ...vtt] = raw.replaceAll("\r\n", "\n").split("\n");
   if (header !== "LUMIO-BILIBILI-TRANSCRIPT 1" || !titleJson || vtt[0] !== "WEBVTT") throw new CaptureFailure("extract_failed");
   const reportedTitle: unknown = JSON.parse(titleJson);
-  const title = (typeof reportedTitle === "string" ? reportedTitle.replace(/\s+/g, " ").trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, "") : "")
-    || capture.title || new URL(capture.url!).pathname.split("/").filter(Boolean).at(-1) || "Bilibili";
+  const sourceTitle = (typeof reportedTitle === "string" ? reportedTitle.replace(/\s+/g, " ").trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, "") : "")
+    || capture.title;
+  const title = sourceTitle || new URL(capture.url!).pathname.split("/").filter(Boolean).at(-1) || "Bilibili";
   const cues: string[] = [];
   for (const block of vtt.join("\n").split(/\n{2,}/)) {
     const lines = block.split("\n");
@@ -88,5 +89,5 @@ function readTranscript(raw: string, capture: Pick<Capture, "title" | "url">, de
   if (!cues.length) throw new CaptureFailure("extract_failed");
   const body = [description, `## ${msg("inbox.bilibili_asr_heading")}\n\n${cues.join("\n\n")}`].filter(Boolean).join("\n\n");
   if (body.length > CAPTURE_LIMITS.max_content_chars) throw new CaptureFailure("too_large");
-  return { note: { kind: "video", title, url: capture.url, site: "www.bilibili.com", tags: [] }, body, extractor: "bilibili-asr@1" };
+  return { note: { kind: "video", title, url: capture.url, site: "www.bilibili.com", tags: [] }, body, extractor: "bilibili-asr@1", sourceTitle };
 }
