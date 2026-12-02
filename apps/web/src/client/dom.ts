@@ -36,6 +36,14 @@ export function clear(el: Element, ...children: Child[]): void {
   append(el, ...children);
 }
 
+/** Rendering can move a scroll position. Acknowledge details only on user input. */
+export function onDetailInput(element: HTMLElement, action: () => void): void {
+  const onInput = (event: Event) => { if (event.isTrusted) action(); };
+  for (const type of ["pointerdown", "click", "wheel", "touchmove", "keydown"]) {
+    element.addEventListener(type, onInput, { capture: true, passive: true });
+  }
+}
+
 /** Search text always remains text, including HTML-like input. */
 export function highlightedText(text: string, terms: readonly string[]): DocumentFragment {
   const fragment = document.createDocumentFragment();

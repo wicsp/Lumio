@@ -362,7 +362,7 @@ export class WorkbenchView {
     this.current = mounted;
     this.clearHighlights();
     this.dock?.pageChanged();
-    if (id && section !== "work" && section !== "knowledge") this.readSubject(id);
+    if (id && section !== "work" && section !== "knowledge" && section !== "execution") this.readSubject(id);
     this.padNavigation.routeChanged(!!id && section !== "settings");
     if (intent) mounted.pane.intent?.(intent);
   }
@@ -379,7 +379,7 @@ export class WorkbenchView {
     else if (section === "knowledge") return this.mountKnowledge(target, id);
     else if (section === "work") pane = new WorkPane(target, client, this.session.hub, this.workMode, id, navigate, changed,
       resetSharing => this.dock?.pageChanged(resetSharing), subject => this.readSubject(subject));
-    else if (section === "execution") pane = new ExecutionPane(target, client, this.session.hub, id, navigate, changed);
+    else if (section === "execution") pane = new ExecutionPane(target, client, this.session.hub, id, navigate, changed, subject => this.readSubject(subject));
     else if (section === "assistant") pane = new AssistantPane(target, client, this.session.hub, navigate, id, changed);
     else if (section === "trash") pane = new TrashPane(target, client, navigate, changed);
     else if (section === "personal") pane = new PersonalPane(target, this.session.hub, (context, label) => this.dock.openPersonal(context, label));

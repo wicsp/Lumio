@@ -21,7 +21,7 @@ import { resourceStatusText } from "../resources.ts";
 import { sourcePassage } from "../workbench-renderer.ts";
 import { ClaimEvidence, lumioLink, NOTE_TYPES, type NoteDetail, type LinksResult, type SearchResult } from "@lumio/schema";
 import { errorText, type Client } from "../api.ts";
-import { append, clear, debounce, empty, failure, h, icon, loading, openDialog, openMenu, placeholder, highlightedText, toast, type MenuItem } from "../dom.ts";
+import { append, clear, debounce, empty, failure, h, icon, loading, onDetailInput, openDialog, openMenu, placeholder, highlightedText, toast, type MenuItem } from "../dom.ts";
 import { noteGraph } from "../graph/data.ts";
 import { relationGraph } from "../graph/view.ts";
 import { listKeys, markSelected } from "../list-keys.ts";
@@ -168,11 +168,7 @@ export class KnowledgePane {
       this.split);
     this.listPane.append(this.filterHost, this.results, this.related);
     const reader = h("div", { class: "rail-host" }, this.detail, this.outline.element);
-    const readOnInput = (event: Event) => { if (event.isTrusted) this.markDetailRead(); };
-    // Render and layout changes can scroll the detail without user input.
-    for (const type of ["pointerdown", "click", "wheel", "touchmove", "keydown"]) {
-      reader.addEventListener(type, readOnInput, { capture: true, passive: true });
-    }
+    onDetailInput(reader, () => this.markDetailRead());
     this.split.append(this.listPane, this.graphHost, reader);
     this.renderFilters();
     this.showPlaceholder();

@@ -9,7 +9,7 @@ import type { ResourceRef, WorkAttention, WorkProject, WorkTask, WorkTaskDetail 
 import { PROJECT_STATUSES } from "@lumio/schema";
 import { errorText, isConflict, type Client, type HubExtras } from "../api.ts";
 import { newRequestId, projectCreateCommand, taskCreateCommand } from "../commands.ts";
-import { autosize, clear, debounce, empty, failure, field, h, icon, loading, openDialog, openMenu, placeholder, select, statusIcon, toast } from "../dom.ts";
+import { autosize, clear, debounce, empty, failure, field, h, icon, loading, onDetailInput, openDialog, openMenu, placeholder, select, statusIcon, toast } from "../dom.ts";
 import { drafts } from "../drafts.ts";
 import { confirmDelete, deletableRow } from "../trash-actions.ts";
 import { dueLabel } from "../format.ts";
@@ -55,11 +55,7 @@ export class WorkPane {
   constructor(private root: HTMLElement, private client: Client, private hub: HubExtras, private mode: Mode, initialId: string | undefined,
     private navigate: Navigate, private changed: () => void, private focusChanged?: (resetSharing: boolean) => void,
     private onReadSubject?: (id: string) => void) {
-    const readOnInput = (event: Event) => { if (event.isTrusted) this.markDetailRead(); };
-    // Listen for user input, since a refresh can also move the scroll position.
-    for (const type of ["pointerdown", "click", "wheel", "touchmove", "keydown"]) {
-      this.detailLayout.addEventListener(type, readOnInput, { capture: true, passive: true });
-    }
+    onDetailInput(this.detailLayout, () => this.markDetailRead());
     this.query.placeholder = mode === "tasks" ? t("Search tasks") : t("Search projects");
     this.statusButton.addEventListener("click", () => this.pickStatusFilter());
     this.projectButton.addEventListener("click", () => this.pickProjectFilter());
