@@ -244,7 +244,7 @@ export class OverviewPane {
     const activity = overview?.activity ?? [];
     this.draw("activity", [execution.status, overview?.activity_live_count, activity, activity.map(job => overviewTitle(job, tasks))], () => [
       this.section("runs", t("Agent activity"), overview?.activity_live_count ?? 0, () => this.navigate("execution"),
-        execution.status === "rejected" ? failure(errorText(execution.reason)) : this.runs(activity.slice(0, 1), tasks)),
+        execution.status === "rejected" ? failure(errorText(execution.reason)) : this.runs(activity, tasks)),
     ]);
   }
 
