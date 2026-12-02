@@ -40,6 +40,7 @@ export function browserChoice<const Options extends readonly Option[]>(
   return {
     label: definition.label,
     options,
+    get value(): Value { return listeners.size || unsaved ? current : read(); },
     /** 存储受限时仍应用到当前页面，返回 false 便于设置页提示。 */
     choose(value: string): boolean {
       const selected = option(value);
@@ -76,4 +77,12 @@ export const sidebarUsageStyle = browserChoice({
   label: "Collapsed sidebar usage style",
   options: [{ value: "bars", label: "Bars" }, { value: "arcs", label: "Arcs" }],
   fallback: "bars",
+});
+
+export type WebInterface = "classic" | "react";
+export const webInterface = browserChoice({
+  key: "lumio.web.interface",
+  label: "Web interface",
+  options: [{ value: "classic", label: "Classic interface" }, { value: "react", label: "React interface" }],
+  fallback: "classic",
 });

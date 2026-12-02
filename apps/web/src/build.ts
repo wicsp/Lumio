@@ -23,6 +23,7 @@ export async function buildAssets(): Promise<WebAssets> {
   const result = await Bun.build({
     entrypoints: [fileURLToPath(new URL("./client/main.ts", import.meta.url))],
     target: "browser", format: "esm", minify: true, splitting: true, metafile: true,
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
     publicPath: "/assets/", naming: { entry: "app.js", chunk: "chunk-[hash].js" },
   });
   if (!result.success) throw new WebBuildError(`浏览器资源构建失败：${result.logs.map(String).join("\n")}`);
@@ -33,7 +34,11 @@ export async function buildAssets(): Promise<WebAssets> {
     name: `geist-${createHash("sha256").update(fontBytes).digest("hex").slice(0, 16)}.woff2`,
     base64: fontBytes.toString("base64"),
   };
-  const css = (await Bun.file(new URL("./client/styles.css", import.meta.url)).text()).replace("./geist.woff2", font.name);
+  const [classicCss, reactCss] = await Promise.all([
+    Bun.file(new URL("./client/styles.css", import.meta.url)).text(),
+    Bun.file(new URL("./client/react/workbench.css", import.meta.url)).text(),
+  ]);
+  const css = classicCss.replace("./geist.woff2", font.name) + "\n" + reactCss;
   const chunks: Record<string, string> = {};
   for (const output of result.outputs) {
     if (output.kind === "chunk") chunks[basename(output.path)] = await output.text();

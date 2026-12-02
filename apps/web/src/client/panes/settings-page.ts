@@ -9,6 +9,7 @@ import type { UsageObservations } from "../usage-observations.ts";
  */
 import { imageHostingSettings } from "../image-hosting-settings.ts";
 import type { RuntimeInfo } from "@lumio/schema";
+import type { SetInterface } from "../frontend.ts";
 import { errorText, type Session } from "../api.ts";
 import { clear, confirmDialog, h, icon, openDialog, toast } from "../dom.ts";
 import { ago } from "../format.ts";
@@ -54,7 +55,8 @@ export class SettingsPane {
   private runtimes: RuntimeInfo[] = [];
 
   constructor(owner: HTMLElement, private session: Session, private name: string, private logout: () => void,
-    private back: () => void, private navigate: (section?: SettingsSection) => void, initial?: string, private gamepad?: GamepadInput, private observations?: UsageObservations) {
+    private back: () => void, private navigate: (section?: SettingsSection) => void, initial?: string, private gamepad?: GamepadInput, private observations?: UsageObservations,
+    private setInterface?: SetInterface) {
     const bar = h("header", { class: "bar set-bar" },
       h("button", { type: "button", class: "icon-btn mobile-only", title: t("Back"), "aria-label": t("Back"), onclick: () => this.goBack() }, icon("back")),
       h("h1", { class: "bar-title" }, h("span", { class: "set-desktop-title" }, t("Settings")), this.title));
@@ -133,7 +135,11 @@ export class SettingsPane {
       case "general": {
         const usageStyle = browserChoiceRow(sidebarUsageStyle);
         return { element: page(
-          this.group(t("Appearance"), h("div", {}, this.themes(), usageStyle.element)),
+          this.group(t("Appearance"), h("div", {}, this.themes(), usageStyle.element, this.setInterface && h("div", { class: "set-row" },
+            h("span", { class: "set-label" }, t("Web interface")),
+            h("button", { type: "button", class: "btn", onclick: () => {
+              void this.setInterface?.("react").catch(cause => toast(cause instanceof Error ? cause.message : errorText(cause), "error"));
+            } }, t("React interface"))))),
           this.group(t("Language"), this.languages())),
           dispose: usageStyle.dispose };
       }

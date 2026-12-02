@@ -4,6 +4,7 @@ import { resourceLinks } from "../resources.ts";
 import { drafts } from "../drafts.ts";
 import { turnGroup } from "../turn.ts";
 import type { Session } from "../api.ts";
+import type { SetInterface } from "../frontend.ts";
 import { h, icon, toast, typing, loading, failure, openMenu, dismissMenu } from "../dom.ts";
 import { OverviewPane } from "../panes/overview.ts";
 import type { KnowledgePane } from "../panes/knowledge.ts";
@@ -152,7 +153,8 @@ export class WorkbenchView {
   /** 进入设置页之前所在的位置，设置页的返回键回到这里。 */
   private beforeSettings = "#overview";
   /** 语言切换被推迟时，App 在下一次切换模块前重建界面；返回 true 表示已接管。 */
-  constructor(root: HTMLElement, private session: Session, humans: string[], private logout: () => void, private beforeShow: () => boolean = () => false) {
+  constructor(root: HTMLElement, private session: Session, humans: string[], private logout: () => void, private beforeShow: () => boolean = () => false,
+    private setInterface?: SetInterface) {
     this.live = new LiveData(session.client, session.hub);
     this.main.addEventListener("focusin", event => {
       if (this.section !== "overview" || !(event.target instanceof Element)) return;
@@ -399,7 +401,7 @@ export class WorkbenchView {
     };
     let pane: Pane;
     if (section === "overview") pane = new OverviewPane(target, client, this.session.hub, navigate, this.name, changed, this.live);
-    else if (section === "settings") pane = new SettingsPane(target, this.session, this.name, () => void this.signOut(), () => this.leaveSettings(), sub => void this.go("settings", sub), id, this.gamepad, this.observations);
+    else if (section === "settings") pane = new SettingsPane(target, this.session, this.name, () => void this.signOut(), () => this.leaveSettings(), sub => void this.go("settings", sub), id, this.gamepad, this.observations, this.setInterface);
     else if (section === "knowledge") return this.mountKnowledge(target, id);
     else if (section === "work") pane = new WorkPane(target, client, this.session.hub, this.workMode, id, navigate, changed,
       resetSharing => this.dock?.pageChanged(resetSharing), subject => this.readSubject(subject));

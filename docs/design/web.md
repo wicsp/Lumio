@@ -3,10 +3,9 @@
 > 现行设计分册，只写现在生效的规则；总览、跨模块规则与写法见 [`../DESIGN.md`](../DESIGN.md)。
 > 功能、页面与快捷键见 [`apps/web/README.md`](../../apps/web/README.md)（ADR 0036：设计文档不写界面交互细节）。
 
-网页由 Hub 提供；决定见 ADR 0026、0027。
+网页由 Hub 提供（ADR 0026、0027）。
 
-- **技术栈**：原生 TypeScript、DOM 与 CSS，用仓库固定的 Bun 1.4.4 构建静态资源，由 Hub 提供（2026-11-08 人类批准 Bun 1.4 升级）。业务依赖 `@lumio/api-client` 与 `@lumio/schema`；笔记编辑集成 CodeMirror 6 的 state/view/commands/language/lang-markdown/autocomplete（ADR 0035）。
-  Hub 为每次 HTML 响应生成样式 nonce，允许编辑器动态样式，不放宽脚本 CSP。公式使用随包提供的 KaTeX，输出原生 MathML，不加载远程渲染资源（W1-0）。
+- **技术栈**（ADR 0102）：React + TypeScript 与经典 DOM 界面共用同源会话和路由。设置在当前浏览器切换，手机验收后移除经典版。Bun 构建静态资源。共用 API Client、Schema、CodeMirror 6、安全 Markdown 和 KaTeX MathML。样式 nonce 保持现有 CSP。
 - **类型隔离**：浏览器端与服务端是两个独立的 TypeScript 程序，根 typecheck 同时检查两者。
 - **访问路径**（ADR 0027）：网页由 Hub 在自己的地址上提供（单机 `http://127.0.0.1:7420`；服务器模式为 Hub 的对外地址），浏览器与 Hub 同源，直接调用 `/v1`、`/v2`。
   Hub 为页面与资源设置限制性 CSP；浏览器请求（带 `Origin` 或 `Sec-Fetch-Site`）的 Host 和所带 Origin 必须对应本机监听地址、`LUMIO_PUBLIC_URL` 或 `LUMIO_WEB_ORIGINS`。插件的 `chrome-extension://` 和 `moz-extension://` Origin 也允许，仍校验 Host 并按令牌鉴权（I1-7a）。

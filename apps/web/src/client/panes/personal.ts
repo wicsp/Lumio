@@ -3,21 +3,11 @@ import { errorText, type HubExtras } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { clear, field, h, icon, openDialog, select } from "../dom.ts";
 import type { LiveSource } from "../live-data.ts";
-import { locale, t } from "../i18n.ts";
+import { t } from "../i18n.ts";
 
 type View = NonNullable<Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>>;
-export const personalDateTime = (value: PersonalDateTime) => value.kind === "date" ? value.date : format(value.at, value.timezone);
-const dateTimeFormat = (timeZone: string) => new Intl.DateTimeFormat(locale(), {
-  dateStyle: "medium", timeStyle: "short", timeZone,
-});
-const format = (value: string, timeZone: string) => dateTimeFormat(timeZone).format(new Date(value));
-const day = (value: number) => new Date(value).toISOString().slice(0, 10);
-
-export function personalSchedule(value: View["events"][number]["schedule"]) {
-  if (value.kind === "timed") return dateTimeFormat(value.timezone).formatRange(new Date(value.start), new Date(value.end));
-  const last = day(Date.parse(value.end) - 86_400_000);
-  return value.start === last ? value.start : `${value.start} – ${last}`;
-}
+import { calendarDay, formatPersonalTime, personalDateTime, personalSchedule } from "../personal-format.ts";
+export { personalDateTime, personalSchedule } from "../personal-format.ts";
 
 export type PersonalChatContext = Pick<AssistantChatRequest, "journal_range" | "personal_edit">;
 
@@ -189,7 +179,7 @@ export class PersonalPane {
     return h("li", {},
       h("strong", {}, todo.title),
       h("div", { class: "muted" }, [
-        completed && (todo.completed_at ? `${t("Completed")} ${format(todo.completed_at, timezone)}` : t("Completed")),
+        completed && (todo.completed_at ? `${t("Completed")} ${formatPersonalTime(todo.completed_at, timezone)}` : t("Completed")),
         todo.due && `${t("Due")} ${personalDateTime(todo.due)}`,
         todo.read_only && t("Read only"),
       ].filter(Boolean).join(" · ")),
@@ -240,7 +230,7 @@ export class PersonalPane {
 
   private entry(entry: PersonalJournalEntry, timezone: string, amended: boolean) {
     const when = "occurred" in entry ? personalDateTime(entry.occurred) :
-      format(entry.kind === "todo_completed" ? entry.occurred_at ?? entry.recorded_at : entry.recorded_at, timezone);
+      formatPersonalTime(entry.kind === "todo_completed" ? entry.occurred_at ?? entry.recorded_at : entry.recorded_at, timezone);
     const source = entry.source.kind === "caldav" ? `${when} · CalDAV` : when;
     const action = (kind: "correction" | "retraction", label: string) =>
       h("button", { type: "button", class: "btn btn-small", onclick: () => this.editJournal(kind, entry) }, label);
@@ -377,7 +367,7 @@ export class PersonalPane {
       return;
     }
     this.openChat({ journal_range: {
-      start, end: day(Date.parse(last) + 86_400_000), timezone: this.view.timezone,
+      start, end: calendarDay(Date.parse(last) + 86_400_000), timezone: this.view.timezone,
     } }, `${start} – ${last}`);
     this.from.value = "";
     this.to.value = "";

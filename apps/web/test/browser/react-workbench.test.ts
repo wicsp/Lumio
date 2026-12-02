@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { browserChoice } from "../../src/client/browser-preferences.ts";
+import { SECTIONS } from "../../src/client/navigation.ts";
+import { readRoute, routeHref } from "../../src/client/react/route.ts";
+import { Markdown, RouteLink } from "../../src/client/react/ui.tsx";
+
+test("both workbenches can reopen each existing section from the same bookmarks", () => {
+  for (const { key } of SECTIONS) expect(readRoute(routeHref(key))).toEqual({ section: key });
+  const note = "library/ideas/含 空格.md";
+  expect(readRoute(routeHref("knowledge", note))).toEqual({ section: "knowledge", id: note });
+  expect(readRoute("#settings/general")).toEqual({ section: "settings", id: "general" });
+  expect(readRoute("#trash")).toEqual({ section: "trash" });
+  expect(readRoute("#knowledge/%XY")).toEqual({ section: "knowledge" });
+  expect(readRoute("#missing")).toEqual({ section: "overview" });
+});
+
+test("interface defaults safely and persists without requiring login storage", () => {
+  const options = [{ value: "classic", label: "Classic interface" }, { value: "react", label: "React interface" }] as const;
+  const preference = { key: "interface", label: "Web interface", options, fallback: "classic" } as const;
+  let value: string | null = "unknown";
+  const storage = { getItem: () => value, setItem: (_key: string, next: string) => { value = next; } };
+  const original = browserChoice(preference, () => storage);
+  expect(original.value).toBe("classic");
+  expect(value).toBe("unknown");
+  expect(original.choose("react")).toBe(true);
+  expect(browserChoice(preference, () => storage).value).toBe("react");
+  const restricted = browserChoice(preference, () => undefined);
+  expect(restricted.choose("react")).toBe(false);
+  expect(restricted.value).toBe("react");
+});
+
+test("React output escapes labels and uses the existing safe Markdown renderer", () => {
+  const label = '<script>alert("label")</script>';
+  const link = renderToStaticMarkup(createElement(RouteLink, {
+    section: "knowledge", id: "notes/A B.md", navigate: () => {}, children: label,
+  }));
+  expect(link).toContain('href="#knowledge/notes%2FA%20B.md"');
+  expect(link).toContain("&lt;script&gt;");
+  expect(link).not.toContain("<script>");
+  const markdown = renderToStaticMarkup(createElement(Markdown, {
+    text: "<img src=x onerror=alert(1)>\n\n[unsafe](javascript:alert(1))\n\n[[Notes|Open note]]",
+  }));
+  expect(markdown).not.toContain("<img");
+  expect(markdown).not.toContain('href="javascript:');
+  expect(markdown).toContain('data-note="Notes"');
+});

@@ -8,11 +8,16 @@ import { WorkbenchView } from "./views/workbench.ts";
 import { onLang, t } from "./i18n.ts";
 import { openProjectDeliverySetup, takeDeliveryCallback } from "./project-delivery-setup.ts";
 import { prepareDrafts, useDrafts } from "./drafts.ts";
+import { webInterface, type WebInterface } from "./browser-preferences.ts";
+import type { MountedWorkbench, ReactFrontend, SetInterface } from "./frontend.ts";
 
 export class App {
   private session?: Session;
   private pending?: Session;
-  private view?: WorkbenchView;
+  private view?: MountedWorkbench;
+  private frontend?: ReactFrontend;
+  private connectDispose?: () => void;
+  private interfaceGeneration = 0;
   private generation = 0;
   private login?: SavedLogin;
   private humans: string[] = [];
@@ -33,11 +38,39 @@ export class App {
       const saved = this.storage.load();
       if (!saved || saved.token !== this.login.token) this.showConnect(t("You signed out or switched accounts in another tab. Connect again."));
     });
+    if (webInterface.value === "react") void this.startReact();
+    else this.start();
+  }
+
+  private start(): void {
     const saved = this.storage.load();
     if (saved) this.restore(saved); else this.showConnect();
   }
+
+  private async startReact(): Promise<void> {
+    try { this.frontend = await import("./react/frontend.tsx"); }
+    catch { webInterface.choose("classic"); }
+    this.start();
+  }
+
+  private readonly changeInterface: SetInterface = async (value: WebInterface) => {
+    const revision = ++this.interfaceGeneration;
+    if (value === (this.frontend ? "react" : "classic")) return true;
+    if (this.view?.dirty) throw new Error(t("Save your edits before switching interfaces."));
+    const generation = this.generation;
+    const frontend = value === "react" ? await import("./react/frontend.tsx") : undefined;
+    if (revision !== this.interfaceGeneration || generation !== this.generation) return false;
+    if (this.view?.dirty) throw new Error(t("Save your edits before switching interfaces."));
+    this.frontend = frontend;
+    const saved = webInterface.choose(value);
+    if (this.session) this.rebuildView();
+    else if (this.connectArgs && !this.pending) this.showConnect(...this.connectArgs);
+    if (!saved) toast(t("This browser could not save this choice."));
+    return true;
+  }
   private reset(): void {
     this.generation++; this.view?.dispose(); this.view = undefined;
+    this.connectDispose?.(); this.connectDispose = undefined;
     this.pending?.close(); this.pending = undefined; this.session?.close(); this.session = undefined; this.login = undefined;
     document.querySelectorAll<HTMLDialogElement>("dialog").forEach(dialog => { dialog.close(); dialog.remove(); });
     useDrafts();
@@ -45,6 +78,7 @@ export class App {
   }
   /** 语言切换（ADR 0028）：没有未保存内容时立即重建界面；有则提示，并在下一次切换模块前重建，不丢草稿。 */
   private relabel(): void {
+    if (this.frontend) return;
     if (this.connectArgs && !this.session) { this.showConnect(...this.connectArgs); return; }
     if (!this.view || !this.session) return;
     if (this.view.dirty) { this.langPending = true; toast(t("The language will switch after you save or leave what you're editing.")); return; }
@@ -55,7 +89,9 @@ export class App {
     this.langPending = false;
     this.view?.dispose();
     this.root.replaceChildren();
-    this.view = new WorkbenchView(this.root, this.session, this.humans, () => this.logout(), () => this.takePending());
+    this.view = this.frontend
+      ? this.frontend.mountWorkbench(this.root, this.session, this.humans, () => this.logout(), this.changeInterface)
+      : new WorkbenchView(this.root, this.session, this.humans, () => this.logout(), () => this.takePending(), this.changeInterface);
   }
   private takePending(): boolean {
     if (!this.langPending) return false;
@@ -65,7 +101,9 @@ export class App {
   private showConnect(notice?: string, retry?: () => void): void {
     this.reset();
     this.connectArgs = [notice, retry];
-    new ConnectView(this.root, (token, remember) => this.enter(token, remember), notice, retry);
+    const enter = (token: string, remember: boolean) => this.enter(token, remember);
+    if (this.frontend) this.connectDispose = this.frontend.mountConnect(this.root, enter, this.changeInterface, notice, retry);
+    else new ConnectView(this.root, enter, notice, retry);
   }
   private logout(): void { this.storage.clear(); this.showConnect(); }
   private restore(saved: SavedLogin): void {
@@ -94,9 +132,9 @@ export class App {
         else if (remember && scope !== "device") warning = t("This browser won't remember the device. Refreshing this tab works; after closing it you'll need to pair again.");
       }
       this.pending = undefined; this.session = session; this.login = { token, remember: actualRemember };
-      this.root.replaceChildren();
+      this.connectDispose?.(); this.connectDispose = undefined;
       this.humans = actors.filter(actor => actor.role === "human").map(actor => actor.name); this.connectArgs = undefined;
-      this.view = new WorkbenchView(this.root, session, this.humans, () => this.logout(), () => this.takePending());
+      this.rebuildView();
       if (warning) toast(warning, "error");
       void this.resumeDeliverySetup(session, generation);
     } catch (error) {
