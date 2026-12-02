@@ -318,11 +318,7 @@ export class WorkEditor {
         group(t("Run settings"),
           row(t("Default agent"), "bot", this.defaultTargetControl(r)),
           row(t("Default plan"), "route", this.defaultPlanControl(r)),
-          row(t("Project operations"), "check", h("div", { class: "button-row" },
-            h("button", { type: "button", class: "prop-btn",
-              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Connect GitHub")),
-            h("button", { type: "button", class: "prop-btn",
-              onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Advanced")))),
+          row(t("Default working directory"), "terminal", this.textInput("workdir", r.workdir, t("~ (runtime's home directory)"))),
           row(t("Helper permissions"), "bot", h("button", { type: "button", class: "prop-btn", onclick: async () => {
             try {
               if (!await this.flush() || this.record.type !== "project") return;
@@ -335,9 +331,13 @@ export class WorkEditor {
           row(t("Project concurrency"), "clock", this.textInput("max_concurrent", r.max_concurrent?.toString(), "1", "number"))),
         group(t("Repository and worktrees"),
           row(t("Repository"), "link", this.textInput("repo", r.repo, t("URL or path, for reference"))),
-          row(t("Working directory"), "terminal", this.textInput("workdir", r.workdir, t("~ (runtime's home directory)"))),
           row(t("Automatic Git worktrees"), "folder", worktree),
-          row(t("Worktree base"), "route", this.textInput("worktree_base", r.worktree_base, "origin/main"))),
+          row(t("Worktree base"), "route", this.textInput("worktree_base", r.worktree_base, "origin/main")),
+          row(t("Project operations"), "check", h("div", { class: "button-row" },
+            h("button", { type: "button", class: "prop-btn",
+              onclick: () => void openProjectDeliverySetup(this.client, r.id).catch(cause => this.showFailure(cause)) }, t("Connect GitHub")),
+            h("button", { type: "button", class: "prop-btn",
+              onclick: () => void editProjectOperations(this.client, r).catch(cause => this.showFailure(cause)) }, t("Advanced"))))),
         h("div", { class: "props" }, tags), this.updated);
     }
     clear(this.props, ...primary);

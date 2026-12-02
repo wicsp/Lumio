@@ -21,7 +21,8 @@ export async function editProjectHelpers(client: Client, project: WorkProject, s
   const devices = h("input", { type: "text", placeholder: "0, 1", value: current?.gpu_ids.join(", ") ?? "" });
   const error = h("p", { role: "alert", class: "error", hidden: true });
   const form = h("form", { class: "form-stack project-helpers" },
-    h("div", { class: "field" }, h("span", { class: "field-label" }, t("Working directory")), h("code", {}, project.workdir ?? "—")),
+    h("div", { class: "field" }, h("span", { class: "field-label" }, t("Default working directory")),
+      project.workdir ? h("code", {}, project.workdir) : h("span", {}, t("Device default (~)"))),
     h("fieldset", {}, h("legend", {}, t("Allowed helpers")), ...choices.map(({ entry, checkbox }) => h("label", { class: "helper-choice" }, checkbox, entry.target))),
     field(t("Rounds per root task"), count), field(t("Minutes per root task"), minutes),
     field(t("Allowed GPU indices"), devices), field(t("GPU minutes per root task"), gpuMinutes), error);
@@ -46,7 +47,7 @@ export async function editProjectHelpers(client: Client, project: WorkProject, s
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (!project.workdir) { show(t("Set the project working directory first.")); return; }
+    if (project.auto_worktree && !project.workdir) { show(t("Set the repository directory for automatic Git worktrees.")); return; }
     const indices = devices.value.trim() ? devices.value.split(",").map(value => /^\d+$/.test(value.trim()) ? Number(value) : NaN) : [];
     const policy = ProjectHelperPolicy.safeParse({ targets: choices.filter(item => item.checkbox.checked).map(item => item.entry),
       max_jobs: count.valueAsNumber, max_minutes: minutes.valueAsNumber, gpu_ids: indices, max_gpu_minutes: gpuMinutes.valueAsNumber });
