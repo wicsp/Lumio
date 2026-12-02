@@ -32,6 +32,9 @@ const PANES: Record<Section, ComponentType> = {
   execution: Execution, assistant: Assistant, approvals: Approvals, settings: Settings, trash: Trash,
 };
 
+const primarySections = SECTIONS.filter(({ key }) => key !== "execution" && key !== "assistant" && key !== "approvals");
+const secondarySections = SECTIONS.filter(item => !primarySections.includes(item));
+
 export function Workbench({ session, humans, signOut, setInterface, dirty }: {
   session: Session; humans: readonly string[]; signOut(): void; setInterface: SetInterface; dirty: Set<string>;
 }) {
@@ -41,6 +44,7 @@ export function Workbench({ session, humans, signOut, setInterface, dirty }: {
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<LiveSnapshot>();
   const [more, setMore] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const [focus, setFocuses] = useState<Record<string, ResourceRef>>({});
   const [palette, setPalette] = useState(false);
   const scroll = useRef(new Map<string, number>());
@@ -110,6 +114,16 @@ export function Workbench({ session, humans, signOut, setInterface, dirty }: {
     return () => { input.dispose(); pad.dispose(); padNav.current = undefined; };
   }, [navigate]);
   useEffect(() => { padNav.current?.routeChanged(!!route.id && route.section !== "settings"); }, [route]);
+  useEffect(() => {
+    if (!more) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setMore(false);
+      moreButton.current?.focus();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [more]);
   const setDirty = useCallback((key: string, value: boolean) => {
     if (value) dirty.add(key); else dirty.delete(key);
   }, [dirty]);
@@ -210,29 +224,45 @@ export function Workbench({ session, humans, signOut, setInterface, dirty }: {
     return 0;
   };
   const nav = (section: Section, label: string, icon: string, extraClass?: string) =>
-    <a key={section} className={extraClass} href={routeHref(section)} aria-current={route.section === section ? "page" : undefined} onClick={event => {
+    <a key={section} className={extraClass} href={routeHref(section)} aria-current={route.section === section || (route.section === "trash" && section === "settings") ? "page" : undefined} onClick={event => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
       navigate(section);
     }}><Icon name={icon} /><span>{t(label)}</span>{count(section) > 0 && <small className="rx-badge">{count(section)}</small>}</a>;
+  const sectionLabel = SECTIONS.find(item => item.key === route.section)?.label ?? (route.section === "trash" ? "Recently deleted" : "Settings");
   const common = { revision, session, name, snapshot, speech, gamepad, navigate, refresh, readNotices, setDirty, setFocus, setInterface, signOut: leave };
 
   return <div className="rx-workbench">
     <a href="#react-content" className="skip-link" onClick={event => { event.preventDefault(); main.current?.focus(); }}>{t("Skip to content")}</a>
     <aside className="rx-sidebar">
       <a className="rx-brand" href="#overview" onClick={event => { event.preventDefault(); navigate("overview"); }}><span className="brand-mark" aria-hidden="true" />Lumio</a>
-      <Button className="rx-desktop" onClick={() => setPalette(true)}><Icon name="search" />{t("Search or jump to")}</Button>
       <nav aria-label={t("Main navigation")} className="rx-nav">
-        {SECTIONS.map(item => nav(item.key, item.label, item.icon, item.short ? undefined : "rx-desktop"))}
-        <button type="button" className="rx-mobile-more" aria-expanded={more} aria-controls="react-more" onClick={() => setMore(value => !value)}><Icon name="more" />{t("More")}</button>
+        {primarySections.map(item => nav(item.key, item.label, item.icon, item.short ? undefined : "rx-desktop"))}
+        <div className="rx-nav-separator" />
+        {secondarySections.map(item => nav(item.key, item.label, item.icon, "rx-desktop"))}
+        <button type="button" ref={moreButton} className="rx-mobile-more" aria-expanded={more} aria-controls="react-more" onClick={() => setMore(value => !value)}>
+          <Icon name="more" /><span>{t("More")}</span>
+        </button>
       </nav>
-      <nav aria-label={t("Settings")} className="rx-account">{nav("settings", "Settings", "settings")}</nav>
+      <div className="rx-account">
+        {nav("settings", "Settings", "settings")}
+        <div className="rx-account-identity"><span className="rx-avatar" aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span><strong>{name}</strong></div>
+      </div>
     </aside>
+    {more && <button className="rx-more-backdrop" aria-label={t("Close")} tabIndex={-1} onClick={() => { setMore(false); moreButton.current?.focus(); }} />}
     <nav id="react-more" aria-label={t("More")} className="rx-more" hidden={!more}>
       {SECTIONS.filter(item => !item.short).map(item => nav(item.key, item.label, item.icon))}
       {nav("settings", "Settings", "settings")}
-      <Button onClick={() => { setMore(false); setPalette(true); }}><Icon name="search" />{t("Search or jump to")}</Button>
     </nav>
+    <header className="rx-toolbar">
+      <div className="rx-location"><span className="brand-mark" aria-hidden="true" /><span>Lumio</span><Icon name="chevron" /><strong>{t(sectionLabel)}</strong></div>
+      <div className="rx-toolbar-actions">
+        <Button className="rx-search" onClick={() => { setMore(false); setPalette(true); }} aria-label={t("Search or jump to")}>
+          <Icon name="search" /><span>{t("Search or jump to")}</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd>
+        </Button>
+        <Button className="rx-icon-button" onClick={() => refresh()} aria-label={t("Refresh")} title={t("Refresh")}><Icon name="refresh" /></Button>
+      </div>
+    </header>
     <main id="react-content" className="rx-content" ref={main} tabIndex={-1}>
       {Object.entries(opened).map(([section, selected]) => {
         const Pane = PANES[section as Section];
@@ -243,6 +273,5 @@ export function Workbench({ session, humans, signOut, setInterface, dirty }: {
     </main>
     <Dock session={session} speech={speech} route={route} focus={focus[routeHref(route.section, route.id)]} navigate={navigate} dirty={dockDirty} changed={refresh} />
     <Palette open={palette} close={() => setPalette(false)} session={session} navigate={navigate} />
-    <div className="rx-tools"><Button onClick={() => refresh()} aria-label={t("Refresh")}><Icon name="refresh" /></Button></div>
   </div>;
 }

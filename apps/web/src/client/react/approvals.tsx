@@ -28,7 +28,7 @@ export function Approvals() {
       if (selected) return <Review key={selected.id} proposal={selected} replace={proposal => {
         resource.replace(items.flatMap(item => item.id !== proposal.id ? [item] : proposal.status === status ? [proposal] : []));
       }} />;
-      return <Group title={t("Approvals")}>
+      return <Group title={t("Approvals")} icon="approvals" tone="warm" count={items.length}>
         {items.map(item => <RouteLink key={item.id} section="approvals" id={item.id} navigate={navigate} icon="approvals" secondary={item.reason}>{title(item)}</RouteLink>)}
         {!items.length && <Empty>{t(status === "pending" ? "No pending requests." : "Nothing here.")}</Empty>}
       </Group>;

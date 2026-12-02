@@ -24,16 +24,28 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   return <label className="rx-field"><span>{label}</span>{children}</label>;
 }
 
-export function Page({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
-  return <article className="rx-page">
-    <header className="rx-page-head"><h1>{title}</h1>{actions && <div className="rx-actions">{actions}</div>}</header>
+export function Page({ title, subtitle, className, actions, children }: {
+  title: string; subtitle?: string; className?: string; actions?: ReactNode; children: ReactNode;
+}) {
+  return <article className={className ? "rx-page " + className : "rx-page"}>
+    <header className="rx-page-head">
+      <div>{subtitle && <p className="rx-page-subtitle">{subtitle}</p>}<h1>{title}</h1></div>
+      {actions && <div className="rx-actions">{actions}</div>}
+    </header>
     {children}
   </article>;
 }
 
-export function Group({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
+export function Group({ title, icon, tone, count, actions, children }: {
+  title: string; icon?: string; tone?: "warm" | "green"; count?: number; actions?: ReactNode; children: ReactNode;
+}) {
   return <section className="rx-group">
-    <header><h2>{title}</h2>{actions}</header>
+    <header>
+      <h2>{icon && <span className="rx-tile-icon" data-tone={tone}><Icon name={icon} /></span>}{title}
+        {count !== undefined && <span className="rx-group-count">{count}</span>}
+      </h2>
+      {actions}
+    </header>
     {children}
   </section>;
 }
@@ -42,7 +54,7 @@ export function Item({ children, secondary, badge, icon, ...props }: ComponentPr
   children: ReactNode; secondary?: ReactNode; badge?: ReactNode; icon?: string;
 }) {
   return <a {...props} className="rx-item">
-    {icon && <Icon name={icon} />}
+    {icon && <span className="rx-item-icon"><Icon name={icon} /></span>}
     <span className="rx-item-body"><strong>{children}</strong>{secondary && <small>{secondary}</small>}</span>
     {badge && <span className="rx-badge">{badge}</span>}
     <Icon name="chevron" />

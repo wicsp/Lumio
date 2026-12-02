@@ -8,7 +8,7 @@ import { JOB_LABELS } from "../labels.ts";
 import { useDirty, useWorkspace } from "./context.ts";
 import { useResource } from "./resources.ts";
 import { JobLive } from "./job-live.tsx";
-import { Button, Empty, Field, Group, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
+import { Button, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 const RUNS = ["execution", "tasks", "attention", "jobAttention", "notices"] as const;
 const LIVE = new Set(["queued", "assigned", "running", "waiting_for_human"]);
@@ -25,23 +25,25 @@ export function Execution() {
   const devices = useResource(mode === "devices" ? "devices" : undefined, revision, () => client.runtimes(), active);
 
   return <Page title={t("Execution")} actions={<>
-    <Button aria-pressed={mode === "runs"} onClick={() => navigate("execution")}>{t("Runs")}</Button>
-    <Button aria-pressed={mode === "routines"} onClick={() => navigate("execution", "routines")}>{t("Routines")}</Button>
-    <Button aria-pressed={mode === "devices"} onClick={() => navigate("execution", "devices")}>{t("Devices")}</Button>
+    <div className="rx-segmented" role="group" aria-label={t("Execution")}>
+      <Button aria-pressed={mode === "runs"} onClick={() => navigate("execution")}>{t("Runs")}</Button>
+      <Button aria-pressed={mode === "routines"} onClick={() => navigate("execution", "routines")}>{t("Routines")}</Button>
+      <Button aria-pressed={mode === "devices"} onClick={() => navigate("execution", "devices")}>{t("Devices")}</Button>
+    </div>
   </>}>
     {job ? <Run key={job} id={job} />
       : routine ? <Read resource={selected}>{value => <Routine key={value.id} value={value} saved={selected.replace} />}</Read>
       : route.id === "new-routine" ? <Routine key="new" />
-      : mode === "routines" ? <Group title={t("Routines")} actions={<Button primary onClick={() => navigate("execution", "new-routine")}>{t("New routine")}</Button>}>
+      : mode === "routines" ? <Group title={t("Routines")} icon="calendar" actions={<Button primary onClick={() => navigate("execution", "new-routine")}><Icon name="plus" />{t("New routine")}</Button>}>
         <Read resource={routines}>{items => items.length ? items.map(item =>
           <RouteLink key={item.routine.id} section="execution" id={item.routine.id} navigate={navigate} icon="calendar" secondary={item.routine.status}>{item.routine.title}</RouteLink>)
           : <Empty>{t("No routines")}</Empty>}</Read>
-      </Group> : mode === "devices" ? <Group title={t("Devices")}><Read resource={devices}>{items => items.length ? items.map(item =>
+      </Group> : mode === "devices" ? <Group title={t("Devices")} icon="device"><Read resource={devices}>{items => items.length ? items.map(item =>
         <div key={item.actor} className="rx-entry">
           <strong>{item.registration.name}</strong><p>{t(item.online ? "Online" : "Offline")}</p>
           <ul>{item.registration.engines.map(engine => <li key={engine.name}>{engine.name} · {engine.version}</li>)}</ul>
         </div>) : <Empty>{t("No runtimes.")}</Empty>}</Read></Group>
-      : <Group title={t("Runs")}><Read resource={jobs}>{items => items.length ? items.map(item =>
+      : <Group title={t("Runs")} icon="execution" tone="green"><Read resource={jobs}>{items => items.length ? items.map(item =>
         <RouteLink key={item.spec.id} section="execution" id={item.spec.id} navigate={navigate} icon="execution"
           secondary={formatTime(item.spec.created)} badge={JOB_LABELS[item.status]}>{jobTitle(item)}</RouteLink>)
         : <Empty>{t("No runs yet.")}</Empty>}</Read></Group>}

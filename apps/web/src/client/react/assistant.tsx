@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AssistantChatRequest, AssistantConversationDetail, AssistantToolCall, NativeEventRecord } from "@lumio/schema";
 import { errorText } from "../api.ts";
+import { assistantProfiles, loadAssistantDefault } from "../assistant-profile.ts";
 import { newRequestId } from "../commands.ts";
 import { drafts } from "../drafts.ts";
 import { ago } from "../format.ts";
@@ -10,7 +11,7 @@ import { Voice } from "./voice.tsx";
 import { NativeControls } from "./native-controls.tsx";
 import { AnswerChoices } from "./review.tsx";
 import { useResource } from "./resources.ts";
-import { Button, Empty, Field, Group, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
+import { Button, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 interface Reply {
   message: string;
@@ -37,14 +38,18 @@ export function Assistant() {
   const message = texts[key] ?? drafts().read<string>(`react:${key}`) ?? "";
   const conversations = useResource("conversations", revision, () => client.conversations(), active);
   const history = useResource(selected, revision, () => client.conversation(selected!), active && !busy);
-  const models = useResource("assistant-models", revision, () => client.aiConfiguration(), active);
+  const models = useResource("assistant-models", revision, async () => {
+    const config = await client.aiConfiguration();
+    const defaultProfile = await loadAssistantDefault(client, config).catch(() => "");
+    return { config, defaultProfile };
+  }, active);
   const tools = useResource(selected, revision, () => session.hub.assistantTools(selected!), active && !busy);
-  const defaults = useResource("assistant-default", revision, () => client.assistantDefault(), active);
   const saved = history.data ?? (selected && detail?.conversation.id === selected ? detail : undefined);
   const native = saved?.conversation.native_session;
   const lastMessage = saved?.messages.findLast(item => item.role !== "tool");
   const boundProfile = saved?.conversation.profile ?? profile;
-  const selectedProfile = boundProfile || defaults.data?.profile || "";
+  const profiles = assistantProfiles(models.data?.config.profiles ?? [], !!selected, saved?.conversation.profile);
+  const selectedProfile = boundProfile || profiles.find(item => item.id === models.data?.defaultProfile)?.id || "";
   const operation = useAction();
   useDirty("assistant:composer", !!message.trim() || busy);
 
@@ -63,7 +68,7 @@ export function Assistant() {
     const controller = new AbortController();
     stream.current = controller;
     setBusy(true); setNotice("");
-    const selectedEngine = models.data?.profiles.find(item => item.id === selectedProfile)?.engine;
+    const selectedEngine = profiles.find(item => item.id === selectedProfile)?.engine;
     const request_id = newRequestId("chat");
     let conversation = selected;
     try {
@@ -121,10 +126,10 @@ export function Assistant() {
   }
 
   return <Page title={t("Assistant")} actions={<>
-    <Button onClick={() => navigate("assistant")} disabled={busy}>{t("New conversation")}</Button>
     <Button onClick={() => navigate("assistant", "memory")} disabled={busy}>{t("Memory")}</Button>
+    <Button primary onClick={() => navigate("assistant")} disabled={busy}><Icon name="plus" />{t("New conversation")}</Button>
   </>}>
-    {route.id === "memory" ? <Memory /> : <>
+    {route.id === "memory" ? <Memory /> : <div className="rx-assistant-grid">
       <Group title={saved?.conversation.title ?? t("Conversation")} actions={saved && <Button disabled={operation.busy} onClick={evaluation}>{t("Export evaluation")}</Button>}>
         {history.error !== undefined && <p className="rx-error" role="alert">{errorText(history.error)}</p>}
         {saved?.messages.filter(item => item.role !== "tool").map(item => <div key={item.id} className={item.role === "user" ? "rx-entry rx-user-message" : "rx-entry"}>
@@ -143,7 +148,7 @@ export function Assistant() {
         {native && <><NativeControls id={native} /><NativeSession id={native} /></>}
         <form className="rx-form" onSubmit={event => { event.preventDefault(); void send(); }}>
           <Field label={t("Profile")}><select value={saved?.conversation.profile ?? profile} disabled={!!saved?.conversation.profile || busy} onChange={event => setProfile(event.target.value)}>
-            <option value="">{t("Default profile")}</option>{models.data?.profiles.map(item =>
+            <option value="">{t("Default profile")}</option>{profiles.map(item =>
               <option key={item.id} value={item.id}>{item.name}</option>)}
           </select></Field>
           <details><summary>{t("Model options")}</summary><div className="rx-fields">
@@ -164,12 +169,12 @@ export function Assistant() {
           {operation.alert}
         </form>
       </Group>
-      <Group title={t("Conversations")}>
+      <Group title={t("Conversations")} icon="assistant">
         <Read resource={conversations}>{list => list.length ? list.map(item =>
           <RouteLink key={item.id} section="assistant" id={item.id} navigate={navigate} icon="assistant" secondary={ago(item.updated)}>{item.title}</RouteLink>)
           : <Empty>{t("No conversations yet.")}</Empty>}</Read>
       </Group>
-    </>}
+    </div>}
   </Page>;
 }
 

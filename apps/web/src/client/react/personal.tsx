@@ -46,35 +46,37 @@ function PersonalContent({ view, replace }: { view: View; replace(value: View): 
     });
   }
 
-  return <div className="rx-stack" data-private-personal="true">
-    <Group title={t("Calendar")}>
-      {!view.sync_ok && <Empty>{t("Calendar sync is pending or unavailable.")}</Empty>}
-      {view.events.map(item => <div key={item.id} className="rx-entry"><strong>{item.title}</strong><p>{personalSchedule(item.schedule)}</p></div>)}
-      {view.sync_ok && !view.events.length && <Empty>{t("No calendar events.")}</Empty>}
-    </Group>
-    <Group title={t("To-dos")}>
-      {view.todos.map(item => <div key={item.id} className="rx-entry">
-        <div className="rx-actions"><strong>{item.title}</strong><Button disabled={item.read_only || todoAction.busy} onClick={() => toggle(item)}>{t(item.status === "open" ? "Complete" : "Reopen")}</Button></div>
-        {view.work_links && (view.work_links.find(link => link.todo === item.id)
-          ? <RouteLink section="work" id={view.work_links.find(link => link.todo === item.id)?.task} navigate={navigate}>{t("Open project task")}</RouteLink>
-          : <Button onClick={() => setPromote(item)}>{t("Create project task")}</Button>)}
-      </div>)}
-      {promote && <Promote key={promote.id} todo={promote} close={() => setPromote(undefined)} />}
-      {!view.todos.length && <Empty>{t("No to-dos.")}</Empty>}
-      {todoAction.alert}
-    </Group>
-    {!!view.proposals.length && <Group title={t("Approvals")}>
-      {view.proposals.map(proposal => <div className="rx-entry" key={proposal.id}>
-        <strong>{t("Personal approval")}</strong>
-        <pre>{JSON.stringify(proposal.operation.args.operation, null, 2)}</pre>
-        <div className="rx-actions">
-          <Button disabled={approvalAction.busy} onClick={() => decide(proposal, "approve")}>{t("Accept")}</Button>
-          <Button disabled={approvalAction.busy} onClick={() => decide(proposal, "reject")}>{t("Reject")}</Button>
-        </div>
-      </div>)}
-      {approvalAction.alert}
-    </Group>}
-    <Group title={t("Journal")}>
+  return <div className="rx-columns" data-private-personal="true">
+    <div className="rx-stack">
+      <Group title={t("Calendar")} icon="calendar">
+        {!view.sync_ok && <Empty>{t("Calendar sync is pending or unavailable.")}</Empty>}
+        {view.events.map(item => <div key={item.id} className="rx-entry"><strong>{item.title}</strong><p>{personalSchedule(item.schedule)}</p></div>)}
+        {view.sync_ok && !view.events.length && <Empty>{t("No calendar events.")}</Empty>}
+      </Group>
+      <Group title={t("To-dos")} icon="work">
+        {view.todos.map(item => <div key={item.id} className="rx-entry">
+          <div className="rx-actions"><strong>{item.title}</strong><Button disabled={item.read_only || todoAction.busy} onClick={() => toggle(item)}>{t(item.status === "open" ? "Complete" : "Reopen")}</Button></div>
+          {view.work_links && (view.work_links.find(link => link.todo === item.id)
+            ? <RouteLink section="work" id={view.work_links.find(link => link.todo === item.id)?.task} navigate={navigate}>{t("Open project task")}</RouteLink>
+            : <Button onClick={() => setPromote(item)}>{t("Create project task")}</Button>)}
+        </div>)}
+        {promote && <Promote key={promote.id} todo={promote} close={() => setPromote(undefined)} />}
+        {!view.todos.length && <Empty>{t("No to-dos.")}</Empty>}
+        {todoAction.alert}
+      </Group>
+      {!!view.proposals.length && <Group title={t("Approvals")} icon="approvals" tone="warm">
+        {view.proposals.map(proposal => <div className="rx-entry" key={proposal.id}>
+          <strong>{t("Personal approval")}</strong>
+          <pre>{JSON.stringify(proposal.operation.args.operation, null, 2)}</pre>
+          <div className="rx-actions">
+            <Button disabled={approvalAction.busy} onClick={() => decide(proposal, "approve")}>{t("Accept")}</Button>
+            <Button disabled={approvalAction.busy} onClick={() => decide(proposal, "reject")}>{t("Reject")}</Button>
+          </div>
+        </div>)}
+        {approvalAction.alert}
+      </Group>}
+    </div>
+    <Group title={t("Journal")} icon="knowledge">
       <form className="rx-form" onSubmit={event => {
         event.preventDefault();
         if (!content.trim() || !session.hub.personalJournal) return;

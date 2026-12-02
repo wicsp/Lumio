@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { browserChoice } from "../../src/client/browser-preferences.ts";
 import { SECTIONS } from "../../src/client/navigation.ts";
 import { readRoute, routeHref } from "../../src/client/react/route.ts";
-import { Markdown, RouteLink } from "../../src/client/react/ui.tsx";
+import { Group, Markdown, Page, RouteLink } from "../../src/client/react/ui.tsx";
 
 test("both workbenches can reopen each existing section from the same bookmarks", () => {
   for (const { key } of SECTIONS) expect(readRoute(routeHref(key))).toEqual({ section: key });
@@ -45,4 +45,18 @@ test("React output escapes labels and uses the existing safe Markdown renderer",
   expect(markdown).not.toContain("<img");
   expect(markdown).not.toContain('href="javascript:');
   expect(markdown).toContain('data-note="Notes"');
+});
+
+test("workbench summaries distinguish zero items from a count that is still unavailable", () => {
+  const markup = renderToStaticMarkup(createElement(Page, {
+    title: "Today", subtitle: "Monday, May 4", children: [
+      createElement(Group, { key: "attention", title: "Needs you", icon: "alert", count: 0, children: "No pending decisions." }),
+      createElement(Group, { key: "execution", title: "Agent activity", icon: "execution", children: "Loading…" }),
+    ],
+  }));
+  expect(markup).toContain('<h1>Today</h1>');
+  expect(markup.indexOf("Monday, May 4")).toBeLessThan(markup.indexOf("<h1>"));
+  expect(markup.match(/rx-group-count/g)).toHaveLength(1);
+  expect(markup).toContain('<span class="rx-group-count">0</span>');
+  expect(markup).toContain('aria-hidden="true"');
 });
