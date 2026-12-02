@@ -5,7 +5,7 @@ import type { UsageObservations } from "./usage-observations.ts";
 export function observationSettings(store: UsageObservations) {
   const root = h("div", { class: "set-rows" });
   const status = h("p", { role: "status", class: "muted" });
-  const actions = h("div", { class: "detail-actions" });
+  const actions = h("div", { class: "button-row" });
   const refresh = async () => {
     const [enabled, count] = await Promise.all([store.enabled(), store.count()]);
     status.textContent = t("{0} observations on this browser", count);
