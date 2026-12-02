@@ -9,7 +9,7 @@ import { NoteBody } from "./note-body.tsx";
 import { safeExternalUrl } from "../utils/markdown.ts";
 import { useDirty, useFocus, useWorkspace } from "./context.ts";
 import { useResource } from "./resources.ts";
-import { Button, Empty, Field, Group, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
+import { Button, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 export function Knowledge() {
   const { route, revision, active, session, navigate } = useWorkspace();
@@ -28,7 +28,7 @@ export function Knowledge() {
     {route.id && <Button onClick={() => navigate("knowledge")}>{t("Back")}</Button>}
     {!route.id && <Button aria-pressed={showGraph} onClick={() => setShowGraph(value => !value)}>{t(showGraph ? "List" : "Graph")}</Button>}
     <Button onClick={() => navigate("inbox")}>{t("Saved sources")}</Button>
-    <Button primary onClick={() => navigate("knowledge", "new")}>{t("New note")}</Button>
+    <Button primary onClick={() => navigate("knowledge", "new")}><Icon name="plus" />{t("New note")}</Button>
   </>}>
     {route.id === "new" ? <CreateNote /> : <>
       <label className="rx-check"><input type="checkbox" checked={includePrivate} onChange={event => setIncludePrivate(event.target.checked)} />{t("Show private notes")}</label>
@@ -47,7 +47,7 @@ export function Knowledge() {
             <option value="">{t("All")}</option>{NOTE_TYPES.map(kind => <option key={kind} value={kind}>{kind}</option>)}
           </select></Field>
         </div>
-        <Group title={t("Notes")}><Read resource={list}>{value => value.hits.length ? value.hits.map(hit =>
+        <Group title={t("Notes")} icon="knowledge"><Read resource={list}>{value => value.hits.length ? value.hits.map(hit =>
           <RouteLink key={hit.note.id ?? hit.note.path} section="knowledge" id={hit.note.id ?? hit.note.path} navigate={navigate}
             secondary={hit.snippet} badge={hit.note.type} icon="knowledge">{hit.note.title}</RouteLink>)
           : <Empty>{t("No matching notes.")}</Empty>}</Read></Group>

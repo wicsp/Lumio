@@ -7,7 +7,7 @@ import { captureInput, collectionCaptures, takeShare } from "../capture-input.ts
 import { safeExternalUrl } from "../utils/markdown.ts";
 import { useDirty, useWorkspace } from "./context.ts";
 import { useResource } from "./resources.ts";
-import { Button, Empty, Field, Group, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
+import { Button, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 export function Inbox() {
   const { active, revision, session, route, refresh } = useWorkspace();
@@ -41,15 +41,15 @@ export function Inbox() {
   }
 
   return <Page title={t("Saved sources")}>
-    <form className="rx-form rx-capture" onSubmit={event => { event.preventDefault(); save(); }}>
+    <Group title={t("Save source")} icon="inbox"><form className="rx-form rx-capture" onSubmit={event => { event.preventDefault(); save(); }}>
       <Field label={t("Link or text to save")}><textarea ref={inputRef} value={input} rows={2} onChange={event => setInput(event.target.value)}
         onKeyDown={event => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); save(); }
         }} /></Field>
-      <Button primary type="submit" disabled={action.busy || !input.trim()}>{t("Save")}</Button>
+      <Button primary type="submit" disabled={action.busy || !input.trim()}><Icon name="plus" />{t("Save")}</Button>
       {action.alert}
-    </form>
-    <Group title={t("Saved sources")}><Read resource={list}>{value => {
+    </form></Group>
+    <Group title={t("Saved sources")} icon="inbox"><Read resource={list}>{value => {
       const captures = collectionCaptures(value.captures);
       return captures.length ? captures.map(item => <Source key={item.id} item={item} />) : <Empty>{t("No saved sources.")}</Empty>;
     }}</Read></Group>

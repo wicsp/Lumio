@@ -35,7 +35,7 @@ export function Connect({ signIn, setInterface, initialNotice, retry }: {
 
   return <main className="rx-connect">
     <div className="rx-connect-card">
-      <header><strong>Lumio</strong>
+      <header><strong className="rx-connect-brand"><span className="brand-mark" aria-hidden="true" />Lumio</strong>
         <Button onClick={() => setLang(language === "zh" ? "en" : "zh")}>{language === "zh" ? "English" : "中文"}</Button>
       </header>
       <h1>{t("Connect to your Hub")}</h1>
