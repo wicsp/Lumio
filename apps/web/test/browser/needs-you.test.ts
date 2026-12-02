@@ -432,6 +432,34 @@ test("workbench refresh removes handled round and approval reminders from the do
   expect(messages.children).toEqual([chat, watchdog!]);
 });
 
+test("Today shows the full agent activity summary in Hub order and opens each run", async () => {
+  const activity = ["running", "queued", "done", "done", "done"].map((status, i) => ({
+    id: "job_" + String(i + 1).padStart(26, "0"), status, created: "2026-11-17T00:00:00Z",
+    label: `Synthetic run ${i + 1}`,
+  }));
+  const summary = ExecutionOverview.parse({
+    activity, activity_live_count: 2, execution_count: 2, standalone_attention: { total: 0, items: [] },
+  });
+  const client = {
+    workTasks: async () => [], workProjects: async () => [], executionOverview: async () => summary,
+    proposals: async () => [], notices: async () => ({ notices: [] }), jobAttention: async () => [],
+  };
+  const hub = { attention: async () => [] };
+  const owner = new ElementStub("div");
+  const opened: unknown[][] = [];
+  const pane = new OverviewPane(owner as unknown as HTMLElement, client as never, hub as never,
+    (...route) => opened.push(route), "Synthetic");
+  try {
+    await settle();
+    const section = owner.find(node => node.attrs["data-pad-region"] === "runs");
+    expect(section).toBeDefined();
+    const rows = section!.querySelectorAll("button").filter(node => node.dataset.padRow);
+    expect(rows.map(row => row.dataset.padRow)).toEqual(activity.map(run => run.id));
+    for (const row of rows) row.click();
+    expect(opened).toEqual(activity.map(run => ["execution", run.id]));
+  } finally { pane.dispose(); }
+});
+
 test("Today renders independent sections without waiting for slow requests or replacing a focused input", async () => {
   const pending = Promise.withResolvers<ExecutionOverview>();
   const inbox = Promise.withResolvers<{ notices: never[] }>();
