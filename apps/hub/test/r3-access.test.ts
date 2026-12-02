@@ -195,6 +195,10 @@ test("project grants allow one level of Lumio helpers on a trusted device, inclu
   const root = await child("Plan experiment", human);
   const parent = await command("work.task.dispatch", { task: root.id, to: "pi@server" });
   if (parent.kind !== "job") throw new Error("Expected root job");
+  if (parent.job.spec.run.kind !== "agent") throw new Error("Expected agent round");
+  const { prompt } = parent.job.spec.run;
+  expect(prompt).toMatch(/After delegating, continue any work you can do independently\.|派出后，继续推进你能独立完成的工作。/);
+  expect(prompt).toMatch(/(?:If you cannot make further progress until the helper results return|如果必须等帮手结果才能继续)[\s\S]*(?:The following task and discussion snapshot|以下是本轮固定的任务与讨论快照)/);
   const access = (await delivery()).access![0]!;
   await ack(parent.job);
   const raw = (op: string, args: object, token: string, id = crypto.randomUUID() as string) =>
@@ -217,6 +221,8 @@ test("project grants allow one level of Lumio helpers on a trusted device, inclu
   const helpers = await delivery();
   const helper = helpers.access!.find(item => item.job === first.job.spec.id)!;
   await ack(first.job);
+  await command("work.task.comment", { task: root.id, body: "Coordinating agent independently prepared the analysis." }, access.token);
+  expect(hub.modules.work.task(root.id).turn).toMatchObject({ reason: "working", job: parent.job.spec.id });
   const grandchild = await child("Record observations", helper.token, a.id);
   for (const task of [grandchild.id, root.id, a.id, c.id]) {
     const denied = await dispatch(task, helper.token);
@@ -237,6 +243,8 @@ test("project grants allow one level of Lumio helpers on a trusted device, inclu
 
 test("a manually authorized helper remains one level deep after human handoff to another round", async () => {
   const { job, task: root } = await round();
+  if (job.spec.run.kind !== "agent") throw new Error("Expected agent round");
+  expect(job.spec.run.prompt).not.toMatch(/preauthorized Lumio helpers|项目已授权的 Lumio 帮手/);
   const rootAccess = (await delivery()).access![0]!;
   await ack(job);
   const child = await command("work.task.create", { parent: root.id, title: "Synthetic follow-up" }, rootAccess.token);
