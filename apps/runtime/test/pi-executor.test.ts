@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobSpec } from "@lumio/schema";
@@ -26,7 +26,10 @@ else assistant("error", { errorMessage: "Connection error. Synthetic provider de
     const created = new Date().toISOString();
     const jobs = ["fail", "recover"].map((prompt, index) => JobSpec.parse({
       protocol_version: 2, id: `job_0000000000000000000000000${index + 1}`, runtime: "act_00000000000000000000000001",
-      lease: "synthetic-test-lease", run: { kind: "agent", engine: "pi", prompt }, workdir: temp, timeout_seconds: 20, created,
+      lease: "synthetic-test-lease", workdir: temp, timeout_seconds: 20, created,
+      run: { kind: "agent", engine: "pi", prompt, hooks: { after: {
+        argv: [process.execPath, "-e", `await Bun.write(${JSON.stringify(join(temp, prompt + ".after"))}, Bun.file(process.env.LUMIO_REPORT_FILE))`],
+      } } },
     }));
     queue.receive(jobs);
     queue.ack(jobs.map(job => job.id));
@@ -40,6 +43,8 @@ else assistant("error", { errorMessage: "Connection error. Synthetic provider de
     expect(failed?.error).toMatch(/Pi could not connect to its model|Pi 无法连接模型/);
     expect(failed?.error).not.toContain("Synthetic provider detail");
     expect(results.get(jobs[1]!.id)).toMatchObject({ status: "done", exit_code: 0, report: "Successful retry" });
+    expect(await Bun.file(join(temp, "fail.after")).exists()).toBe(false);
+    expect(await readFile(join(temp, "recover.after"), "utf8")).toBe("Successful retry");
   } finally {
     process.argv[1] = originalEntry!;
     await executor.shutdown();

@@ -46,7 +46,7 @@
 - 显式派出 Codex 交互轮次的人可以复用自己在同一 Runtime 上已登录的 AI 连接。唯一可用的连接自动选用，多连接时由人选择。Hub 保存该轮的授权快照，Runtime 通过协商后的现有同步接口取到快照，沿用原生通道管理的登录和刷新。注销、重新登录、切换连接或认证代次后，旧轮不得交付新决定或恢复会话。无可用连接时仍支持管理员已明确配置的 `LUMIO_JOB_CODEX_API_KEY`。Claude Agent SDK 路径沿用 `LUMIO_JOB_CLAUDE_API_KEY`。
 - Pi 普通轮次从 JSON 事件读取实时工具进度和最终回复。交互轮次使用独立会话与执行器配置的目录许可，通过 Pi RPC 同轮提问，并在 Shell 或文件修改前按次请人决定。执行器通过 `LUMIO_JOB_PI_MODEL` 选择 `提供商/模型`，初期支持 OpenAI、Anthropic、OpenRouter 和 Google。可沿用执行器上的提供商环境密钥，也可用 `LUMIO_JOB_PI_API_KEY` 指定。交互进程只加载 Lumio 自带的扩展，提供商密钥不传给 Shell 工具。
 - `lumio job watch <id>` 使用同一状态与事件接口。CLI 派出时可用 `lumio task continue <id> --interactive` 或 `lumio job submit --interactive` 请求交互，不能由定时例行任务启用。
-- 支持 JSON 事件的 Pi 轮次若最终仍有模型错误，即使进程以 0 退出，Runtime 也记为失败。重试恢复后继续按正常结果结算。
+- 支持 JSON 事件的 Pi 轮次若最终仍有模型错误，即使进程以 0 退出，Runtime 也跳过完成钩子并记为失败。重试恢复后继续按正常结果结算。
 
 ## Runtime 版本与自动更新（ADR 0063，U1-0）
 
