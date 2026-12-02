@@ -1,0 +1,23 @@
+{
+  "id": "col_00000000000000000000000001",
+  "entry": "desktop-hold",
+  "state": "completed",
+  "answer": "会用同一批合成短问题离线比较重排。",
+  "outcomes": [
+    {
+      "intent": { "kind": "answer", "text": "会用同一批合成短问题离线比较重排。" },
+      "state": "ready"
+    },
+    {
+      "intent": {
+        "kind": "task",
+        "title": "四条短问题的重排对照",
+        "text": "用同一批短问题，别动线上"
+      },
+      "state": "ready",
+      "resource": { "module": "work", "id": "task_00000000000000000000000002" }
+    }
+  ],
+  "created": "2026-12-02T13:00:00.000Z",
+  "updated": "2026-12-02T13:00:01.000Z"
+}

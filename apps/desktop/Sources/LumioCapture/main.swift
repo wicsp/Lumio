@@ -367,7 +367,7 @@ enum Connection: Equatable {
                 return outcome.intent.text
             }
             let message = lines.isEmpty ? (result.state == "failed" ? "处理失败" : "已提交") : lines.joined(separator: "\n\n")
-            panel.show(message, seconds: 25, expandable: !lines.isEmpty)
+            panel.show(message, seconds: 25, taskLinks: hub.taskLinks(for: result), expandable: !lines.isEmpty)
         } catch {
             if visibleCollection == accepted.id { panel.show("结果读取失败", seconds: 8) }
         }

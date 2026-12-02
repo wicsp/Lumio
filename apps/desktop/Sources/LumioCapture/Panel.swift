@@ -7,6 +7,7 @@ import AppKit
     private let more = NSButton(title: "展开", target: nil, action: nil)
     private let open = NSButton(title: "在 Lumio 中打开", target: nil, action: nil)
     private var targetURL: URL?
+    private var taskLinks: [(title: String, url: URL)] = []
     private var fullText = ""
     private var hide: Task<Void, Never>?
 
@@ -46,12 +47,15 @@ import AppKit
         ])
     }
 
-    func show(_ text: String, seconds: Int? = 4, sound: String? = nil, url: URL? = nil, expandable: Bool = false) {
+    func show(_ text: String, seconds: Int? = 4, sound: String? = nil, url: URL? = nil,
+              taskLinks: [(title: String, url: URL)] = [], expandable: Bool = false) {
         hide?.cancel()
         fullText = text
         targetURL = url
+        self.taskLinks = taskLinks
         more.isHidden = !expandable
-        open.isHidden = url == nil
+        open.title = taskLinks.isEmpty ? "在 Lumio 中打开" : taskLinks.count == 1 ? "打开任务" : "选择任务"
+        open.isHidden = url == nil && taskLinks.isEmpty
         label.stringValue = text
         fitHeight()
         let mouse = NSEvent.mouseLocation
@@ -79,7 +83,22 @@ import AppKit
     }
 
     @objc private func openLumio() {
-        if let targetURL { NSWorkspace.shared.open(targetURL) }
+        if taskLinks.count > 1 {
+            let menu = NSMenu()
+            for link in taskLinks {
+                let item = NSMenuItem(title: link.title, action: #selector(openTask(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = link.url
+                menu.addItem(item)
+            }
+            menu.popUp(positioning: nil, at: .zero, in: open)
+        } else if let url = taskLinks.first?.url ?? targetURL {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func openTask(_ item: NSMenuItem) {
+        if let url = item.representedObject as? URL { NSWorkspace.shared.open(url) }
     }
 
     @objc private func expand() {

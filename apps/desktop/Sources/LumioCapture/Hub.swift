@@ -178,8 +178,10 @@ struct Hub {
 
     struct Collected: Decodable {
         struct Outcome: Decodable {
-            struct Intent: Decodable { let kind: String, text: String? }
+            struct Intent: Decodable { let kind: String, text: String?, title: String? }
+            struct Resource: Decodable { let module: String, id: String }
             let intent: Intent, state: String
+            let resource: Resource?
         }
         let id: String, state: String, outcomes: [Outcome]
         var finished: Bool { state == "completed" || state == "failed" }
@@ -203,6 +205,18 @@ struct Hub {
     func collection(_ id: String) async throws -> Collected {
         let data = try await send(request("v2/collections/\(id)", method: "GET"))
         return try JSONDecoder().decode(Collected.self, from: data)
+    }
+
+    func taskLinks(for collection: Collected) -> [(title: String, url: URL)] {
+        collection.outcomes.compactMap { outcome in
+            guard outcome.state == "ready", outcome.intent.kind == "task",
+                  let title = outcome.intent.title, let resource = outcome.resource, resource.module == "work",
+                  resource.id.range(of: #"^task_[0-9A-HJKMNP-TV-Z]{26}$"#, options: .regularExpression) != nil,
+                  var address = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return nil }
+            address.fragment = "work/\(resource.id)"
+            guard let url = address.url else { return nil }
+            return (title, url)
+        }
     }
 
     func mainConversation() async throws -> String {
