@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { WorkCommandRequest, WorkAttention, type WorkTask } from "@lumio/schema";
 import { artifactPresentation } from "../../src/client/artifact-row.ts";
-import { matchesDecision } from "../../src/client/attention-card.ts";
 import { taskCreateCommand } from "../../src/client/commands.ts";
 import { SECTIONS } from "../../src/client/navigation.ts";
 import { sourceTaskIntent, taskSources } from "../../src/client/source-task.ts";
+import { matchesDecision } from "../../src/client/turn.ts";
 import { observation } from "../../src/client/usage-observations.ts";
 
 const suffix = "01JABCDEFGHJKMNPQRSTVWXYZ0";

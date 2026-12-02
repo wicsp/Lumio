@@ -1496,6 +1496,7 @@ export const ZH: Record<string, string> = {
   "Delete this note?": "删除这篇笔记？",
   "Delete this project?": "删除这个项目？",
   "Delete this task?": "删除这个任务？",
+  "This item changed. Review the updated details and confirm again.": "此项已更新。请查看最新信息后再次确认删除。",
   "Delete {0} permanently": "彻底删除 {0}",
   "Deleted permanently": "已彻底删除",
   "Deletes in {0} days": "{0} 天后彻底删除",

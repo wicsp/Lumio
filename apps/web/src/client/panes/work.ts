@@ -4,14 +4,13 @@ import { observeAction } from "../usage-observations.ts";
  * 项目与任务（ADR 0026、0032）：任务按「轮到谁」分组，项目按状态分组；右侧详情。
  * 列表上可直接交回、完成、取消（带 revision）；新建在对话框里完成，新建不会委派。
  */
-import { knowledgeReferences, referenceConsequence } from "../resources.ts";
 import type { ResourceRef, WorkAttention, WorkProject, WorkTask, WorkTaskDetail } from "@lumio/schema";
 import { PROJECT_STATUSES } from "@lumio/schema";
 import { errorText, isConflict, type Client, type HubExtras } from "../api.ts";
 import { newRequestId, projectCreateCommand, taskCreateCommand } from "../commands.ts";
 import { autosize, clear, debounce, empty, failure, field, h, icon, loading, onDetailInput, openDialog, openMenu, placeholder, select, statusIcon, toast } from "../dom.ts";
 import { drafts } from "../drafts.ts";
-import { confirmDelete, deletableRow } from "../trash-actions.ts";
+import { confirmDelete, deletableRow, prepareWorkDelete } from "../trash-actions.ts";
 import { dueLabel } from "../format.ts";
 import { PROJECT_LABELS } from "../labels.ts";
 import { TURN_GROUPS, TURN_GROUP_LABELS, groupTasksByTurn, isBlocked, turnGroup, turnIcon, turnText, type TurnGroup } from "../turn.ts";
@@ -330,56 +329,41 @@ export class WorkPane {
 
   private async deleteWork(item: WorkTask | WorkProject): Promise<void> {
     const editor = this.selected === item.id ? this.editor : undefined;
-    // If this record is open, save pending edits and use the saved revision.
-    const record = editor ? await editor.prepareDelete() : item;
-    if (!record) return;
-
-    const consequences: string[] = [];
-    if (record.type === "task" && record.turn.reason === "working") {
-      consequences.push(t("{0} is working on this task. That round will be stopped first; its run record is kept.", record.turn.holder));
+    try {
+      if (editor && !(await editor.prepareDelete())) return;
+      const target = await prepareWorkDelete(this.client, item);
+      if (!this.active || this.root.hidden || document.querySelector("dialog[open]")) return;
+      if (editor && this.selected !== item.id) return;
+      const currentEditor = this.selected === item.id ? this.editor : undefined;
+      if (currentEditor?.dirty || currentEditor?.isBusy) return;
+      const store = drafts();
+      confirmDelete(this.client, {
+        ...target,
+        deleted: () => {
+          if (this.active && this.selected === item.id) {
+            this.closeDetail();
+            if (!this.root.hidden) history.replaceState(null, "", `#work/${this.mode}`);
+          }
+          store.remove(`work:${item.id}`);
+          store.remove(`comment:${item.id}`);
+          if (this.active) {
+            this.listGeneration++;
+            this.tasks = this.tasks.filter(task => task.id !== item.id);
+            this.projects = this.projects.filter(project => project.id !== item.id);
+            this.renderList();
+            this.changed();
+            void this.load(true);
+          }
+        },
+        restored: restored => {
+          if (!this.active) return;
+          this.changed(); void this.load();
+          if (editor && !this.root.hidden && !this.selected) this.navigate("work", restored.id);
+        },
+      });
+    } catch (cause) {
+      if (this.active && !this.root.hidden) toast(errorText(cause), "error");
     }
-    if (record.type === "task") consequences.push(...referenceConsequence(await knowledgeReferences(this.client, record.id)));
-    if (record.type === "project") {
-      const tasks = await this.client.workTasks({ project: record.id }).catch(() => undefined);
-      consequences.push(tasks === undefined ? t("Tasks in this project will be kept and moved to No project.")
-        : tasks.length ? t("Its {0} tasks will be kept and moved to No project. Restoring the project puts them back.", tasks.length) : t("This project has no tasks."));
-    }
-    if (!this.active || this.root.hidden || document.querySelector("dialog[open]")) return;
-    if (editor?.dirty || editor?.isBusy || editor !== (this.selected === record.id ? this.editor : undefined)) return;
-    const store = drafts();
-    confirmDelete(this.client, {
-      title: record.type === "task" ? t("Delete this task?") : t("Delete this project?"),
-      name: record.title,
-      consequences,
-      run: async requestId => {
-        const result = await this.client.workCommand(record.type === "task"
-          ? { request_id: requestId, operation: { op: "work.task.delete", args: { task: record.id, expected_revision: record.revision } } }
-          : { request_id: requestId, operation: { op: "work.project.delete", args: { project: record.id, expected_revision: record.revision } } });
-        if (result.kind !== "trashed") throw new Error("unexpected result");
-        return result.item;
-      },
-      deleted: () => {
-        if (this.active && this.selected === record.id) {
-          this.closeDetail();
-          if (!this.root.hidden) history.replaceState(null, "", `#work/${this.mode}`);
-        }
-        store.remove(`work:${record.id}`);
-        store.remove(`comment:${record.id}`);
-        if (this.active) {
-          this.listGeneration++;
-          this.tasks = this.tasks.filter(task => task.id !== record.id);
-          this.projects = this.projects.filter(project => project.id !== record.id);
-          this.renderList();
-          this.changed();
-          void this.load(true);
-        }
-      },
-      restored: restored => {
-        if (!this.active) return;
-        this.changed(); void this.load();
-        if (editor && !this.root.hidden && !this.selected) this.navigate("work", restored.id);
-      },
-    });
   }
 
   private quickTurn(task: WorkTask, anchor: HTMLElement, extra?: { label: string; run(): void }[]): void {

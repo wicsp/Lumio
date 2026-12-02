@@ -1,6 +1,6 @@
 /** Execution results are history; task attention follows the current human turn (ADR 0032). */
 import type { Job, WorkAttention, WorkTask } from "@lumio/schema";
-import { needsYou } from "./turn.ts";
+import { isBlocked, matchesDecision, needsYou } from "./turn.ts";
 
 const LIVE = ["queued", "assigned", "running"];
 const PROBLEMS = ["waiting_for_human", "failed", "unknown"];
@@ -10,7 +10,7 @@ export type ExecutionGroup = "needs" | "live" | "history";
 export function executionGroups(jobs: Job[], tasks?: WorkTask[], attention?: WorkAttention[], status?: Job["status"]): Record<ExecutionGroup, Job[]> {
   const groups: Record<ExecutionGroup, Job[]> = { needs: [], live: [], history: [] };
   const taskById = new Map(tasks?.map(task => [task.id, task]));
-  const currentJobs = new Map(attention?.map(item => [item.task, item.job]));
+  const decisions = new Map(attention?.map(item => [item.task, item]));
   const latest = new Map<string, Job>();
   for (const job of jobs) {
     const source = job.spec.source;
@@ -26,8 +26,10 @@ export function executionGroups(jobs: Job[], tasks?: WorkTask[], attention?: Wor
     if (LIVE.includes(job.status)) group = "live";
     else if (taskId) {
       const task = taskById.get(taskId);
-      // An available attention response, including [], is authoritative. Old Hubs fall back to task turns.
-      const needs = attention !== undefined ? currentJobs.get(taskId) === job.spec.id
+      const decision = decisions.get(taskId);
+      // Successful reads can straddle a turn change or deletion. Both must permit the decision.
+      const needs = tasks !== undefined && (!task || isBlocked(task)) ? false
+        : attention !== undefined ? decision?.job === job.spec.id && (!task || matchesDecision(decision, task))
         : task ? needsYou(task) && task.turn.job === job.spec.id
         : PROBLEMS.includes(job.status) && latest.get(taskId) === job;
       if (needs) group = "needs";

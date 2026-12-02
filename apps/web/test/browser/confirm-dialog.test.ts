@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { ApiClientError } from "@lumio/api-client";
+import { WorkCommandRequest, WorkCommandResult, WorkTask } from "@lumio/schema";
 import { confirmDialog, h, openConfirmation } from "../../src/client/dom.ts";
+import { setLang } from "../../src/client/i18n.ts";
+import { WorkPane } from "../../src/client/panes/work.ts";
 
 class ElementStub extends EventTarget {
   readonly attributes = new Map<string, string>();
@@ -12,6 +17,7 @@ class ElementStub extends EventTarget {
   setAttribute(key: string, value: string) { this.attributes.set(key, value); }
   append(...children: (ElementStub | string)[]) { this.children.push(...children); }
   replaceChildren() { this.children = []; }
+  get textContent(): string { return this.children.map(child => typeof child === "string" ? child : child.textContent).join(""); }
   remove() {}
   focus() { doc.activeElement = this; }
   find(attribute: string): ElementStub | undefined {
@@ -43,7 +49,7 @@ beforeEach(() => {
   doc = { body, activeElement: body };
   const values = {
     document: { ...doc, get activeElement() { return doc.activeElement; },
-      createElement: () => new ElementStub(), createElementNS: () => new ElementStub() },
+      createElement: () => new ElementStub(), createElementNS: () => new ElementStub(), querySelector: () => null },
     Node: ElementStub,
     MutationObserver: class { disconnect() {} },
   };
@@ -122,4 +128,59 @@ test("held Enter, IME confirmation and extra Enter presses while pending do not 
   await pending;
   expect(dialog.open).toBe(false);
   expect(completed).toEqual(["removed"]);
+});
+
+test("work deletion confirms the current revision and refreshes the dialog after a version conflict", async () => {
+  setLang("en", false);
+  const stale = WorkTask.parse(JSON.parse(readFileSync(new URL("../../../../fixtures/work/readiness.json", import.meta.url), "utf8")));
+  let current = { ...stale, title: "Synthetic current title", revision: 2 };
+  const requests: WorkCommandRequest[] = [];
+  let refreshes = 0;
+  const pane = Object.assign(Object.create(WorkPane.prototype), {
+    active: true, root: { hidden: false }, tasks: [stale], projects: [], listGeneration: 0,
+    load: async () => {}, renderList: () => {}, changed: () => { refreshes++; },
+    client: {
+      workTask: async () => ({ task: current }),
+      resource: async () => ({ status: "visible" }),
+      workCommand: async (input: WorkCommandRequest) => {
+        const request = WorkCommandRequest.parse(input);
+        requests.push(request);
+        const operation = request.operation;
+        if (operation.op !== "work.task.delete") throw new Error("Expected task deletion");
+        if (operation.args.expected_revision !== current.revision) {
+          throw new ApiClientError({ code: "CONFLICT", message: "Synthetic stale revision" }, 409);
+        }
+        if (requests.length === 2) throw new Error("Synthetic lost response");
+        return WorkCommandResult.parse({ kind: "trashed", item: { kind: "task", id: current.id, title: current.title,
+          deleted_at: current.updated, deleted_by: current.updated_by, expires_at: "2026-12-08T00:00:00Z" } });
+      },
+    },
+  }) as { deleteWork(item: WorkTask): Promise<void> };
+
+  await pane.deleteWork(stale);
+  const dialog = doc.body.children[0] as ElementStub;
+  expect(dialog.textContent).toContain(current.title);
+  expect(requests).toHaveLength(0);
+  current = { ...current, title: "Synthetic changed while confirming", revision: 3,
+    turn: { holder: "codex@fixture", reason: "working", since: current.updated } };
+  dialog.find("autofocus")?.click();
+  await Bun.sleep(0);
+  expect(dialog.open).toBe(true);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.operation.args).toMatchObject({ task: current.id, expected_revision: 2 });
+  expect(dialog.textContent).toContain(current.title);
+  expect(dialog.textContent).toContain("That round will be stopped first");
+  expect(dialog.textContent).toContain("confirm again");
+
+  dialog.find("autofocus")?.click();
+  await Bun.sleep(0);
+  expect(dialog.open).toBe(true);
+  expect(requests[1]?.operation.args).toMatchObject({ task: current.id, expected_revision: 3 });
+  expect(requests[1]?.request_id).not.toBe(requests[0]?.request_id);
+
+  dialog.find("autofocus")?.click();
+  await Bun.sleep(0);
+  expect(requests[2]).toEqual(requests[1]);
+  expect(dialog.open).toBe(false);
+  expect(refreshes).toBe(1);
 });
