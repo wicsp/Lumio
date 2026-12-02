@@ -399,12 +399,15 @@ export class BusinessModules {
       session = { id: previous.result.session_id, resume: true };
     } else if (engine.name === "pi" || engine.name === "claude-code") session = { id: randomUUID(), resume: false };
     const prefix = stage?.kind === "agent" ? `Lumio stage ID: ${stage.id}\n` : "";
+    const roundInstructions = [
+      ...(worktree?.managed_git ? [msg("project-operation.managed-hint")] : []),
+      requestHint,
+      ...(project?.helpers ? [msg("work.helper_dispatch_instruction")] : []),
+    ].join("\n");
     const job = jobs.create({ runtime: runtime.actor, project: project?.id ?? null, worktree, workdir, timeout_seconds: (task.timeout_minutes ?? 120) * 60,
       ...(task.gpus ? { gpus: task.gpus } : {}), source: { task: task.id, round, ...(previous ? { previous: previous.spec.id } : {}) },
       run: { kind: "agent", engine: engine.name, ...(mode ? { interaction: mode } : {}), ...(task.model ? { model: task.model } : {}), ...(session ? { session } : {}), ...options,
-        prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope,
-          project?.helpers ? msg("work.helper_yield_instruction") + "\n\n" + input : input,
-          worktree?.managed_git ? msg("project-operation.managed-hint") + "\n" + requestHint : requestHint) },
+        prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope, input, roundInstructions) },
     }, now);
     if (binding) this.store.jobActivity.bindAccount({ ...binding, job: job.spec.id });
     return job;
