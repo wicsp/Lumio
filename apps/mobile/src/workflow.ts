@@ -142,6 +142,13 @@ export class Workflow {
     flow(2);
   }
 
+  repeat(count: number, action: () => void): void {
+    const group = this.uuid();
+    this.add("repeat.count", { WFControlFlowMode: 0, GroupingIdentifier: group, WFRepeatCount: count });
+    action();
+    this.add("repeat.count", { WFControlFlowMode: 2, GroupingIdentifier: group });
+  }
+
   toPlist(options: { glyph: number; color: number }): PlistValue {
     return {
       WFQuickActionSurfaces: [],
@@ -151,12 +158,12 @@ export class Workflow {
       WFWorkflowHasShortcutInputVariables: true,
       WFWorkflowIcon: { WFWorkflowIconGlyphNumber: options.glyph, WFWorkflowIconStartColor: options.color },
       WFWorkflowImportQuestions: [],
-      WFWorkflowInputContentItemClasses: ["WFStringContentItem"],
+      WFWorkflowInputContentItemClasses: ["WFStringContentItem", "WFURLContentItem", "WFSafariWebPageContentItem"],
       WFWorkflowMinimumClientVersion: 900,
       WFWorkflowMinimumClientVersionString: "900",
       WFWorkflowName: this.name,
       WFWorkflowOutputContentItemClasses: [],
-      WFWorkflowTypes: [],
+      WFWorkflowTypes: ["ActionExtension"],
     };
   }
 }

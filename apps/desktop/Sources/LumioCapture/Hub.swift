@@ -176,6 +176,35 @@ struct Hub {
         return (capture.title ?? "所见", capture.state == "ready", capture.id)
     }
 
+    struct Collected: Decodable {
+        struct Outcome: Decodable {
+            struct Intent: Decodable { let kind: String, text: String? }
+            let intent: Intent, state: String
+        }
+        let id: String, state: String, outcomes: [Outcome]
+        var finished: Bool { state == "completed" || state == "failed" }
+    }
+
+    func collect(_ glance: Glance, held: Bool, instruction: String, page: BrowserPage?) async throws -> Collected? {
+        struct Input: Encodable {
+            let request_id = UUID().uuidString
+            let entry: String, glance: String, source: BrowserPage.Source?, instruction: String?
+        }
+        let input = Input(entry: held ? "desktop-hold" : "desktop-tap", glance: glance.id, source: page?.source,
+                          instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instruction)
+        do {
+            let data = try await send(request("v2/collections", method: "POST", body: JSONEncoder().encode(input)))
+            return try JSONDecoder().decode(Collected.self, from: data)
+        } catch let failure as RequestFailure where failure.status == 404 && failure.detail?.code == "NOT_FOUND" {
+            return nil
+        }
+    }
+
+    func collection(_ id: String) async throws -> Collected {
+        let data = try await send(request("v2/collections/\(id)", method: "GET"))
+        return try JSONDecoder().decode(Collected.self, from: data)
+    }
+
     func mainConversation() async throws -> String {
         struct Input: Encodable { let request_id = UUID().uuidString }
         struct Result: Decodable { let conversation: String }

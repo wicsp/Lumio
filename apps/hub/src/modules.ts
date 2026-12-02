@@ -21,6 +21,8 @@ import { FunAsr, type FunAsrOptions } from "./fun-asr.ts";
 import { SpeechConfiguration } from "./speech-config.ts";
 import { KnowledgeService } from "@lumio/knowledge";
 import type { Inbox } from "./inbox.ts";
+import type { Collections } from "./collections.ts";
+import type { KnowledgeAuthoring } from "./knowledge-authoring.ts";
 import type { Trash } from "./trash.ts";
 import { stageDispatchOptions, validateTarget } from "./targets.ts";
 import { Notifications } from "./notifications.ts";
@@ -104,6 +106,8 @@ export class BusinessModules {
   aiNotes?: AiNotes;
   trash!: Trash;
   inbox!: Inbox;
+  collections!: Collections;
+  collectionAuthoring!: KnowledgeAuthoring;
   glances!: Glances;
   voiceIdeas!: VoiceIdeas;
   readonly semantic: SemanticSearch;

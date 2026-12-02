@@ -2,6 +2,7 @@ import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, Instan
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
+import { Collection, CollectionSubmit } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
 import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs } from "@lumio/schema";
@@ -82,6 +83,12 @@ export function createClient(options: { url: string; token?: string; language?: 
   return {
     securityReview(input: SecurityReviewRequest) {
       return request("/v2/security/review", {}, SecurityReviewResult, validate(SecurityReviewRequest, input));
+    },
+    submitCollection(input: CollectionSubmit) {
+      return request("/v2/collections", {}, Collection, validate(CollectionSubmit, input));
+    },
+    collection(id: string) {
+      return request(`/v2/collections/${validate(idOf("col"), id)}`, {}, Collection);
     },
     capture(input: CaptureCreate) {
       return request("/v2/inbox/captures", {}, CaptureCreateResult, validate(CaptureCreate, input));

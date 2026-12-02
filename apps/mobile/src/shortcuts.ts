@@ -19,8 +19,8 @@ import { attach, asType, dictionary, f, HAS_NO_VALUE, HAS_VALUE, key, shortcutIn
 export const CONFIG_PATH = "Lumio/config.json";
 export const OCR_ENGINE = "ios-vision@1";
 export const APP_NAME = "iPhone";
-const SAVE_REVISION = 7;
-const ASK_REVISION = 6;
+const SAVE_REVISION = 8;
+const ASK_REVISION = 7;
 /** 识字块单块上限是 5000 个 UTF-16 码元；正则按字符截，留出余量给表情等代理对。 */
 export const OCR_MAX_CHARS = 2400;
 /** 截图长边上限，与 GLANCE_LIMITS.max_image_edge 一致。 */
@@ -46,10 +46,10 @@ function localeConfig(w: Workflow, source: Ref): Pick<Config, "language" | "labe
     const labels = w.add("dictionary", { WFItems: dictionary(Object.entries(values).map(([name, value]) => [name, f.text(value)])) }, "Dictionary");
     w.add("setvariable", { WFVariableName: labelsName, WFInput: attach(labels) });
   };
-  setLabels({ paired: "Lumio 已配对", failed: "Lumio 失败", saved: "已收藏", saved_body: "已存入 Lumio", idea_saved: "已记下想法" });
+  setLabels({ paired: "Lumio 已配对", failed: "Lumio 失败", saved: "已收藏", saved_body: "已存入 Lumio", idea_saved: "已记下想法", submitted: "已提交到 Lumio", processing: "正在处理" });
   const english = w.add("text.match", { WFMatchTextPattern: "^en-US$", WFMatchTextCaseSensitive: true, text: text(variable(languageName)) }, "Matches");
   w.when(english, HAS_VALUE, () => {
-    setLabels({ paired: "Lumio paired", failed: "Lumio failed", saved: "Saved", saved_body: "Saved to Lumio", idea_saved: "Idea saved" });
+    setLabels({ paired: "Lumio paired", failed: "Lumio failed", saved: "Saved", saved_body: "Saved to Lumio", idea_saved: "Idea saved", submitted: "Submitted to Lumio", processing: "Processing" });
   });
   return { language: variable(languageName), labels: variable(labelsName) };
 }
@@ -60,6 +60,12 @@ export const PAIR_SHORTCUT_NAME = "Lumio 收藏";
 /** 收到扫码输入时：用其中的 Hub 地址和配对码换取令牌并保存，提示后结束。没有输入时什么也不做。 */
 function pairFromInput(w: Workflow) {
   w.when(shortcutInput, HAS_VALUE, () => {
+    const pairing = w.add("text.match", { WFMatchTextPattern: "^\\s*\\{", WFMatchTextCaseSensitive: true, text: text(shortcutInput) }, "Matches");
+    w.when(pairing, HAS_VALUE, () => pair(w));
+  });
+}
+
+function pair(w: Workflow) {
     const payload = w.add("detect.dictionary", { WFInput: attach(shortcutInput) }, "Dictionary");
     const hub = w.add("text.replace", { WFInput: text(key(payload, "hub")), WFReplaceTextFind: "/+$", WFReplaceTextReplace: "", WFReplaceTextRegularExpression: true }, "Updated Text");
     const locale = localeConfig(w, key(payload, "language"));
@@ -78,7 +84,6 @@ function pairFromInput(w: Workflow) {
     w.add("documentpicker.save", { WFInput: attach(file), WFAskWhereToSave: false, WFFileDestinationPath: CONFIG_PATH, WFSaveFileOverwrite: true }, "Saved File");
     notify(w, key(locale.labels, "paired"), hub);
     w.add("exit", {});
-  });
 }
 
 /** 读配对时保存的地址与令牌；没有配对过时提示并结束。 */
@@ -175,6 +180,48 @@ function postJson(w: Workflow, config: Config, path: string, body: [string, Retu
   }, "Contents of URL");
 }
 
+/** Submit both gestures to the same endpoint. An older Hub can still accept the legacy path. */
+function collect(w: Workflow, config: Config, id: Ref, request: Ref, entry: "iphone-save" | "iphone-ask", instruction?: Ref): void {
+  const fields: Parameters<typeof dictionary>[0] = [
+    ["request_id", f.text(request, "-collection")], ["entry", f.text(entry)], ["glance", f.text(id)],
+    ...(instruction ? [["instruction", f.text(instruction)] as [string, ReturnType<typeof f.text>]] : []),
+  ];
+  const urls = w.add("text.match", { WFMatchTextPattern: "^https?://[^\\s]+$", WFMatchTextCaseSensitive: false, text: text(shortcutInput) }, "Matches");
+  const url = w.add("getitemfromlist", { WFInput: attach(urls), WFItemSpecifier: "First Item" }, "Item from List");
+  const responseName = "Lumio Collection";
+  const submit = (extra: Parameters<typeof dictionary>[0]) => {
+    const response = postJson(w, config, "/v2/collections", [...fields, ...extra]);
+    w.add("setvariable", { WFVariableName: responseName, WFInput: attach(response) });
+  };
+  w.when(url, HAS_VALUE, () => submit([["source", f.dict(["kind", f.text("link")], ["url", f.text(url)])]]), () => submit([]));
+  const response = variable(responseName);
+  const collection = key(response, "id");
+  w.when(collection, HAS_VALUE, () => {
+    w.add("vibrate", {});
+    if (entry === "iphone-ask") {
+      w.repeat(16, () => {
+        const current = w.add("downloadurl", {
+          WFURL: text(config.hub, "/v2/collections/", collection),
+          WFHTTPMethod: "GET", ShowHeaders: true,
+          WFHTTPHeaders: dictionary([["Authorization", f.text("Bearer ", config.token)], ["Accept-Language", f.text(config.language)]]),
+        }, "Contents of URL");
+        const settled = w.add("text.match", { WFMatchTextPattern: "^(completed|failed)$", WFMatchTextCaseSensitive: true, text: text(key(current, "state")) }, "Matches");
+        w.when(settled, HAS_VALUE, () => {
+          const answer = key(current, "answer");
+          w.when(answer, HAS_VALUE, () => w.add("showresult", { Text: text(answer) }),
+            () => notify(w, key(config.labels, "submitted"), key(current, "state")));
+          w.add("exit", {});
+        });
+        w.add("delay", { WFDelayTime: 2 });
+      });
+    }
+    notify(w, key(config.labels, "submitted"), key(config.labels, "processing"));
+    w.add("exit", {});
+  });
+  const legacy = w.add("text.match", { WFMatchTextPattern: "^NOT_FOUND$", WFMatchTextCaseSensitive: true, text: text(key(response, "error.code")) }, "Matches");
+  w.when(legacy, HAS_NO_VALUE, () => failUnless(w, response, "id", config.labels));
+}
+
 export function saveShortcut(): Workflow {
   const w = new Workflow(PAIR_SHORTCUT_NAME);
   w.add("comment", { WFCommentActionText: `Lumio iPhone · v${SAVE_REVISION}` });
@@ -183,6 +230,7 @@ export function saveShortcut(): Workflow {
   const config = loadConfig(w);
   const base = requestBase(w);
   const id = uploadGlance(w, config, base, shot);
+  collect(w, config, id, base.id, "iphone-save");
   const result = postJson(w, config, "/v2/inbox/captures", [
     ["request_id", f.text(base.id, "-c")],
     ["channel", f.text("share")],
@@ -235,6 +283,7 @@ export function askShortcut(): Workflow {
   const said = variable(transcriptName);
   const base = requestBase(w);
   const id = uploadGlance(w, config, base, shot);
+  collect(w, config, id, base.id, "iphone-ask", said);
   const main = postJson(w, config, "/v2/assistant/main", [["request_id", f.text(base.id, "-m")]]);
   failUnless(w, main, "conversation", config.labels);
   const reply = postJson(w, config, "/v2/assistant/chat", [

@@ -36,6 +36,7 @@ import { InboxProxySettings } from "./inbox-proxy-settings.ts";
 import { configuredModel } from "./assistant-model.ts";
 import { V2_ROUTES, handleV2 } from "./v2.ts";
 import { Inbox, type InboxOptions } from "./inbox.ts";
+import { Collections } from "./collections.ts";
 import { Glances } from "./glances.ts";
 import { Trash } from "./trash.ts";
 import { WriteCoordinator } from "./coordinator.ts";
@@ -146,7 +147,14 @@ async function startHubInstance(config: HubConfig, options: {
     modules.trash = new Trash(config, store, modules, action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inbox);
     await modules.trash.sweep();
     modules.trash.start();
-    const authoring = new KnowledgeAuthoring(config, store, action => watch.exclusive(action), (path, message) => watch.issue(path, message), options.paperFetch, modules.semantic);
+    const authoring = modules.collectionAuthoring = new KnowledgeAuthoring(config, store, action => watch.exclusive(action),
+      (path, message) => watch.issue(path, message), options.paperFetch, modules.semantic);
+    modules.collections = new Collections(store, modules, config, () => options.inbox?.network ?? inboxProxy.network(), now, owner => {
+      if (options.assistantModel) return { model: options.assistantModel, settings: { model: "default" } };
+      const profile = modules!.ai.defaultAssistantProfile(owner);
+      if (profile) return modules!.ai.model(owner, profile);
+      if (model) return { model: configuredModel(model), settings: { model: model.model } };
+    });
     modules.voiceIdeas = new VoiceIdeas(config, store, modules.assistantStore, modules.glances, authoring, modules.resources);
     const speech = new SpeechSessions(modules.speech, modules.funAsr, store, options.now ?? (() => new Date()), log);
     const updateArtifacts = new UpdateArtifacts(config.stateDir, store.runtimeVersion);
@@ -342,9 +350,10 @@ async function startHubInstance(config: HubConfig, options: {
     });
     modules.native.setPort(server.port!);
     modules.inbox.start();
+    modules.collections.start();
     modules.glances.start(() => modules!.voiceIdeas.recoverPending());
-  } catch (cause) { modules?.stop(); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.inbox?.stop(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await vaultWatch?.stop(); store.close(); throw cause; }
-  return { server, store, modules: modules!, async stop() { modules?.stop(); await modules?.native.stop(); await server.stop(true); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.inbox.stop(); await modules?.speech.drain(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await modules?.artifacts.drain(); await vaultWatch?.stop(); store.close(); } };
+  } catch (cause) { modules?.stop(); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox?.stop(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await vaultWatch?.stop(); store.close(); throw cause; }
+  return { server, store, modules: modules!, async stop() { modules?.stop(); await modules?.native.stop(); await server.stop(true); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox.stop(); await modules?.speech.drain(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await modules?.artifacts.drain(); await vaultWatch?.stop(); store.close(); } };
 }
 
 /** One Hub or offline migration owns a state directory. OS locks disappear on crashes, without deleting lock files. */

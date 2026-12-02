@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { parseFrontmatter } from "@lumio/knowledge";
 import { newId } from "@lumio/foundation";
 import {
-  AIConnection, AIProfile, AiNote, Capture, CaptureCreate, CaptureCreateResult, CaptureList, KnowledgeAIBinding,
+  AIConnection, AIProfile, AiNote, AssistantMain, Capture, CaptureCreate, CaptureCreateResult, CaptureList, KnowledgeAIBinding,
   KnowledgeOriginal, NoteDetail, NoticeList, ORIGINAL_CAPABILITY_NAME, Paper, SearchResult, SecurityReviewResult, Source, TrashListResult, TrashRestoreResult,
-  ExecutionOverview, Job, JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
+  Collection, CollectionSubmit, ExecutionOverview, Glance, GlanceCreate, Job, JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
 import { captureNetwork, fetchCapture, isPublicAddress, type CaptureNetwork } from "../src/inbox-fetch.ts";
@@ -24,16 +24,23 @@ function response(body: string, status = 200, headers: Record<string, string> = 
   return { status, header: (name: string) => headers[name], close() {}, body: (async function* () { yield enc.encode(body); })() };
 }
 
-async function fixture(language = "Chinese", env: NodeJS.ProcessEnv = {}) {
+async function fixture(language = "Chinese", env: NodeJS.ProcessEnv = {}, assistantModel?: NonNullable<Parameters<typeof startHub>[1]>["assistantModel"]) {
   const root = await mkdtemp(join(tmpdir(), "lumio-inbox-")), vault = join(root, "vault");
   await mkdir(vault);
   const requests: string[] = [], calls: AssistantModelRequest[] = [];
-  let webpage = await readFixture("article.html"), failure = false;
+  let webpage = await readFixture("article.html"), failure = false, platformSubtitles = false;
   const network: CaptureNetwork = {
     async lookup(host) { return host === "mixed.example" ? ["93.184.216.34", "10.0.0.4"] : ["93.184.216.34"]; },
     async request(url, address) {
       expect(address).toBe("93.184.216.34");
       requests.push(url.href);
+      if (url.hostname === "api.bilibili.com") {
+        const json = (data: unknown) => response(JSON.stringify({ code: 0, data }), 200, { "content-type": "application/json" });
+        if (!platformSubtitles) return json({});
+        if (url.pathname === "/x/web-interface/view") return json({ aid: 42, title: "Synthetic video", desc: "Synthetic introduction", cid: 1, pages: [{ cid: 1 }, { cid: 2 }] });
+        return json({ subtitle: { subtitles: [{ lan: "zh-CN", subtitle_url: "//captions.hdslb.com/fixture.json" }] } });
+      }
+      if (url.hostname === "captions.hdslb.com") return response(JSON.stringify({ body: [{ content: "Synthetic platform subtitle" }] }), 200, { "content-type": "application/json" });
       if (url.hostname === "export.arxiv.org") return response(await readFixture("arxiv.xml"), 200, { "content-type": "application/atom+xml" });
       if (url.hostname === "arxiv.org" && url.pathname.startsWith("/html/")) return response(await readFixture("arxiv.html"));
       if (url.hostname === "arxiv.org" && url.pathname.startsWith("/bibtex/")) return response(await readFixture("arxiv.bib"), 200, { "content-type": "text/plain" });
@@ -47,7 +54,7 @@ async function fixture(language = "Chinese", env: NodeJS.ProcessEnv = {}) {
   const boot = () => startHub(readConfig({
     HOME: root, LUMIO_STATE_DIR: join(root, "state"), LUMIO_VAULT: vault, LUMIO_HUB_LISTEN: "127.0.0.1:0",
     LUMIO_CAPTURE_CARD_INPUT_TOKENS: "140", LUMIO_CAPTURE_SUMMARY_LANGUAGE: language, ...env,
-  }), { log() {}, inbox: { network, model() {
+  }), { log() {}, assistantModel, inbox: { network, model() {
     return { settings: { model: "synthetic-summary" }, model: { async complete(input) {
       calls.push(input);
       if (failure) return { content: "", tool_calls: [{ id: "fake-call", name: "knowledge.delete", args: {} }] };
@@ -100,6 +107,7 @@ async function fixture(language = "Chinese", env: NodeJS.ProcessEnv = {}) {
   return { get hub() { return hub; }, owner, agent, other, runtime, api, create, get, wait, command, original, bind, note, requests, calls, vault,
     async restart() { await hub.stop(); hub = await boot(); },
     replacePage(body: string) { webpage = body; },
+    enablePlatformSubtitles() { platformSubtitles = true; },
     modelAttemptsTool() { failure = true; },
     async close() { await hub.stop(); await rm(root, { recursive: true, force: true }); },
   };
@@ -521,4 +529,81 @@ test("a failed Bilibili job stays in execution history and Inbox without requiri
     expect(NoticeList.parse(await (await f.api("/v2/notices")).json()).notices).toEqual([]);
     expect(f.hub.store.db.query("SELECT event FROM workbench_notice_sources WHERE event=?").get("turn:" + job!.id)).toBeNull();
   } finally { await f.close(); }
+});
+
+test("independent collection checks the platform before ASR and another capture completes while transcription waits", async () => {
+  const f = await fixture("English", transcriptionEnv);
+  try {
+    const runtime = (path: string, body: unknown) => f.api(`/v1/runtime/${path}`, "POST", body, f.runtime.token);
+    RuntimeRegistered.parse(await (await runtime("register", {
+      protocol_version: 2, name: "transcriber", engines: [], tags: [], max_concurrent: 1,
+    })).json());
+    const submit = async (url: string, request_id = randomUUID()) => {
+      const input = CollectionSubmit.parse({ request_id, entry: "extension", source: { kind: "link", url } });
+      return Collection.parse(await (await f.api("/v2/collections", "POST", input)).json());
+    };
+    const get = async (id: string) => Collection.parse(await (await f.api(`/v2/collections/${id}`)).json());
+    const wait = async (id: string, state: Collection["state"]) => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const current = await get(id);
+        if (current.state === state) return current;
+        await Bun.sleep(10);
+      }
+      throw new Error(JSON.stringify(await get(id)));
+    };
+    const waiting = await submit(biliUrl);
+    await wait(waiting.id, "collecting");
+    const sync = async () => RuntimeSync.parse(await (await runtime("sync", { running: [], queued: [], outbox: 0 })).json());
+    let jobs = (await sync()).jobs;
+    for (let attempt = 0; !jobs.length && attempt < 100; attempt++) {
+      await Bun.sleep(10);
+      jobs = (await sync()).jobs;
+    }
+    expect(jobs.map(job => job.run)).toEqual([{ kind: "command", argv: [transcriptionEnv.LUMIO_BILIBILI_TRANSCRIPTION_COMMAND, biliUrl] }]);
+    f.enablePlatformSubtitles();
+    const request = randomUUID();
+    const native = await submit(biliUrl + "?p=2", request);
+    expect(await submit(biliUrl + "?p=2", request)).toMatchObject({ id: native.id });
+    const ready = await wait(native.id, "completed");
+    expect(ready.material).toMatchObject({ kind: "video", subtitles: "platform" });
+    expect(ready.material?.text).toContain("Synthetic platform subtitle");
+    expect(f.requests).toContain("https://api.bilibili.com/x/player/wbi/v2?aid=42&cid=2");
+    expect((await get(waiting.id)).state).toBe("collecting");
+    expect((await sync()).jobs.every(job => job.id === jobs[0]!.id)).toBe(true);
+    expect((await f.api(`/v2/collections/${native.id}`, "GET", undefined, f.other.token)).status).toBe(404);
+    expect((await f.api(`/v2/collections/${native.id}`, "GET", undefined, f.agent.token)).status).toBe(403);
+  } finally { await f.close(); }
+});
+
+test("a spoken capture can answer while the same owner has an active main turn", async () => {
+  const began = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const f = await fixture("English", {}, { async complete(input) {
+    if (input.messages[0]?.content.includes("single independent capture"))
+      return { content: JSON.stringify([{ kind: "answer", text: "Synthetic capture answer" }]), tool_calls: [] };
+    began.resolve();
+    await release.promise;
+    return { content: "Synthetic main answer", tool_calls: [] };
+  } });
+  let main: Promise<Response> | undefined;
+  try {
+    const { conversation } = AssistantMain.parse(await (await f.api("/v2/assistant/main", "POST", { request_id: randomUUID() })).json());
+    main = f.api("/v2/assistant/chat", "POST", { request_id: randomUUID(), conversation, message: "Synthetic main question" });
+    await began.promise;
+    const form = new FormData();
+    form.set("meta", JSON.stringify(GlanceCreate.parse({
+      request_id: randomUUID(), captured: new Date().toISOString(), app: { name: "iPhone" }, selection_text: "Synthetic article evidence",
+    })));
+    const glance = Glance.parse(await (await fetch(new URL("/v2/glances", f.hub.server.url), {
+      method: "POST", body: form, headers: { Authorization: `Bearer ${f.owner.token}` },
+    })).json());
+    const input = CollectionSubmit.parse({ request_id: randomUUID(), entry: "iphone-ask", glance: glance.id, instruction: "What does this mean?" });
+    const submitted = Collection.parse(await (await f.api("/v2/collections", "POST", input)).json());
+    let result = submitted;
+    for (let attempt = 0; attempt < 200 && result.state !== "completed"; attempt++) {
+      await Bun.sleep(10);
+      result = Collection.parse(await (await f.api(`/v2/collections/${submitted.id}`)).json());
+    }
+    expect(result).toMatchObject({ state: "completed", answer: "Synthetic capture answer", material: { kind: "screen" } });
+  } finally { release.resolve(); await main; await f.close(); }
 });

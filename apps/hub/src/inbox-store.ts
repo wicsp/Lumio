@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import {
-  Capture, KnowledgeAIBinding, type AIProfile, type CaptureCreate, type CaptureListArgs, type KnowledgeAIBindingUpdate, type ReadingStatus,
+  Capture, KnowledgeAIBinding, type AIProfile, type CaptureContent, type CaptureCreate, type CaptureListArgs, type KnowledgeAIBindingUpdate, type ReadingStatus,
 } from "@lumio/schema";
 import type { CapturePlan } from "./inbox-files.ts";
 import { HubError } from "./errors.ts";
@@ -10,6 +10,8 @@ export interface StoredCapture {
   capture: Capture;
   glanceReason?: string;
   input: CaptureCreate;
+  collectedContent?: CaptureContent;
+  fromCollection?: true;
   plan?: CapturePlan;
   transcriptionJob?: string;
   cardId?: string;

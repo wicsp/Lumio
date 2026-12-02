@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AssistantChatRequest, CaptureCreate, ClientJoinRequest, IPhoneShortcutPairing, GLANCE_LIMITS, GlanceCreate, RequestId } from "@lumio/schema";
+import { AssistantChatRequest, CaptureCreate, ClientJoinRequest, CollectionSubmit, IPhoneShortcutPairing, GLANCE_LIMITS, GlanceCreate, RequestId } from "@lumio/schema";
 import { toPlist } from "../src/plist.ts";
 import { askShortcut, saveShortcut, CONFIG_PATH, PAIR_SHORTCUT_NAME } from "../src/shortcuts.ts";
 import type { Action, Workflow } from "../src/workflow.ts";
@@ -15,6 +15,7 @@ interface Request { url: string; type: string; body: Record<string, Value>; head
 const IDS = {
   glance: "gln_01ARZ3NDEKTSV4RRFFQ69G5FAV",
   capture: "cap_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  collection: "col_01ARZ3NDEKTSV4RRFFQ69G5FAV",
   conversation: "conv_01ARZ3NDEKTSV4RRFFQ69G5FAV",
   turn: "turn_01ARZ3NDEKTSV4RRFFQ69G5FAV",
   idea: "idea_01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -24,7 +25,7 @@ const screenshot = new File(["synthetic screenshot"], "Screenshot.jpg", { type: 
 
 class Exit extends Error {}
 
-function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail?: string; input?: string; configLanguage?: string; personalSummary?: string; chatMode?: "note-only" | "empty" | "reply-error" | "save-error" } = {}) {
+function run(workflow: Workflow, options: { collection?: boolean; ocr?: string; config?: boolean; fail?: string; input?: string; configLanguage?: string; personalSummary?: string; chatMode?: "note-only" | "empty" | "reply-error" | "save-error" } = {}) {
   const outputs = new Map<string, Value>();
   const variables = new Map<string, Value>();
   const requests: Request[] = [];
@@ -85,6 +86,8 @@ function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail
   const respond = (path: string): Value => {
     if (options.fail === path) return { error: { message: "合成错误" } };
     if (path === "/v2/glances") return { id: IDS.glance };
+    if (path === "/v2/collections") return options.collection ? { id: IDS.collection, state: "queued" } : { error: { code: "NOT_FOUND" } };
+    if (path === `/v2/collections/${IDS.collection}`) return { id: IDS.collection, state: "completed", answer: "合成收集回答" };
     if (path === "/v2/inbox/captures") return { capture: { id: IDS.capture } };
     if (path === "/v2/assistant/main") return { conversation: IDS.conversation };
     if (path === "/v2/assistant/chat") {
@@ -102,8 +105,9 @@ function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail
   const executed: string[] = [];
   // 预先建立 If 块的跳转表。
   const groups = new Map<string, number[]>();
+  const iterations = new Map<string, number>();
   actions.forEach((action, i) => {
-    if (action.WFWorkflowActionIdentifier.endsWith("conditional")) {
+    if (action.WFWorkflowActionIdentifier.endsWith("conditional") || action.WFWorkflowActionIdentifier.endsWith("repeat.count")) {
       const g = action.WFWorkflowActionParameters.GroupingIdentifier as string;
       groups.set(g, [...(groups.get(g) ?? []), i]);
     }
@@ -129,6 +133,13 @@ function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail
         return i + 1;
       }
       case "takescreenshot": case "image.resize": case "image.convert": out = screenshot; break;
+      case "repeat.count": {
+        const group = p.GroupingIdentifier as string;
+        if (p.WFControlFlowMode === 0) { iterations.set(group, Number(p.WFRepeatCount)); break; }
+        const remaining = iterations.get(group)! - 1;
+        iterations.set(group, remaining);
+        return remaining > 0 ? groups.get(group)![0]! + 1 : i + 1;
+      }
       case "properties.images": out = p.WFContentItemPropertyName === "Width" ? 944 : 2046; break;
       case "extracttextfromimage": out = options.ocr ?? "合成屏幕文字"; break;
       case "text.match": {
@@ -159,11 +170,11 @@ function run(workflow: Workflow, options: { ocr?: string; config?: boolean; fail
       case "getvalueforkey": out = (attachValue(p.WFInput) as Record<string, Value>)[p.WFDictionaryKey as string]; break;
       case "notification": notifications.push(`${evalText(p.WFNotificationActionTitle)}: ${evalText(p.WFNotificationActionBody)}`); break;
       case "showresult": shown.push(evalText(p.Text)); break;
-      case "vibrate": case "comment": break;
+      case "vibrate": case "comment": case "delay": break;
       case "exit": throw new Exit();
       case "downloadurl": {
         const url = evalText(p.WFURL);
-        const body = p.WFHTTPBodyType === "Form" ? evalDict(p.WFFormValues) : evalDict(p.WFJSONValues);
+        const body = p.WFHTTPBodyType === "Form" ? evalDict(p.WFFormValues) : p.WFJSONValues ? evalDict(p.WFJSONValues) : {};
         const headers = evalDict(p.WFHTTPHeaders);
         if (!url.endsWith("/v2/setup/client/join")) expect(headers.Authorization).toBe(`Bearer ${env.token}`);
         requests.push({ url, type: p.WFHTTPBodyType as string, body, headers });
@@ -195,15 +206,28 @@ function checkGlance(request: Request) {
 }
 
 describe("iPhone 快捷指令", () => {
+  test("两个新入口统一提交，保留可用网址，问一问返回独立回答", () => {
+    const url = "https://example.com/fixture";
+    const saved = run(saveShortcut(), { collection: true, input: url });
+    const asked = run(askShortcut(), { collection: true, input: url });
+    expect(CollectionSubmit.parse(saved.requests[1]!.body)).toMatchObject({
+      entry: "iphone-save", glance: IDS.glance, source: { kind: "link", url },
+    });
+    expect(CollectionSubmit.parse(asked.requests[1]!.body)).toMatchObject({
+      entry: "iphone-ask", glance: IDS.glance, source: { kind: "link", url }, instruction: "这段是什么意思",
+    });
+    expect(asked.requests.map(request => new URL(request.url).pathname)).toEqual(["/v2/glances", "/v2/collections", `/v2/collections/${IDS.collection}`]);
+    expect(asked.shown).toEqual(["合成收集回答"]);
+  });
   test("收藏：把已收藏的通知送到主对话并呈现回执", () => {
     const { requests, shown } = run(saveShortcut(), { personalSummary: "组会 · 待日历同步" });
     expect(requests.map(request => new URL(request.url).pathname)).toEqual([
-      "/v2/glances", "/v2/inbox/captures", "/v2/assistant/main", "/v2/assistant/chat",
+      "/v2/glances", "/v2/collections", "/v2/inbox/captures", "/v2/assistant/main", "/v2/assistant/chat",
     ]);
-    expect(AssistantChatRequest.parse(requests[3]!.body)).toMatchObject({
+    expect(AssistantChatRequest.parse(requests[4]!.body)).toMatchObject({
       request_id: `capture-${IDS.capture}`, conversation: IDS.conversation, glance: IDS.glance, capture: IDS.capture,
     });
-    expect(requests[3]!.headers["X-Lumio-Personal-Receipts"]).toBe("1");
+    expect(requests[4]!.headers["X-Lumio-Personal-Receipts"]).toBe("1");
     expect(shown).toEqual(["组会 · 待日历同步"]);
     expect(run(saveShortcut(), { chatMode: "reply-error" }).shown).toEqual(["已收藏\n\n合成模型错误"]);
   });
@@ -212,11 +236,11 @@ describe("iPhone 快捷指令", () => {
     expect(executed.filter(action => action === "takescreenshot")).toHaveLength(1);
     expect(executed).not.toContain("dictatetext");
     expect(shown).toEqual([]);
-    expect(requests[3]!.body.message).toContain("只保留收藏");
+    expect(requests[4]!.body.message).toContain("只保留收藏");
     const meta = checkGlance(requests[0]!);
     expect(meta.ocr).toEqual([{ text: "合成文章摘录", box: { x: 0, y: 0, w: 944, h: 2046 } }]);
     expect(meta.ocr_engine).toBe("ios-vision@1");
-    const capture = CaptureCreate.parse(requests[1]!.body);
+    const capture = CaptureCreate.parse(requests[2]!.body);
     expect(capture).toMatchObject({ channel: "share", glance: IDS.glance });
     expect(capture.request_id).not.toBe(meta.request_id);
     expect(notifications).toEqual(["已收藏: 已存入 Lumio"]);
@@ -252,19 +276,19 @@ describe("iPhone 快捷指令", () => {
 
   test("问一问：所见、主对话、聊天依次发出，显示助手回复", () => {
     const { requests, shown, notifications } = run(askShortcut());
-    expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/v2/glances", "/v2/assistant/main", "/v2/assistant/chat"]);
+    expect(requests.map(r => new URL(r.url).pathname)).toEqual(["/v2/glances", "/v2/collections", "/v2/assistant/main", "/v2/assistant/chat"]);
     checkGlance(requests[0]!);
-    RequestId.parse(requests[1]!.body.request_id);
-    const chat = AssistantChatRequest.parse(requests[2]!.body);
+    RequestId.parse(requests[2]!.body.request_id);
+    const chat = AssistantChatRequest.parse(requests[3]!.body);
     expect(chat).toMatchObject({ conversation: IDS.conversation, glance: IDS.glance, message: "这段是什么意思", record_idea: true });
-    expect(new Set(requests.map(r => (r.type === "Form" ? JSON.parse(r.body.meta as string) : r.body).request_id)).size).toBe(3);
+    expect(new Set(requests.map(r => (r.type === "Form" ? JSON.parse(r.body.meta as string) : r.body).request_id)).size).toBe(4);
     expect(shown).toEqual(["合成回答"]);
     expect(notifications).toEqual(["已记下想法: 已存入 Lumio"]);
   });
 
   test.each(["zh-CN", "en-US"])("只记想法时用 %s 确认保存，原话不作为助手回复显示", configLanguage => {
     const result = run(askShortcut(), { configLanguage, chatMode: "note-only" });
-    expect(AssistantChatRequest.parse(result.requests[2]!.body).record_idea).toBe(true);
+    expect(AssistantChatRequest.parse(result.requests[3]!.body).record_idea).toBe(true);
     expect(result.shown).toEqual([]);
     expect(result.notifications).toEqual([configLanguage === "zh-CN" ? "已记下想法: 已存入 Lumio" : "Idea saved: Saved to Lumio"]);
   });
@@ -291,7 +315,7 @@ describe("iPhone 快捷指令", () => {
     const result = run(askShortcut(), { configLanguage: language });
     expect(result.dictationLanguages).toEqual([language]);
     expect(result.requests.every(request => request.headers["Accept-Language"] === language)).toBe(true);
-    const chat = AssistantChatRequest.parse(result.requests[2]!.body);
+    const chat = AssistantChatRequest.parse(result.requests[3]!.body);
     expect(chat.message).toBe("这段是什么意思");
   });
 
@@ -351,7 +375,7 @@ describe("iPhone 快捷指令", () => {
   test("两条指令都在编辑页展示版本", () => {
     for (const shortcut of [saveShortcut(), askShortcut()]) {
       expect(shortcut.actions[0]?.WFWorkflowActionIdentifier).toBe("is.workflow.actions.comment");
-      expect(shortcut.actions[0]?.WFWorkflowActionParameters.WFCommentActionText).toBe(`Lumio iPhone · v${shortcut.name === PAIR_SHORTCUT_NAME ? 7 : 6}`);
+      expect(shortcut.actions[0]?.WFWorkflowActionParameters.WFCommentActionText).toBe(`Lumio iPhone · v${shortcut.name === PAIR_SHORTCUT_NAME ? 8 : 7}`);
     }
   });
 

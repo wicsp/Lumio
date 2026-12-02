@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   CAPTURE_LIMITS, Capture, CaptureCommand, CaptureCreate, CaptureCreateResult, CaptureList, CaptureListArgs, CaptureProxyUpdate,
   KnowledgeAIBinding, KnowledgeAIBindingUpdate, KnowledgeAiNoteCreateArgs, type CaptureError, type NoteRef, type Glance, type CaptureGlanceToolArgs, type CaptureGlanceToolResult,
+  type CollectionMaterial, type CollectionSubmit,
 } from "@lumio/schema";
 import { CoreError, newId } from "@lumio/foundation";
 import { noteById, readKnowledgeDocument, showOriginal, type NoteTrashMove, type SqliteArtifacts } from "@lumio/storage";
@@ -75,6 +76,34 @@ export class Inbox {
       else this.update(value, { card: "failed", error: this.error("summary_failed") });
     }
     this.schedule();
+  }
+
+  collectionCapture(id: string, owner: string): Capture { return this.state.get(id, owner).capture; }
+
+  async saveCollection(owner: string, request_id: string, source: CollectionSubmit, material: CollectionMaterial): Promise<Capture> {
+    if (!this.config.vault) throw invalid("knowledge.no_vault");
+    const channel = source.entry === "extension" ? "extension" : source.entry.startsWith("desktop-") ? "desktop" : "share";
+    const body = material.text ?? (material.kind === "video" ? material.url : undefined);
+    const content = body ? { format: "markdown" as const, body } : undefined;
+    const input = CaptureCreate.parse({
+      request_id, channel, title: material.title,
+      ...(source.glance ? { glance: source.glance } : { url: material.url, content }),
+    });
+    const capture = await this.exclusive(async () => this.hub.db.transaction(() => {
+      const created = this.create(owner, input);
+      const stored = this.state.get(created.capture.id, owner);
+      if (created.duplicate === "existing" && stored.capture.state === "failed" && content && !stored.plan) {
+        stored.fromCollection = true;
+        stored.collectedContent = content;
+        return this.update(stored, { state: "queued", error: undefined, attempt: stored.capture.attempt + 1 });
+      }
+      if (created.duplicate !== "none" || stored.capture.state !== "queued") return stored.capture;
+      stored.fromCollection = true;
+      stored.collectedContent = content;
+      return this.update(stored, { ...(material.kind === "video" || material.kind === "paper" ? { kind: material.kind } : {}) });
+    }).immediate());
+    this.schedule();
+    return capture;
   }
 
   async stop() {
@@ -405,9 +434,10 @@ export class Inbox {
     const capture = transcription ? value.capture : this.update(value, { state: "extracting" });
     try {
       const glance = capture.glance && capture.kind !== "paper" ? this.glances.get(capture.glance, capture.owner) : undefined;
-      if (!value.plan && !transcription && await this.queueTranscription(value, glance)) return;
-      const extracted = value.plan ? undefined : transcription ?? (glance && !value.input.content ? await this.glanceOriginal(glance, capture)
-        : await extractCapture(capture.url, capture.kind!, capture.title, value.input.content,
+      const content = value.collectedContent ?? value.input.content;
+      if (!value.plan && !transcription && !value.fromCollection && await this.queueTranscription(value, glance)) return;
+      const extracted = value.plan ? undefined : transcription ?? (glance && !content ? await this.glanceOriginal(glance, capture)
+        : await extractCapture(capture.url, capture.kind!, capture.title, content,
           this.stopping.signal, this.options.network ?? this.proxy.network()));
       await this.exclusive(async () => {
         if (!value.plan) {

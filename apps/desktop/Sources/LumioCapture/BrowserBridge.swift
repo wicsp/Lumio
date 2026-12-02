@@ -173,11 +173,11 @@ import Security
         return await withTaskCancellationHandler {
             await withCheckedContinuation { result in
                 let timeout = Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
                     if self?.pending?.id == id { self?.resolve(nil) }
                 }
                 pending = Pending(id: id, result: result, timeout: timeout)
-                send(Outgoing(type: "capture", id: id, expires: Int64(Date().timeIntervalSince1970 * 1000) + 800), to: peer)
+                send(Outgoing(type: "capture", id: id, expires: Int64(Date().timeIntervalSince1970 * 1000) + 2500), to: peer)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
