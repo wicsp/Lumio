@@ -53,6 +53,8 @@ export class HubStore {
           author TEXT NOT NULL REFERENCES actors(id), status TEXT NOT NULL, created TEXT NOT NULL, decided TEXT, decided_by TEXT REFERENCES actors(id));
         CREATE TABLE IF NOT EXISTS audit (time TEXT NOT NULL, actor_id TEXT NOT NULL REFERENCES actors(id), token_label TEXT NOT NULL,
           operation TEXT NOT NULL, authorization TEXT NOT NULL, proposal_id TEXT, execution_result TEXT);
+        CREATE INDEX IF NOT EXISTS audit_inbox_extraction ON audit(execution_result)
+          WHERE operation = 'inbox.extract' AND authorization = 'allow';
       `);
       if (!db.query<{ name: string }, []>("PRAGMA table_info(proposals)").all().some(column => column.name === "superseded_by")) db.exec("ALTER TABLE proposals ADD COLUMN superseded_by TEXT REFERENCES proposals(id)");
       return new HubStore(db);
