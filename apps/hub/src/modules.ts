@@ -171,7 +171,7 @@ export class BusinessModules {
           from: change.from.stage, stage: change.to.stage, turn: change.to, checkpoint }), "allow", plan.approved.proposal, "applied");
       },
       validateTarget: (target, source) => { validateTarget(this.store, config.localRuntime, target, now(), source); },
-      dispatch: (task, input, round, to, previous, grant, interaction, account) => this.dispatch(task, input, round, to, now(), previous, grant, interaction, account),
+      dispatch: (task, input, round, to, previous, grant, interaction, account, coordinator) => this.dispatch(task, input, round, to, now(), previous, grant, interaction, account, coordinator),
       agentsForJobs: ids => {
         const jobs = store.executionStore.agentJobs(ids);
         if (!jobs.length) return new Map();
@@ -312,7 +312,7 @@ export class BusinessModules {
     this.assistantStore.putCall({ ...call, change: { ...change, undone: change.undone ?? { at: new Date().toISOString(), by: identity.actor.id } } });
     return outcome.result as WorkCommandResult;
   }
-  private dispatch(task: WorkTask, input: string, round: number, to: string | undefined, now: Date, previousJob?: string | null, grant?: AgentRun["permissions"], interaction?: AgentRun["interaction"], account?: JobAccountSelection) {
+  private dispatch(task: WorkTask, input: string, round: number, to: string | undefined, now: Date, previousJob?: string | null, grant?: AgentRun["permissions"], interaction?: AgentRun["interaction"], account?: JobAccountSelection, coordinator?: Job) {
     const target = AgentTarget.safeParse(to);
     if (!target.success) throw new HubError("INVALID", { key: "modules.specify_an_agent_e_g_pi_server", args: [] });
     const stage = task.plan?.plan.stages.find(stage => stage.id === task.plan?.stage);
@@ -382,6 +382,18 @@ export class BusinessModules {
       || previous.spec.run.engine !== engine.name || previous.spec.workdir !== workdir)) {
       throw new PlanDispatchUnavailable({ key: "work.permission_context_changed", args: [] });
     }
+    if (coordinator) {
+      const prior = coordinator.spec;
+      const unchanged = prior.run.kind === "agent" && prior.runtime === runtime.actor && prior.run.engine === engine.name
+        && coordinator.project === (project?.id ?? null) && prior.workdir === workdir && prior.run.model === task.model
+        && prior.run.interaction === mode && prior.timeout_seconds === (task.timeout_minutes ?? 120) * 60
+        && JSON.stringify(prior.gpus) === JSON.stringify(task.gpus)
+        && JSON.stringify(prior.run.permissions) === JSON.stringify(options.permissions)
+        && JSON.stringify(prior.run.hooks) === JSON.stringify(options.hooks)
+        && prior.worktree?.base === worktree?.base && prior.worktree?.managed_git === worktree?.managed_git
+        && sameJobAccount(this.store, coordinator, binding);
+      if (!unchanged) throw new PlanDispatchUnavailable({ key: "work.helper_resume_changed", args: [] });
+    }
     let session: AgentRun["session"];
     if (previous?.spec.run.kind === "agent" && Boolean(previous.spec.worktree) === Boolean(worktree) && sameJobAccount(this.store, previous, binding) && previous.spec.run.engine === engine.name && previous.spec.run.interaction === mode && previous.spec.runtime === runtime.actor && previous.result?.session_id) {
       session = { id: previous.result.session_id, resume: true };
@@ -390,7 +402,8 @@ export class BusinessModules {
     const job = jobs.create({ runtime: runtime.actor, project: project?.id ?? null, worktree, workdir, timeout_seconds: (task.timeout_minutes ?? 120) * 60,
       ...(task.gpus ? { gpus: task.gpus } : {}), source: { task: task.id, round, ...(previous ? { previous: previous.spec.id } : {}) },
       run: { kind: "agent", engine: engine.name, ...(mode ? { interaction: mode } : {}), ...(task.model ? { model: task.model } : {}), ...(session ? { session } : {}), ...options,
-        prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope, input,
+        prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope,
+          project?.helpers ? msg("work.helper_yield_instruction") + "\n\n" + input : input,
           worktree?.managed_git ? msg("project-operation.managed-hint") + "\n" + requestHint : requestHint) },
     }, now);
     if (binding) this.store.jobActivity.bindAccount({ ...binding, job: job.spec.id });
@@ -401,13 +414,9 @@ export class BusinessModules {
     for (const execution of this.workStore.executions().filter((value) => !value.applied)) {
       try {
         const job = jobs.get(execution.job);
-        if (!job.result) {
-          this.work.applyResult(job);
-          continue;
-        }
         this.store.db.transaction(() => {
           const before = this.workStore.turns(execution.task).length;
-          this.work.applyResult(job);
+          if (this.workCommands.applyWorkResult(job) || !job.result) return;
           const required = this.workStore.turns(execution.task).slice(before).some(change =>
             change.to.holder === "human" && (RESPONSE_REASONS as readonly string[]).includes(change.to.reason));
           this.notices.round(job, execution.task, required);
@@ -415,9 +424,9 @@ export class BusinessModules {
       }
       catch (cause) { if (!(cause instanceof HubError && cause.code === "NOT_FOUND") && !(cause instanceof CoreError)) throw cause; }
     }
+    this.workCommands.resumeCoordinators();
   }
   runtimeRound(job: Job): void {
-    this.workCommands.settleHelper(job);
     const task = job.spec.source?.task;
     if (task && this.workStore.executions(task).some(execution => execution.job === job.spec.id)) return;
     this.notices.round(job);

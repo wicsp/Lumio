@@ -424,7 +424,9 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         }
         return Response.json(result, { status, headers });
       };
-      const commandDecision = decision = decide(identity.actor, { operation: route.operation, command: operation.op, args: operation.args });
+      const commandDecision = decision = route.operation === "work.command"
+        ? modules.workCommands.decision(identity, WorkCommandRequest.parse(body))
+        : decide(identity.actor, { operation: route.operation, command: operation.op, args: operation.args });
       if (commandDecision.result === "needs_approval" && route.operation === "work.command") {
         const value = modules.workCommands.execute(WorkCommandRequest.parse(body), identity);
         audited = true; return respond(value, value.kind === "proposal" ? 202 : 200);

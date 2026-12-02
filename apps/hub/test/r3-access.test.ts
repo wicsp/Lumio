@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentInfo, AgentTokenIssued, Job, RuntimeSync, WorkCommandResult, WorkTaskDetail } from "@lumio/schema";
+import { AgentInfo, AgentTokenIssued, Job, RuntimeSync, WorkAttention, WorkCommandResult, WorkTaskDetail } from "@lumio/schema";
 import { startHub } from "../src/server.ts";
 import { readConfig } from "../src/config.ts";
 import { HubStore } from "../src/store.ts";
@@ -258,6 +258,11 @@ test("a manually authorized helper remains one level deep after human handoff to
   const result = { job: helper.id, lease: helper.lease, status: "done", finished: now.toISOString(), report: "Synthetic observations" };
   for (let replay = 0; replay < 2; replay++) expect((await api("/v1/runtime/results", result, runtime)).status).toBe(200);
   expect(hub.modules.work.detail(root.id).comments.filter(comment => comment.body.includes(helper.id))).toHaveLength(1);
+  const resumed = (await delivery()).jobs[0]!;
+  expect(resumed.source).toMatchObject({ task: root.id, previous: job.spec.id });
+  const resume = Job.parse(hub.store.executionStore.get(resumed.id));
+  await ack(resume);
+  expect((await api("/v1/runtime/results", { job: resumed.id, lease: resumed.lease, status: "done", finished: now.toISOString(), report: "Reviewed observations" }, runtime)).status).toBe(200);
   const followup = await command("work.task.dispatch", { task: child.task.id, to: "pi@server" });
   if (followup.kind !== "job") throw new Error("Expected another human-authorized round");
   const next = (await delivery()).access![0]!;
@@ -293,4 +298,124 @@ test("a project without a repository or fixed directory can dispatch preauthoriz
   expect(sync.jobs).toEqual([delegated.job.spec]);
   expect(sync.jobs[0]).toMatchObject({ runtime: gpu, workdir: "~", gpus: [], timeout_seconds: 300 });
   expect(sync.jobs[0]?.worktree).toBeUndefined();
+});
+
+test("a single-slot coordinator yields, waits for every helper across restart, requests a correction, and is the only task requiring human review", async () => {
+  const gpu = hub.store.createActor("gpu", "runtime").id;
+  const gpuToken = hub.store.createToken("synthetic-gpu", "gpu");
+  hub.store.registerRuntime(gpu, { protocol_version: 2, name: "gpu", engines: [{ name: "pi", version: "test", sandbox: "none" }],
+    tags: [], max_concurrent: 1 }, now);
+  const projectResult = await command("work.project.create", { title: "Inspect machines", helpers: {
+    targets: [{ runtime: gpu, target: "pi@gpu" }], max_jobs: 3, max_minutes: 10, gpu_ids: [], max_gpu_minutes: 0,
+  } });
+  if (projectResult.kind !== "project") throw new Error("Expected project");
+  const project = projectResult.project.id;
+  const create = async (title: string, token = human, parent?: string) => {
+    const value = await command("work.task.create", { title, project, parent, timeout_minutes: 3 }, token);
+    if (value.kind !== "task") throw new Error("Expected task");
+    return value.task.id;
+  };
+  const dispatch = async (task: string, to: string, token = human, comment?: string) => {
+    const value = await command("work.task.dispatch", { task, to, comment }, token);
+    if (value.kind !== "job") throw new Error("Expected job");
+    return value.job.spec;
+  };
+  const complete = async (spec: Job["spec"], token: string, outcome: object = { status: "done", report: "Synthetic result" }) =>
+    expect((await api("/v1/runtime/results", { job: spec.id, lease: spec.lease, finished: now.toISOString(), ...outcome }, token)).status).toBe(200);
+  const attention = async () => WorkAttention.array().parse(await (await api("/v2/work/attention")).json());
+  const gpuSync = async () => RuntimeSync.parse(await (await api("/v1/runtime/sync", heartbeat, gpuToken, true)).json());
+  const gpuAck = async (spec: Job["spec"]) => expect((await api("/v1/runtime/ack", { accepted: [spec.id] }, gpuToken)).status).toBe(200);
+  const root = await create("Coordinate two inspections");
+  const initial = await dispatch(root, "pi@server");
+  const rootAccess = (await delivery()).access![0]!;
+  await ack(Job.parse(hub.store.executionStore.get(initial.id)));
+  const a = await create("Inspect queue", rootAccess.token, root), b = await create("Inspect logs", rootAccess.token, root);
+  const first = await dispatch(a, "pi@gpu", rootAccess.token), second = await dispatch(b, "pi@gpu", rootAccess.token);
+  expect((await gpuSync()).jobs).toHaveLength(0);
+  await complete(initial, runtime, { status: "done", report: "Inspections dispatched", session_id: "fixture-coordinator" });
+  expect(hub.modules.work.task(root).turn).toMatchObject({ holder: "external", reason: "waiting", job: initial.id });
+  expect(await attention()).toEqual([]);
+  await hub.stop();
+  hub = await startHub({ ...readConfig({ HOME: temp, LUMIO_STATE_DIR: join(temp, "state"), LUMIO_VAULT: join(temp, "vault") }), localRuntime: "server", port: 0 },
+    { now: () => now, log: line => logs.push(line) });
+  expect((await gpuSync()).jobs.map(job => job.id)).toEqual([first.id]);
+  await gpuAck(first);
+  await complete(first, gpuToken);
+  expect((await delivery()).jobs).toEqual([]);
+  expect(hub.modules.work.task(a).turn).toMatchObject({ holder: "external", reason: "waiting" });
+  expect(await attention()).toEqual([]);
+  expect((await gpuSync()).jobs.map(job => job.id)).toEqual([second.id]);
+  await gpuAck(second);
+  const question = { status: "waiting_for_human", question: "Which log should I read?" };
+  await complete(second, gpuToken, question);
+  await complete(second, gpuToken, question);
+  const review = await delivery();
+  expect(review.jobs).toHaveLength(1);
+  const coordinator = review.jobs[0]!;
+  expect(coordinator.source).toMatchObject({ task: root, previous: initial.id });
+  expect(coordinator.run).toMatchObject({ kind: "agent", session: { id: "fixture-coordinator", resume: true } });
+  if (coordinator.run.kind !== "agent") throw new Error("Expected agent round");
+  expect(coordinator.run.prompt).toContain(first.id);
+  expect(coordinator.run.prompt).toContain(second.id);
+  expect(hub.modules.work.task(b).turn).toMatchObject({ holder: "external", reason: "waiting" });
+  expect(await attention()).toEqual([]);
+  await ack(Job.parse(hub.store.executionStore.get(coordinator.id)));
+  const coordinatorToken = review.access![0]!.token;
+  const finish = (taskId: string, token: string, request_id: string, outcome = "done") => api("/v2/work/commands", {
+    request_id, operation: { op: "work.task.finish", args: { task: taskId,
+      expected_revision: hub.modules.work.task(taskId).revision, outcome } },
+  }, token);
+  const denied = await Promise.all([finish(root, coordinatorToken, "no-self-review-fixture"), finish(a, manual, "no-foreign-review"),
+    finish(b, coordinatorToken, "no-accept-for-question"), finish(a, coordinatorToken, "no-cancel-rights", "cancelled")]);
+  expect(denied.map(response => response.status)).toEqual([403, 403, 403, 403]);
+  const acceptance = { request_id: "accept-first-helper-once", operation: { op: "work.task.finish",
+    args: { task: a, expected_revision: hub.modules.work.task(a).revision, outcome: "done" } } };
+  for (let i = 0; i < 2; i++) {
+    const response = await api("/v2/work/commands", acceptance, coordinatorToken);
+    expect(response.status).toBe(200);
+    expect(WorkCommandResult.parse(await response.json())).toMatchObject({ kind: "task", task: { id: a, outcome: "done" } });
+  }
+  expect(hub.modules.work.detail(a).turns.filter(turn => turn.outcome === "done")).toHaveLength(1);
+  expect((await finish(root, coordinatorToken, acceptance.request_id)).status).toBe(403);
+  const retry = await dispatch(b, "pi@gpu", review.access![0]!.token, "Please use the newest log.");
+  expect(retry.source).toMatchObject({ task: b, previous: second.id });
+  await complete(coordinator, runtime);
+  expect((await gpuSync()).jobs.map(job => job.id)).toEqual([retry.id]);
+  await gpuAck(retry);
+  await complete(retry, gpuToken);
+  const final = (await delivery()).jobs[0]!;
+  expect(final.source).toMatchObject({ task: root, previous: coordinator.id });
+  expect(await attention()).toEqual([]);
+  const finalAccess = (await delivery()).access![0]!;
+  await ack(Job.parse(hub.store.executionStore.get(final.id)));
+  expect((await finish(b, finalAccess.token, "accept-corrected-result")).status).toBe(200);
+  await complete(final, runtime, { status: "done", report: "Reviewed both device reports" });
+  expect((await attention()).map(value => value.task)).toEqual([root]);
+  expect(hub.modules.work.detail(root).executions).toHaveLength(3);
+  expect(hub.modules.work.detail(b).executions).toHaveLength(2);
+});
+
+test("a late helper result after the owner cancels the coordinating task remains in history", async () => {
+  const { task: root, job: parent } = await round();
+  const { token } = (await delivery()).access![0]!;
+  await ack(parent);
+  const child = await command("work.task.create", { parent: root.id, title: "Synthetic helper" }, token);
+  if (child.kind !== "task") throw new Error("Expected task");
+  const proposal = WorkCommandResult.parse(await (await api("/v2/work/commands", { request_id: crypto.randomUUID(),
+    operation: { op: "work.task.dispatch", args: { task: child.task.id, to: "pi@server" } } }, token)).json());
+  if (proposal.kind !== "proposal") throw new Error("Expected proposal");
+  expect((await api("/v2/approval/proposals/" + proposal.proposal + "/accept", {})).status).toBe(200);
+  const finishRound = async (spec: Job["spec"]) => expect((await api("/v1/runtime/results", {
+    job: spec.id, lease: spec.lease, finished: now.toISOString(), status: "done", report: "Synthetic report",
+  }, runtime)).status).toBe(200);
+  await finishRound(parent.spec);
+  const helper = (await delivery()).jobs[0]!;
+  await ack(Job.parse(hub.store.executionStore.get(helper.id)));
+  await command("work.task.finish", { task: root.id, expected_revision: hub.modules.work.task(root.id).revision, outcome: "cancelled" });
+  await finishRound(helper);
+  expect(hub.modules.work.task(root.id).outcome).toBe("cancelled");
+  expect(hub.modules.work.detail(root.id).executions).toHaveLength(1);
+  expect(hub.modules.work.detail(child.task.id).executions[0]?.applied).toBe(true);
+  expect((await delivery()).jobs).toEqual([]);
+  expect(WorkAttention.array().parse(await (await api("/v2/work/attention")).json())).toEqual([]);
 });
