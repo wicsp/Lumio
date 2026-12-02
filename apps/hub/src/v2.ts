@@ -2,7 +2,7 @@ import type { Language } from "@lumio/platform";
 import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec } from "@lumio/schema";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
-import { AssistantConversation, AssistantMain, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
+import { AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
@@ -17,6 +17,7 @@ import type { authorize } from "./authorize.ts";
 import { IMAGE_HOSTING_ROUTES } from "./image-hosting.ts";
 import { GLANCE_ROUTES } from "./glances.ts";
 import { INBOX_ROUTES } from "./inbox.ts";
+import { COLLECTION_ROUTES } from "./collections.ts";
 import { NOTICE_ROUTES } from "./notices.ts";
 import { ORIGINAL_CAPABILITY_NAME } from "@lumio/schema";
 import { handleArtifacts } from "./artifacts.ts";
@@ -25,6 +26,7 @@ import { updateRuntime } from "./runtime-updates.ts";
 
 export const V2_ROUTES = [
   ...INBOX_ROUTES,
+  ...COLLECTION_ROUTES,
   { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal$/, path: "/v2/personal" },
   { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal\/settings$/, path: "/v2/personal/settings" },
   { operation: "personal.command", method: "PUT", pattern: /^\/v2\/personal\/settings$/, path: "/v2/personal/settings" },
@@ -131,18 +133,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     includePrivate: ["resource.read", "execution.read", "knowledge.graph"].includes(route.operation) && new URL(request.url).searchParams.get("include_private") === "true" });
   let execution = "applied";
   let audited = false;
-  const ensureMain = () => store.db.transaction(() => {
-    const owner = identity.actor.id;
-    const existing = modules.assistantMain.mainConversation(owner);
-    if (existing) return AssistantMain.parse({ conversation: existing, created: false });
-    const conversation = newId("conv", now, randomBytes);
-    const time = now.toISOString();
-    modules.assistantStore.putConversation(AssistantConversation.parse({
-      id: conversation, owner, title: msg("assistant.main.title"), revision: 1, created: time, updated: time,
-    }));
-    modules.assistantMain.bindMain(owner, conversation);
-    return AssistantMain.parse({ conversation, created: true });
-  }).immediate();
+  const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
     if (route.operation === "project-operation.policy") {
@@ -273,6 +264,9 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       const response = await modules.glances.handle(request, identity, id);
       audited = true;
       return response;
+    }
+    if (route.operation === "collection.submit" || route.operation === "collection.read" || route.operation === "collection.retry") {
+      return await modules.collections.handle(request, route.operation, id, identity);
     }
     if (route.operation === "inbox.create" || route.operation === "inbox.read" ||
         route.operation === "inbox.command" || route.operation === "inbox.bindings" || route.operation === "inbox.proxy-settings") {

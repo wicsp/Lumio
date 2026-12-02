@@ -68,6 +68,11 @@ public struct Image: Codable {
 }
 
 public struct BrowserPage: Decodable {
+    public struct Source: Codable {
+        public struct Content: Codable { let format: String, body: String }
+        public struct Subtitles: Codable { let state: String, text: String?, language: String? }
+        let kind: String, url: String, title: String?, content: Content?, description: String?, subtitles: Subtitles?
+    }
     public enum Format: String, Codable { case html, text }
     public struct Metadata: Codable {
         public let format: Format
@@ -77,6 +82,7 @@ public struct BrowserPage: Decodable {
     public let format: Format
     public let title: String?
     public let body: String
+    public let source: Source?
     public var metadata: Metadata { Metadata(format: format, title: title) }
     public var isValid: Bool {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),

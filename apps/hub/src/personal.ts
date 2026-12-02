@@ -377,7 +377,14 @@ export class Personal {
     }));
   }
 
-  private recordAssistantAction(input: AssistantChatRequest, scope: AssistantWorkbenchScope, tool: string,
+  collectEvent(owner: string, collection: string, conversation: string, request: string, args: unknown): PersonalAssistantReceipt {
+    if (owner !== this.owner || this.signal.aborted) throw failure("INVALID", "unavailable");
+    const operation = PersonalWriteOperation.parse({ op: "personal.event.create", args });
+    return this.recordAssistantAction({}, { turn: collection, conversation }, request, operation);
+  }
+
+  private recordAssistantAction(input: Pick<AssistantChatRequest, "personal_edit">,
+    scope: Pick<AssistantWorkbenchScope, "turn" | "conversation">, tool: string,
     operation: ReturnType<typeof PersonalWriteOperation.parse>): PersonalAssistantReceipt {
     const receipt = this.store.transaction(() => {
       const actions = this.store.assistantActions(this.scope, scope.turn);

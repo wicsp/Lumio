@@ -3,8 +3,8 @@
  * 处理完可以直接存档、标为已读或丢弃，不用回 Lumio 分拣。
  */
 import type { Capture, CaptureTriage } from "@lumio/schema";
-import { bilibiliTranscript, snapshotPage, youtubeTranscript } from "./inject.ts";
-import { buildCapture, strategyFor, type Built, type PageSnapshot, type TranscriptResult } from "./page.ts";
+import { collectPage } from "./collect-page.ts";
+import { strategyFor, type Built } from "./page.ts";
 import { failureText, h, hubClient, loadConnection, newRequestId, t, type Connection } from "./shared.ts";
 
 document.documentElement.lang = chrome.i18n.getUILanguage();
@@ -27,22 +27,35 @@ async function run(): Promise<void> {
   if (!tab?.id || !tab.url || strategy === "unsupported") { show(h("h1", {}, t("This page can't be saved."))); return; }
 
   show(header(tab.title ?? tab.url, tab.url), h("p", { class: "status", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), t("Saving…")));
-  let page: PageSnapshot | undefined, transcript: TranscriptResult | undefined, unreadable = false;
-  try {
-    if (strategy === "page") page = (await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: snapshotPage }))[0]?.result as PageSnapshot | undefined;
-    else if (strategy === "youtube" || strategy === "bilibili") {
-      transcript = (await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", func: strategy === "youtube" ? youtubeTranscript : bilibiliTranscript }))[0]?.result as TranscriptResult | undefined;
-    }
-  } catch { unreadable = true; }
-  const built = buildCapture({ strategy, url: tab.url, ...(tab.title ? { title: tab.title } : {}), ...(page ? { page } : {}), ...(transcript ? { transcript } : {}), requestId: newRequestId("ext") });
-
   const client = hubClient(connection);
-  let capture: Capture, duplicate: string;
-  try { ({ capture, duplicate } = await client.capture(built.request)); }
+  const requestId = newRequestId("ext");
+  let capture: Capture | undefined, duplicate = "none", detailText: string | undefined;
+  try {
+    const page = (await collectPage(tab.id, tab.url, tab.title, requestId))!;
+    detailText = noteText(page.built, page.unreadable);
+    const submitted = await client.submitCollection({ request_id: requestId, entry: "extension", source: page.source }).catch(error => {
+      if (!error || typeof error !== "object" || !("status" in error) || error.status !== 404) throw error;
+    });
+    if (submitted) {
+      let collection = submitted;
+      for (let attempt = 0; attempt < POLL_LIMIT && !["completed", "failed"].includes(collection.state); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, POLL_MS));
+        collection = await client.collection(collection.id);
+      }
+      const saved = collection.outcomes.find(outcome => outcome.capture);
+      if (saved?.capture) capture = await client.getCapture(saved.capture);
+      else {
+        show(header(collection.material?.title ?? tab.title ?? tab.url, tab.url),
+          h("p", { class: "status", role: "status" }, collection.answer ??
+            (collection.state === "failed" ? t("Failed") : collection.state === "completed" ? "" : t("Processing…"))), footer(connection));
+        return;
+      }
+    } else ({ capture, duplicate } = await client.capture(page.built.request));
+  }
   catch (error) { show(header(tab.title ?? tab.url, tab.url), h("p", { class: "status error", role: "alert" }, failureText(error)), footer(connection)); return; }
 
   const title = duplicate === "existing" ? t("Already saved") : duplicate === "discarded" ? t("You discarded this before") : t("Saved to Inbox");
-  const detail = h("p", { class: "hint" }, duplicate === "none" ? noteText(built, unreadable) : "");
+  const detail = h("p", { class: "hint" }, duplicate === "none" ? detailText ?? "" : "");
   const status = h("p", { class: "status", role: "status" });
   const actions = h("div", { class: "actions" });
   show(header(capture.title ?? tab.title ?? tab.url, tab.url), h("p", { class: "lead", role: "status" }, title), detail, status, actions, footer(connection));

@@ -52,7 +52,7 @@ export function startBilibiliJob(store: HubStore, config: NonNullable<HubConfig[
   }, now);
 }
 
-export async function readBilibiliJob(jobs: Jobs, artifacts: SqliteArtifacts, id: string, capture: Capture, now: Date, description?: string): Promise<Extracted | undefined> {
+export async function readBilibiliJob(jobs: Jobs, artifacts: SqliteArtifacts, id: string, capture: Pick<Capture, "title" | "url">, now: Date, description?: string): Promise<Extracted | undefined> {
   const job = jobs.get(id);
   if (job.status === "cancelled" || job.result && job.status !== "done") throw new CaptureFailure("extract_failed");
   if (!job.result) {
@@ -71,7 +71,7 @@ export async function readBilibiliJob(jobs: Jobs, artifacts: SqliteArtifacts, id
   return readTranscript(await Bun.file(await artifacts.path(archive.id)).text(), capture, description);
 }
 
-function readTranscript(raw: string, capture: Capture, description?: string): Extracted {
+function readTranscript(raw: string, capture: Pick<Capture, "title" | "url">, description?: string): Extracted {
   const [header, titleJson, ...vtt] = raw.replaceAll("\r\n", "\n").split("\n");
   if (header !== "LUMIO-BILIBILI-TRANSCRIPT 1" || !titleJson || vtt[0] !== "WEBVTT") throw new CaptureFailure("extract_failed");
   const reportedTitle: unknown = JSON.parse(titleJson);

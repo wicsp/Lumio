@@ -12,7 +12,7 @@
     },
     "apps/chrome-ext": {
       "name": "@lumio/chrome-ext",
-      "version": "0.1.1",
+      "version": "0.1.3",
       "dependencies": {
         "@lumio/api-client": "workspace:*",
         "@lumio/schema": "workspace:*",
@@ -48,6 +48,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@lumio/assistant": "workspace:*",
+        "@lumio/capture": "workspace:*",
         "@lumio/execution": "workspace:*",
         "@lumio/foundation": "workspace:*",
         "@lumio/knowledge": "workspace:*",
@@ -112,6 +113,13 @@
     },
     "packages/assistant": {
       "name": "@lumio/assistant",
+      "version": "0.0.0",
+      "dependencies": {
+        "@lumio/schema": "workspace:*",
+      },
+    },
+    "packages/capture": {
+      "name": "@lumio/capture",
       "version": "0.0.0",
       "dependencies": {
         "@lumio/schema": "workspace:*",
@@ -251,6 +259,8 @@
     "@lumio/api-client": ["@lumio/api-client@workspace:packages/api-client"],
 
     "@lumio/assistant": ["@lumio/assistant@workspace:packages/assistant"],
+
+    "@lumio/capture": ["@lumio/capture@workspace:packages/capture"],
 
     "@lumio/chrome-ext": ["@lumio/chrome-ext@workspace:apps/chrome-ext"],
 

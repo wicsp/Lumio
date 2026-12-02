@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@lumio/assistant": "workspace:*",
+    "@lumio/capture": "workspace:*",
     "@lumio/execution": "workspace:*",
     "@lumio/foundation": "workspace:*",
     "@lumio/knowledge": "workspace:*",

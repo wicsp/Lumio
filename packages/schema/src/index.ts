@@ -9,6 +9,8 @@ import { KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, Knowle
  * 其他语言使用 `bun run schema:export` 生成的 JSON Schema，不得手写对应类型。
  */
 export * from "./common.ts";
+export * from "./collection.ts";
+import { Collection, CollectionBrowserPage, CollectionSubmit } from "./collection.ts";
 export * from "./knowledge-graph.ts";
 export * from "./entities.ts";
 export * from "./job.ts";
@@ -84,6 +86,9 @@ import { AssistantMain, AssistantMainEnsure, DecisionGateBinding, DecisionGateBi
 import { SpeechClientMessage, SpeechServerMessage, SpeechVocabulary, SpeechVocabularyUpdate, SpeechBinding, SpeechBindingUpdate } from "./speech.ts";
 
 export const CONTRACTS = {
+  "collection-submit": CollectionSubmit,
+  "collection-browser-page": CollectionBrowserPage,
+  collection: Collection,
   "ai-connection": AIConnection, "ai-connection-input": AIConnectionInput, "ai-profile": AIProfile, "ai-profile-input": AIProfileInput, "ai-usage-binding": AIUsageBinding, "ai-configuration": AIConfiguration, "ai-configuration-delete": AIConfigurationDelete, "ai-configuration-deleted": AIConfigurationDeleted, "ai-model": AIModel, "ai-runtime": AIRuntime,
   "ai-quota-snapshot": AIQuotaSnapshot, "ai-quota-settings": AIQuotaSettings, "ai-quota-view": AIQuotaView, "ai-quota-views": AIQuotaViews,
   "aliyun-billing-update": AliyunBillingUpdate,

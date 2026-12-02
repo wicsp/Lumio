@@ -1,6 +1,7 @@
-import { GlanceBrowserPage } from "@lumio/schema";
+import { CollectionBrowserPage, GlanceBrowserPage } from "@lumio/schema";
 import { snapshotPage } from "./inject.ts";
 import { buildCapture } from "./page.ts";
+import { collectPage } from "./collect-page.ts";
 
 const bridgeKey = "lumio.desktop.capture";
 const bridgeAlarm = "lumio.desktop.reconnect";
@@ -39,7 +40,7 @@ let generation = 0;
 let revision = 0;
 let changedAt = 0;
 
-export async function snapshotDesktopPage(started: number, expires: number, id: string): Promise<GlanceBrowserPage | undefined> {
+export async function snapshotDesktopPage(started: number, expires: number, id: string): Promise<CollectionBrowserPage | undefined> {
   if (Date.now() > expires || changedAt >= started) return;
   const initialRevision = revision;
   const window = await chrome.windows.getLastFocused({ windowTypes: ["normal"], populate: true });
@@ -52,13 +53,18 @@ export async function snapshotDesktopPage(started: number, expires: number, id: 
     revision !== initialRevision || Date.now() > expires) return;
   // This targets the original document even if the tab has reloaded at the same URL.
   await chrome.scripting.executeScript({ target: { tabId: tab.id, documentIds: [captured.documentId] }, func: () => true });
+  const content = await collectPage(tab.id, tab.url, tab.title, id, { id: captured.documentId, page: captured.result });
   const active = await chrome.tabs.get(tab.id);
   if (!active.active || active.incognito || active.url !== tab.url ||
     !await hasDesktopPageAccess() ||
     revision !== initialRevision || Date.now() > expires) return;
   const { request } = buildCapture({ url: tab.url, strategy: "page", page: captured.result, requestId: id });
   if (!request.content) return;
-  const parsed = GlanceBrowserPage.safeParse({ ...request.content, url: tab.url, title: request.title });
+  const source = content?.source;
+  const parsed = CollectionBrowserPage.safeParse({
+    ...request.content, url: tab.url, title: request.title,
+    source: source && "content" in source && source.kind !== "repository" ? { ...source, content: undefined } : source,
+  });
   return parsed.data;
 }
 
@@ -108,12 +114,12 @@ async function connect(reset = false): Promise<void> {
         send({ type: "ready" });
       } else if (authenticated && message.type === "capture" && typeof message.id === "string" &&
         uuid.test(message.id) && typeof message.expires === "number" && Number.isSafeInteger(message.expires) &&
-        message.expires >= Date.now() && message.expires - Date.now() <= 800 && !inFlight && previous !== message.id) {
+        message.expires >= Date.now() && message.expires - Date.now() <= 2500 && !inFlight && previous !== message.id) {
         const { id, expires } = message;
         previous = id;
         inFlight = true;
         try {
-          const page = await snapshotDesktopPage(expires - 800, expires, id);
+          const page = await snapshotDesktopPage(expires - 2500, expires, id);
           send({ type: "page", id, page });
         } catch { send({ type: "page", id }); }
         finally { inFlight = false; }

@@ -223,9 +223,12 @@ enum Connection: Equatable {
         NSWorkspace.shared.open(url)
     }
 
+    private var visibleCollection: String?
+
     private func begin(at pointer: CGPoint) {
         guard capture == nil, submission == nil else { return }
         guard let hub else { panel.show("请先配对 Hub", sound: sound ? "Basso" : nil); return }
+        visibleCollection = nil
         guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         let excluded = Self.defaultExclusions.union(settings.stringArray(forKey: "exclusions") ?? [])
         if let bundle = front.bundleIdentifier, excluded.contains(bundle) { panel.show("这个 App 不截取"); return }
@@ -296,6 +299,13 @@ enum Connection: Equatable {
                 let attachmentNote = omittedPage ? "\nHub 未接受网页正文，已上传截图" : ""
                 uploaded = glance
                 try Task.checkCancellation()
+                if let accepted = try await hub.collect(glance, held: held, instruction: transcript, page: page) {
+                    uploaded = nil
+                    visibleCollection = accepted.id
+                    panel.show("正在处理…" + attachmentNote)
+                    Task { await followCollection(accepted, hub: hub) }
+                    return
+                }
                 if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let saved = try await hub.save(glance, waitForPage: page != nil)
                     savedCaptureTitle = saved.title
@@ -338,6 +348,28 @@ enum Connection: Equatable {
                     }
                 }
             }
+        }
+    }
+
+    private func followCollection(_ accepted: Hub.Collected, hub: Hub) async {
+        var result = accepted
+        do {
+            for _ in 0..<80 {
+                guard visibleCollection == result.id else { return }
+                if result.finished && !result.outcomes.contains(where: { $0.intent.kind == "save" && $0.state == "pending" }) { break }
+                try await Task.sleep(for: .milliseconds(1500))
+                result = try await hub.collection(result.id)
+            }
+            guard visibleCollection == result.id else { return }
+            let lines = result.outcomes.compactMap { outcome -> String? in
+                if outcome.state == "failed" { return "处理失败" }
+                if outcome.intent.kind == "save" { return outcome.state == "ready" ? "已收藏" : "正在入库" }
+                return outcome.intent.text
+            }
+            let message = lines.isEmpty ? (result.state == "failed" ? "处理失败" : "已提交") : lines.joined(separator: "\n\n")
+            panel.show(message, seconds: 25, expandable: !lines.isEmpty)
+        } catch {
+            if visibleCollection == accepted.id { panel.show("结果读取失败", seconds: 8) }
         }
     }
 
