@@ -61,7 +61,7 @@ export interface WorkContext {
   id(prefix: (typeof ID_PREFIXES)[keyof typeof ID_PREFIXES]): string;
   localRuntime?: string;
   validateTarget?(target: string, source?: TargetSource): void;
-  dispatch?(task: WorkTask, input: string, round: number, to?: string, previous?: string | null, roundGrant?: StagePermissions, interaction?: "interactive", account?: { owner: string; connection?: string }): Job;
+  dispatch?(task: WorkTask, input: string, round: number, to?: string, previous?: string | null, roundGrant?: StagePermissions, interaction?: "interactive", account?: { owner: string; connection?: string }, coordinator?: Job): Job;
   cancel?(task: string): string | void;
   agentsForJobs?(jobs: string[]): Map<string, string>;
 }
@@ -331,7 +331,7 @@ export class WorkService {
 
   /** The same safeguards apply to initial delegation, retries and automatic plan handoffs. */
   private startRound(task: WorkTask, actor: string, at: string, options: {
-    account?: GraphDispatch["account"]; to?: string; comment?: string; automatic?: boolean; approvedSource?: TargetSource; previous?: string | null; interaction?: "interactive";
+    account?: GraphDispatch["account"]; coordinator?: Job; inputSuffix?: string; to?: string; comment?: string; automatic?: boolean; approvedSource?: TargetSource; previous?: string | null; interaction?: "interactive";
   }): { turn: Turn; dispatched?: DispatchedRound } {
     const { to, comment, automatic, approvedSource, previous } = options;
     this.checkDispatch(task, automatic);
@@ -344,10 +344,10 @@ export class WorkService {
     if (!this.context.dispatch) throw new WorkError("INTERNAL", { key: "index.execution_capability_is_not_configured", args: [] });
     if (comment !== undefined) this.store.putComment(WorkComment.parse({ id: this.context.id("wmsg"), task: task.id, author: actor, body: comment, created: at }));
     const prior = previous ? executions.find(execution => execution.job === previous) : latest;
-    const snapshot = this.snapshot(task, prior), round = (latest?.round ?? 0) + 1;
+    const snapshot = this.snapshot(task, prior) + (options.inputSuffix ? "\n\n" + options.inputSuffix : ""), round = (latest?.round ?? 0) + 1;
     const pending = task.turn.holder === "human" ? this.store.pendingGrant(task.id) : undefined;
     const grant = pending && pending.stage === task.plan?.stage && previous !== null && prior?.job === pending.job ? pending : undefined;
-    const job = this.context.dispatch(task, snapshot, round, target, previous, grant?.permissions, options.interaction, options.account);
+    const job = this.context.dispatch(task, snapshot, round, target, previous, grant?.permissions, options.interaction, options.account, options.coordinator);
     this.store.putExecution(WorkExecution.parse({ task: task.id, job: job.spec.id, round, input_revision: task.revision,
       input_snapshot: snapshot, created: at, applied: false }));
     if (grant) this.store.putPendingGrant(task.id);
@@ -815,10 +815,59 @@ export class WorkService {
     });
   }
 
+  /** Resume the same project phase after the Hub has collected the delegated results. */
+  resumeCoordinator(job: Job, options: {
+    target?: string; inputSuffix: string; unavailable: string; account?: GraphDispatch["account"];
+  }): boolean {
+    const { target, inputSuffix, unavailable, account } = options;
+    const taskId = job.spec.source?.task;
+    if (!taskId || job.spec.run.kind !== "agent") return false;
+    const interaction = job.spec.run.interaction;
+    return this.store.transaction(() => {
+      const task = this.store.task(taskId);
+      if (!task || this.store.trash(task.id) || task.outcome !== "open") return false;
+      const run = task.plan;
+      const branches = run && graphPlan(run.plan) ? workingBranches(task.turn) : [];
+      const branch = branches.find(value => value.job === job.spec.id);
+      const waiting = task.turn.holder === "external" && task.turn.job === job.spec.id;
+      if (!branch && !waiting) return false;
+      const actor = this.context.systemActor ?? job.spec.runtime, at = this.context.now().toISOString();
+      const forStage = run && branch ? { ...task, plan: { ...run, stage: branch.stage } } : task;
+      let result: ReturnType<WorkService["startRound"]> | undefined;
+      let failure = unavailable;
+      if (target) {
+        try {
+          result = this.store.transaction(() => this.startRound(forStage, actor, at,
+            { to: target, inputSuffix, previous: job.spec.id, interaction, account, coordinator: job, automatic: true }));
+        } catch (cause) {
+          const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+          if (!["INVALID", "NOT_FOUND", "CONFLICT", "FORBIDDEN"].includes(String(code))) throw cause;
+          if (cause instanceof PlanDispatchUnavailable) failure = this.msg(cause.params.key, ...cause.params.args);
+        }
+      }
+      if (!result) {
+        if (branches.length > 1) return false;
+        result = { turn: Turn.parse({ ...task.turn, holder: "human", reason: "failed", since: at, note: failure.slice(0, 200) }) };
+      }
+      if (branch && run) {
+        const remaining = branches.filter(value => value.job !== branch.job);
+        const next = workingBranches(result.turn)[0];
+        if (next) remaining.push(next);
+        if (remaining.length) {
+          const progress = this.graphWorking({ ...run, rounds: run.rounds + Number(!!next) }, completedStages(run), remaining, at);
+          this.recordTransition(task, progress, actor, at, progress.plan);
+          return true;
+        }
+      }
+      this.transition(task, { kind: "plan", turn: result.turn }, actor, at);
+      return true;
+    });
+  }
+
   /** A terminal result appends progress and advances the current turn exactly once. */
-  applyResult(job: Job): void {
+  applyResult(job: Job, route?: { kind: "helper" | "coordinator"; note: string }): boolean | undefined {
     if (!["done", "waiting_for_human", "failed", "unknown", "cancelled"].includes(job.status)) return;
-    this.store.transaction(() => {
+    return this.store.transaction(() => {
       const execution = this.store.executions().find((value) => value.job === job.spec.id);
       if (!execution || execution.applied) return;
       const task = this.store.task(execution.task);
@@ -833,7 +882,14 @@ export class WorkService {
       this.store.putExecution({ ...execution, applied: true });
       if (this.store.trash(task.id) || task.outcome !== "open" || task.turn.reason !== "working") return;
       const actor = this.context.systemActor ?? job.spec.runtime, at = this.context.now().toISOString();
-      if (task.plan && graphPlan(task.plan.plan)) {
+      const graph = !!task.plan && graphPlan(task.plan.plan);
+      if (route && (graph ? workingBranches(task.turn).some(value => value.job === job.spec.id) : task.turn.job === job.spec.id)) {
+        if (route.kind === "coordinator" && graph) return true;
+        const turn = Turn.parse({ holder: "external", reason: "waiting", since: at, job: job.spec.id, round: execution.round, stage: task.turn.stage, note: route.note });
+        this.recordTransition(task, { turn }, actor, at);
+        return true;
+      }
+      if (graph) {
         const branch = workingBranches(task.turn).find(value => value.job === job.spec.id);
         if (branch) this.applyGraphResult(task, branch, job, actor, at);
       } else if (task.turn.job === job.spec.id) {

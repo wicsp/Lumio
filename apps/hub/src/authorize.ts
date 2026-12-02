@@ -10,7 +10,7 @@ export const EXISTING_OPERATIONS = [...QUERY_OPERATIONS, "health", "operations",
 export const RUNTIME_OPERATIONS = ["runtime.job-activity", "runtime.register", "runtime.sync", "runtime.ack", "runtime.results", "runtimes", "runtime.privileged.status", "runtime.privileged.report"] as const;
 export const JOB_OPERATIONS = ["job.activity.read", "job.activity.attention", "job.activity.actions", "job.submit", "job.cancel"] as const;
 export const V2_OPERATIONS = ["project-operation.policy", "project-operation.request", "project-operation.start", "delivery-setup.owner", "delivery-setup.device", "proposal.summary", "personal.read", "personal.command", "knowledge.image-settings", "knowledge.image-upload", "glance.create", "glance.read", "glance.delete", "security.review", "inbox.create", "inbox.read", "inbox.command", "inbox.bindings", "inbox.proxy-settings", "resource.read", "knowledge.ai-note", "knowledge.graph", "knowledge.delete", "assistant.delete", "trash.list", "trash.restore", "trash.purge", "knowledge.document", "knowledge.history", "knowledge.update", "knowledge.related", "knowledge.references", "knowledge.template", "knowledge.resolve", "knowledge.create", "notifications.push", "notices.read", "notices.command", "explorations.read", "explorations.command", "agents.manage", "work.plan_templates.read", "work.read", "work.command", "execution.read", "execution.overview", "execution.command", "execution.archive", "assistant.read", "assistant.evaluation", "assistant.presentation", "assistant.main", "assistant.chat", "assistant.memory.read", "assistant.memory.command", "assistant.config", "assistant.undo"] as const;
-export interface AuthorizationRequest { operation: (typeof EXISTING_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JOB_OPERATIONS)[number] | (typeof V2_OPERATIONS)[number] | PairingOperation | string; args?: Record<string, unknown>; command?: string; includePrivate?: boolean }
+export interface AuthorizationRequest { operation: (typeof EXISTING_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JOB_OPERATIONS)[number] | (typeof V2_OPERATIONS)[number] | PairingOperation | string; args?: Record<string, unknown>; command?: string; includePrivate?: boolean; helperReview?: boolean }
 export type Decision = { result: "allow" } | { result: "deny"; reason: string } | { result: "needs_approval" };
 
 // One rule table is the only place that decides access. Public health is explicit.
@@ -75,6 +75,7 @@ export function authorize(actor: Actor | null, request: AuthorizationRequest): D
   if (actor?.role === "agent") {
     if (request.includePrivate) return { result: "deny", reason: "agent-cannot-read-private" };
     const operation = request.command ?? request.operation;
+    if (request.helperReview && operation === "work.task.finish" && request.args?.outcome === "done") return { result: "allow" };
     if (request.command || operation.startsWith("work.task.") || operation.startsWith("work.project.") || operation.startsWith("execution.routine.") || operation.startsWith("approval.proposal.") || /\.(delete|archive)$/.test(operation)) return agentCommand(operation, request.args);
     if (operation === "execution.command") return { result: "deny", reason: "agent-cannot-change-routines" };
   }

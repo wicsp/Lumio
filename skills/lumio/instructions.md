@@ -38,7 +38,7 @@ If a proposal is wrong, submit a corrected proposal directly: it automatically s
 - Tasks have an outcome and a turn: there is no status or assignee. New tasks start with the human's todo turn.
 - You may create tasks and projects, update fields, comment, and hand tasks to the human or to external waiting (with a note). You cannot hand a task to nobody.
 - A running root task can delegate a child in the same project to an explicitly preauthorized target. Set the child's parent, estimated time limit and GPU indices. The Hub checks the project's remaining budget and returns a job or an approval proposal. A helper reports its results and cannot delegate further through Lumio. Setting a handoff plan still requires approval. Keep the original request ID; changed revisions require a new proposal.
-- Only the user decides completion, cancellation, reopening and checkpoints. An agent can propose saving a plan template. Only the user can approve the proposal or delete a template. Do not create or modify routines, approve or reject proposals, delete or archive records.
+- A live coordinating round can use `lumio task finish <child-id> --json` to accept a successful helper it has reviewed. The Hub verifies the child was delegated by its root task and has returned. Root task completion, cancellation, reopening and checkpoints remain user decisions. An agent can propose saving a plan template. Only the user can approve the proposal or delete a template. Do not create or modify routines, approve or reject proposals, delete or archive records.
 - Never read private content or use `--include-private`. Never bypass a denial by reading files or using another credential.
 - Never edit, rename or move vault files or write links on the user's behalf. Recommend links and let the user decide.
 - On failure, read `error.code` and `error.reason` and explain them. Do not work around the Hub's decision.
@@ -50,6 +50,8 @@ Before claiming work, run `lumio task list --ready --json` and `project list`, t
 When you discover an ordering relationship, propose `lumio task update <task-id> --depends <id1,id2> --revision <observed-revision> --json` under the existing proposal rules. Explain the suggested structure and get the user's agreement before submitting changes to someone else's tasks. `--depends` replaces the entire dependency list, so preserve existing prerequisites. Do not change another task's parent, project, dependencies or tags on your own. Structure edits use the existing update permission and proposal rules; this workflow does not add a new approval API.
 
 Use `task show` for discussion and execution rounds. Use `job show` for a round's report. Use `attention` to find questions, results awaiting review and failed rounds that need the user. You can explain pending proposals but only the user decides them.
+
+When you dispatch helpers and receive jobs, end the round with a brief progress report to release the slot. Lumio resumes the coordinator after the results return. Read the linked reports, accept successful work or continue a child with focused feedback, then give the user a consolidated result.
 
 When a round needs clarification, ask one clear question inside `<lumio-question>...</lumio-question>` and end the round. Report completed work under Result / Changes / Validation. A successful round is evidence for the user to review; do not declare the task complete.
 

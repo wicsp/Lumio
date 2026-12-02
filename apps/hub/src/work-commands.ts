@@ -22,6 +22,9 @@ export class WorkCommands {
         CREATE INDEX IF NOT EXISTS work_helper_active ON work_helper_runs(job) WHERE scope IS NOT NULL AND active=1;
         CREATE INDEX IF NOT EXISTS work_helper_task ON work_helper_runs(task);
         CREATE INDEX IF NOT EXISTS work_helper_budget ON work_helper_runs(root)`);
+      store.db.exec(`CREATE INDEX IF NOT EXISTS work_helper_parent ON work_helper_runs(parent_job);
+        CREATE TABLE IF NOT EXISTS work_helper_waits(job TEXT PRIMARY KEY, root TEXT NOT NULL, project TEXT, approval TEXT);
+        CREATE TABLE IF NOT EXISTS work_helper_review_receipts(actor TEXT NOT NULL, request TEXT NOT NULL, job TEXT NOT NULL, PRIMARY KEY(actor,request))`);
       const columns = store.db.query<{ name: string }, []>("PRAGMA table_info(work_proposal_requests)").all();
       if (!columns.some(column => column.name === "target_source")) store.db.exec("ALTER TABLE work_proposal_requests ADD COLUMN target_source TEXT");
     }).immediate();
@@ -102,7 +105,8 @@ export class WorkCommands {
       if (!job || (runtime && job.spec.runtime !== runtime)) continue;
       if (job.result) { this.settleHelper(job); continue; }
       if (job.status === "cancelled" && !job.admitted && !job.assigned) {
-        this.store.db.query("UPDATE work_helper_runs SET settled_minutes=0,settled_gpu_minutes=0,active=0 WHERE job=?").run(row.job);
+        this.store.db.query("UPDATE work_helper_runs SET settled_minutes=0,settled_gpu_minutes=0 WHERE job=?").run(row.job);
+        this.settleHelper(job);
         continue;
       }
       const project = this.records.project(row.project), child = this.records.task(row.task), root = this.records.task(row.root);
@@ -117,7 +121,7 @@ export class WorkCommands {
   }
 
   settleHelper(job: Job) {
-    if (!job.result) return;
+    if (!["done", "waiting_for_human", "failed", "unknown", "cancelled"].includes(job.status)) return;
     const run = this.store.db.query<{ root: string; task: string }, [string]>(
       "SELECT root,task FROM work_helper_runs WHERE job=? AND active=1").get(job.spec.id);
     if (!run) return;
@@ -128,10 +132,95 @@ export class WorkCommands {
         task: root.id, body: msg("work.helper_report", child.id, job.spec.id, job.status),
       } } }, this.store.workActor().id, undefined, { role: "agent" });
     }
-    if (!job.assigned || job.result.status === "unknown") return;
+    if (!job.result || !job.assigned || job.result.status === "unknown") return;
     const elapsed = Math.max(1, Math.ceil((this.now().getTime() - Date.parse(job.assigned)) / 60000));
     this.store.db.query("UPDATE work_helper_runs SET settled_minutes=min(minutes,?),settled_gpu_minutes=min(gpu_minutes,?) WHERE job=? AND settled_minutes IS NULL")
       .run(elapsed, elapsed * (job.spec.gpus?.length ?? 0), job.spec.id);
+  }
+
+  private childOf(root: string, taskId: string): boolean {
+    const coordinator = this.records.task(root), child = this.records.task(taskId);
+    return !!coordinator && !!child && !child.plan && child.parent === root && child.project === coordinator.project
+      && !this.records.trash(root) && !this.records.trash(taskId);
+  }
+
+  private helperTasks(parentJob: string, root: string) {
+    return this.store.db.query<{ job: string; task: string }, [string, string]>(
+      "SELECT job,task FROM work_helper_runs WHERE parent_job=? AND root=? ORDER BY rowid").all(parentJob, root)
+      .filter(row => this.childOf(root, row.task));
+  }
+
+  applyWorkResult(job: Job): boolean {
+    if (!["done", "waiting_for_human", "failed", "unknown", "cancelled"].includes(job.status)) return false;
+    const task = job.spec.source?.task;
+    this.settleHelper(job);
+    const parent = task && this.store.db.query<{ root: string }, [string]>("SELECT root FROM work_helper_runs WHERE job=?").get(job.spec.id);
+    if (parent && task && this.childOf(parent.root, task)) {
+      const note = this.records.task(parent.root)?.outcome === "open" ? msg("work.helper_returned") : msg("work.helper_closed");
+      this.work.applyResult(job, { kind: "helper", note });
+      return true;
+    }
+    const needsReview = task && job.status === "done"
+      && this.helperTasks(job.spec.id, task).some(child => this.records.task(child.task)?.outcome === "open");
+    const waiting = this.work.applyResult(job, needsReview ? { kind: "coordinator", note: msg("work.helper_waiting") } : undefined);
+    if (!waiting || !task) return false;
+    const current = this.records.task(task);
+    this.store.db.query("INSERT OR IGNORE INTO work_helper_waits(job,root,project,approval) VALUES(?,?,?,?)")
+      .run(job.spec.id, task, current?.project ?? null, current?.plan ? JSON.stringify(current.plan.approved) : null);
+    return true;
+  }
+
+  resumeCoordinators(): void {
+    const waiting = this.store.db.query<{ job: string; root: string; project: string | null; approval: string | null }, []>(
+      "SELECT job,root,project,approval FROM work_helper_waits ORDER BY rowid").all();
+    for (const row of waiting) {
+      this.store.db.transaction(() => {
+        const parent = this.store.executionStore.get(row.job), task = this.records.task(row.root);
+        if (!parent || parent.spec.run.kind !== "agent" || this.records.trash(row.root) || task?.outcome !== "open" || (task.project ?? null) !== row.project
+          || (task.plan ? JSON.stringify(task.plan.approved) : null) !== row.approval
+          || (task.turn.holder !== "external" && task.turn.reason !== "working")
+          || (task.turn.job !== row.job && !task.turn.parallel?.some(branch => branch.job === row.job))) {
+          this.store.db.query("DELETE FROM work_helper_waits WHERE job=?").run(row.job);
+          return;
+        }
+        const children = this.helperTasks(row.job, row.root).map(helper => ({ ...helper, record: this.store.executionStore.get(helper.job) }));
+        if (children.some(({ record }) => record && ["queued", "assigned", "running"].includes(record.status))) return;
+        const runtime = this.store.runtimes(this.now()).find(value => value.actor === parent.spec.runtime);
+        const target = runtime && parent.spec.run.engine + "@" + runtime.registration.name;
+        const account = this.store.jobActivity.account(row.job);
+        const details = children.map(({ task, job, record }) => msg("work.helper_report", task, job, record?.status ?? "unknown"));
+        const resumed = this.work.resumeCoordinator(parent, { target, unavailable: msg("work.helper_coordinator_unavailable"),
+          inputSuffix: [msg("work.helper_resume_instruction"), ...details].join("\n"),
+          account: account && { owner: account.owner, connection: account.connection } });
+        if (resumed) this.store.db.query("DELETE FROM work_helper_waits WHERE job=?").run(row.job);
+      })();
+    }
+  }
+
+  private canReviewHelper(identity: Identity, taskId: string): boolean {
+    if (!identity.job || identity.actor.role !== "agent") return false;
+    const coordinator = this.store.executionStore.get(identity.job);
+    const root = coordinator?.spec.source?.task;
+    const task = this.records.task(taskId);
+    const helper = task?.turn.job ? this.store.executionStore.get(task.turn.job) : undefined;
+    if (!coordinator || !root || !task || task.outcome !== "open" || task.turn.reason !== "waiting" || !helper?.result
+      || helper.status !== "done" || !this.activeRoot(identity.job, root) || !this.childOf(root, taskId)
+      || coordinator.project !== (task.project ?? null)) return false;
+    const returned = this.store.db.query("SELECT 1 FROM work_helper_runs WHERE root=? AND task=? AND job=?").get(root, taskId, helper.spec.id);
+    return !!returned && this.records.executions(taskId).every(execution => execution.applied);
+  }
+
+  decision(identity: Identity, request: WorkCommandRequest) {
+    const { operation, request_id } = request;
+    let helperReview = false;
+    if (identity.actor.role === "agent" && identity.job && operation.op === "work.task.finish" && operation.args.outcome === "done") {
+      const receipt = this.records.receipt(identity.actor.id, request_id);
+      const replay = receipt?.operation === JSON.stringify(operation)
+        && this.store.db.query("SELECT 1 FROM work_helper_review_receipts WHERE actor=? AND request=? AND job=?")
+          .get(identity.actor.id, request_id, identity.job);
+      helperReview = !!replay || this.canReviewHelper(identity, operation.args.task);
+    }
+    return this.decide(identity.actor, { operation: "work.command", command: operation.op, args: operation.args, helperReview });
   }
 
   private delegation(identity: Identity, operation: WorkCommandRequest["operation"]) {
@@ -148,9 +237,13 @@ export class WorkCommands {
     const source = this.work.task(root);
     const origin = { root, parent_job: parent.spec.id, task: task.id };
     if (!source.project || parent.project !== source.project || task.project !== source.project || !task.project || task.parent !== root || source.outcome !== "open"
-      || !this.store.db.query("SELECT 1 FROM work_helper_children WHERE task=? AND root=? AND project=? AND creator_job=?").get(task.id, root, task.project, identity.job)
       || parent.spec.run.kind !== "agent" || parent.spec.run.permissions?.access === "read"
-      || task.turn.reason !== "todo" || this.records.executions(task.id).length > 0 || task.plan || task.grants || task.workdir || task.model || operation.args.interaction || !operation.args.to) return { origin };
+      || task.plan || task.grants || task.workdir || task.model || operation.args.interaction || !operation.args.to) return { origin };
+    const initial = task.turn.reason === "todo" && this.records.executions(task.id).length === 0
+      && this.store.db.query("SELECT 1 FROM work_helper_children WHERE task=? AND root=? AND project=? AND creator_job=?").get(task.id, root, task.project, identity.job);
+    const returned = task.turn.reason === "waiting" && task.turn.job
+      && this.store.db.query("SELECT 1 FROM work_helper_runs WHERE task=? AND root=? AND job=?").get(task.id, root, task.turn.job);
+    if (!initial && !returned) return { origin };
     const project = this.work.project(task.project), policy = project.helpers;
     const grant = policy?.targets.find(entry => entry.target === operation.args.to);
     if (!policy || !grant || (project.auto_worktree && !project.workdir)) return { origin };
@@ -181,7 +274,7 @@ export class WorkCommands {
     if (operation.op === "work.task.dispatch" && operation.args.connection && identity.actor.role !== "human") {
       throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
     }
-    const decision = this.decide(identity.actor, { operation: "work.command", command: operation.op, args: operation.args });
+    const decision = this.decision(identity, request);
     if (decision.result === "deny") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.reason });
     return this.store.db.transaction(() => {
       const previous = this.store.db.query<{ operation: string; proposal: string }, [string, string]>("SELECT operation,proposal FROM work_proposal_requests WHERE actor=? AND request=?").get(identity.actor.id, request.request_id);
@@ -237,6 +330,10 @@ export class WorkCommands {
       }
       const permissionJob = operation.op === "work.task.grant" ? this.work.task(operation.args.task).turn.job : undefined;
       const value = this.work.command(request, identity.actor.id, undefined, { role: identity.actor.role, job: identity.job, helperLimits: helper?.limits });
+      if (operation.op === "work.task.finish" && operation.args.outcome === "done" && identity.actor.role === "agent" && identity.job) {
+        this.store.db.query("INSERT INTO work_helper_review_receipts(actor,request,job) VALUES(?,?,?)")
+          .run(identity.actor.id, request.request_id, identity.job);
+      }
       if (operation.op === "work.task.create") this.rememberChild(identity, value);
       if (helper) this.recordHelper(helper.origin, value, helper.grant);
       if (operation.op === "work.project.update" || operation.op === "work.project.delete" || operation.op === "work.task.finish"
