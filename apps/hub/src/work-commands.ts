@@ -153,7 +153,8 @@ export class WorkCommands {
       || task.turn.reason !== "todo" || this.records.executions(task.id).length > 0 || task.plan || task.grants || task.workdir || task.model || operation.args.interaction || !operation.args.to) return { origin };
     const project = this.work.project(task.project), policy = project.helpers;
     const grant = policy?.targets.find(entry => entry.target === operation.args.to);
-    if (!policy || !grant || !project.workdir || !this.store.runtimes(this.now()).some(runtime => runtime.online && runtime.actor === grant.runtime
+    if (!policy || !grant || (project.auto_worktree && !project.workdir)) return { origin };
+    if (!this.store.runtimes(this.now()).some(runtime => runtime.online && runtime.actor === grant.runtime
       && runtime.registration.engines.some(engine => engine.name + "@" + runtime.registration.name === grant.target))) return { origin };
     const used = this.store.db.query<{ jobs: number; minutes: number; gpu_minutes: number }, [string]>(
       "SELECT count(*) jobs,COALESCE(sum(coalesce(settled_minutes,minutes)),0) minutes,COALESCE(sum(coalesce(settled_gpu_minutes,gpu_minutes)),0) gpu_minutes FROM work_helper_runs WHERE root=?"
