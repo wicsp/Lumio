@@ -415,10 +415,14 @@ export class Executor {
       let result: { unknown?: boolean; interrupted?: boolean; exit_code?: number; signal?: string; error?: string } = {};
       try { result = JSON.parse(await readFile(completion, "utf8")); } catch { result.error = msg("executor.program_did_not_provide_exit_status"); }
       await rm(completion, { force: true });
-      const ok = !placeholder.reason && !result.unknown && !outputError && result.exit_code === 0;
+      const engineError = parser?.piFailure === "connection" ? msg("executor.pi_connection_failed")
+        : parser?.piFailure === "model" ? msg("executor.pi_model_failed") : undefined;
+      const ok = !placeholder.reason && !result.unknown && !outputError && !engineError && result.exit_code === 0;
       const stopped = result.unknown || placeholder.forced ? "unknown" : placeholder.reason === "cancelled" ? "cancelled" : undefined;
       const { unknown: _unconfirmed, interrupted: _interrupted, ...exit } = result;
-      const problem = placeholder.reason === "timeout" ? { error: "timeout" } : outputError ? { error: msg("executor.could_not_write_log") } : {};
+      const problem = placeholder.reason === "timeout" ? { error: "timeout" }
+        : outputError ? { error: msg("executor.could_not_write_log") }
+        : engineError && !stopped && !result.error ? { error: engineError } : {};
       if (!agent) {
         await finish({ job: spec.id, lease: spec.lease, started, finished: new Date().toISOString(), ...exit, report, log,
           status: stopped ?? (ok ? "done" : "failed"), ...problem });

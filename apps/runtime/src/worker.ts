@@ -128,7 +128,7 @@ export async function runWorker() {
   } : undefined;
   const result = await execute(capture);
   output.push(Buffer.alloc(0), true);
-  if (result.exit_code !== 0 || result.interrupted || !run.hooks.after || !hookReportFile) { complete(result); return; }
+  if (result.exit_code !== 0 || result.interrupted || output.piFailure || !run.hooks.after || !hookReportFile) { complete(result); return; }
 
   let lastMessage: string | undefined;
   try { if (lastMessageFile) lastMessage = readFileSync(lastMessageFile, "utf8"); } catch { /* Other engines use stdout. */ }
