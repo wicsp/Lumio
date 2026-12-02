@@ -11,7 +11,7 @@ import { errorText, type Client, type HubExtras } from "../api.ts";
 import { executionGroups, type ExecutionGroup } from "../execution-groups.ts";
 import { attentionCard, attentionFor } from "../attention-card.ts";
 import { formatTime, routineStatusCommand } from "../commands.ts";
-import { clear, empty, failure, h, icon, loading, openDialog, openMenu, placeholder, statusIcon, toast } from "../dom.ts";
+import { clear, empty, failure, h, icon, loading, onDetailInput, openDialog, openMenu, placeholder, statusIcon, toast } from "../dom.ts";
 import { ago, jobSubtitle, jobTitle } from "../format.ts";
 import { JOB_LABELS } from "../labels.ts";
 import { listKeys, markSelected } from "../list-keys.ts";
@@ -52,7 +52,9 @@ export class ExecutionPane {
   private cancellationRequested = new Set<string>();
   private unbindKeys: () => void;
 
-  constructor(private root: HTMLElement, private client: Client, private hub: HubExtras, initialJob: string | undefined, private navigate: Navigate, private changed: () => void = () => {}) {
+  constructor(private root: HTMLElement, private client: Client, private hub: HubExtras, initialJob: string | undefined, private navigate: Navigate,
+    private changed: () => void = () => {}, private onReadSubject?: (id: string) => void) {
+    onDetailInput(this.detail, () => this.markJobRead());
     const seg = h("div", { class: "segmented", role: "group", "aria-label": t("Execution view") });
     for (const [mode, label] of [["jobs", t("Runs")], ["routines", t("Routine")], ["devices", t("Devices")]] as const) {
       const button = h("button", { type: "button", "aria-pressed": String(mode === this.mode), onclick: () => this.switchMode(mode) }, label);
@@ -214,15 +216,19 @@ export class ExecutionPane {
 
   // ───────────── 运行详情 ─────────────
 
+  private markJobRead(): void {
+    if (!this.active || this.root.hidden || document.visibilityState === "hidden" || this.mode !== "jobs") return;
+    if (this.currentJob && this.currentJob.spec.id === this.selected) this.onReadSubject?.(this.currentJob.spec.id);
+  }
+
   private async openJob(id: string, quiet = false): Promise<void> {
     const generation = ++this.detailGeneration;
     this.selected = id; markSelected(this.list, id);
     this.split.classList.add("has-detail");
-    if (!quiet) clear(this.detail, loading());
+    if (!quiet) { this.currentJob = undefined; clear(this.detail, loading()); }
     try {
       const job = await this.client.job(id);
       if (!this.active || generation !== this.detailGeneration) return;
-      this.currentJob = job;
       if (!quiet) observeAction(this.root, "run-history", "opened");
       const report = h("div", { class: "markdown" });
       report.innerHTML = renderMarkdown(job.result?.report ?? "");
@@ -281,7 +287,13 @@ export class ExecutionPane {
 
       clear(this.detail, h("div", { class: "detail" },
         h("div", { class: "detail-crumbs" },
-          h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Back to list"), "data-pad-back": true, onclick: () => { this.selected = undefined; markSelected(this.list, undefined); this.showPlaceholder(); } }, icon("back")),
+          h("button", { type: "button", class: "icon-btn mobile-only", "aria-label": t("Back to list"), "data-pad-back": true, onclick: () => {
+            this.detailGeneration++;
+            this.selected = undefined;
+            this.currentJob = undefined;
+            markSelected(this.list, undefined);
+            this.showPlaceholder();
+          } }, icon("back")),
           task ? h("button", { type: "button", onclick: () => this.navigate("work", task) }, icon("work"), t("View task")) : h("span", {}, job.spec.source?.routine ? t("Routine") : t("Standalone run")),
           h("div", { class: "detail-actions" },
             routine && job.result && h("button", { type: "button", class: "btn btn-small",
@@ -300,9 +312,14 @@ export class ExecutionPane {
         jobActivityPanel(this.client, job.spec.id, job.spec.workdir, job.spec.run.kind === "agent" ? job.spec.run.engine : t("Command")),
         reportSection,
         h("section", { class: "section" }, h("div", { class: "section-head" }, h("h3", {}, t("Files and logs")), h("div", { class: "detail-actions" }, h("label", { class: "check" }, includePrivate, t("Include private files")))), artifacts)));
+      this.currentJob = job;
+      if (!quiet) this.markJobRead();
       void readArtifacts();
     } catch (cause) {
-      if (this.active && generation === this.detailGeneration) clear(this.detail, failure(errorText(cause)));
+      if (this.active && generation === this.detailGeneration) {
+        this.currentJob = undefined;
+        clear(this.detail, failure(errorText(cause)));
+      }
     }
   }
 

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { ExecutionOverview, type Job, JobAttention, NativeAction, NativeApproval, Notice, Proposal, WorkAttention, WorkCommandRequest, WorkTask } from "@lumio/schema";
+import { ExecutionOverview, Job, JobAttention, NativeAction, NativeApproval, Notice, NoticeCommand, NoticeList, NoticeListArgs, Proposal, WorkAttention, WorkCommandRequest, WorkTask } from "@lumio/schema";
 import { attentionCard, type AttentionContext } from "../../src/client/attention-card.ts";
 import { questionChoices } from "../../src/client/answer-choices.ts";
 import { LiveData } from "../../src/client/live-data.ts";
 import { setLang } from "../../src/client/i18n.ts";
+import { ExecutionPane } from "../../src/client/panes/execution.ts";
 import { needsYouCount, OverviewPane } from "../../src/client/panes/overview.ts";
 import { MainDock } from "../../src/client/main-dock.ts";
 import { NativeSessionPanel } from "../../src/client/native-session.ts";
@@ -28,7 +29,9 @@ class ElementStub extends EventTarget {
     this.attrs[key] = value;
     if (key === "disabled") this.disabled = true;
     if (key === "checked") this.checked = true;
+    if (key === "data-pad-row") this.dataset.padRow = value;
   }
+  removeAttribute(key: string): void { delete this.attrs[key]; }
   hasAttribute(key: string): boolean { return key in this.attrs; }
   toggleAttribute(key: string, on: boolean): void { if (on) this.attrs[key] = ""; else delete this.attrs[key]; }
   append(...children: (ElementStub | string)[]): void {
@@ -43,12 +46,15 @@ class ElementStub extends EventTarget {
   }
   contains(node: ElementStub): boolean { return node === this || this.children.some(child => child instanceof ElementStub && child.contains(node)); }
   querySelectorAll(selector: string): ElementStub[] {
-    if (selector !== "button:enabled, input:enabled") return [];
+    if (selector !== "button:enabled, input:enabled" && selector !== "button") return [];
+    const matches = (child: ElementStub) => selector === "button" ? child.tag === "button" : ["button", "input"].includes(child.tag) && !child.disabled;
     return this.children.flatMap(child => child instanceof ElementStub
-      ? [...(["button", "input"].includes(child.tag) && !child.disabled ? [child] : []), ...child.querySelectorAll(selector)] : []);
+      ? [...(matches(child) ? [child] : []), ...child.querySelectorAll(selector)] : []);
   }
-  querySelector(): undefined { return undefined; }
-  focus(): void {}
+  querySelector(selector: string): ElementStub | undefined {
+    if (selector === ".today-title" || selector === ".notice-mark-all") return this.find(node => node.className.split(" ").includes(selector.slice(1)));
+  }
+  focus(): void { Object.defineProperty(document, "activeElement", { configurable: true, value: this }); }
   remove(): void {
     if (!this.parent) return;
     const index = this.parent.children.indexOf(this);
@@ -445,6 +451,114 @@ test("Today renders independent sections without waiting for slow requests or re
   await sidebar;
   expect(workReads).toBe(1); expect(overviewReads).toBe(1);
   pane.dispose();
+});
+
+function syntheticNotice(number: number, level: Notice["level"] = "digest"): Notice {
+  return Notice.parse({ id: "ntc_" + String(number).padStart(26, "0"), owner: `act_${suffix}`,
+    source: "exploration", event: `synthetic-notice-${number}`, level, graded: { by: "rule" },
+    title: `Synthetic reminder ${number}`, created: "2026-11-17T00:00:00Z" });
+}
+
+function todayReminders(notices: Notice[]) {
+  const unread = new Map(notices.map(notice => [notice.id, notice]));
+  const writes: string[][] = [];
+  const client = {
+    workTasks: async () => [], workProjects: async () => [], executionOverview: emptyOverview,
+    proposals: async () => [], jobAttention: async () => [],
+    notices: async (input: Partial<NoticeListArgs>) => {
+      const { limit } = NoticeListArgs.parse(input);
+      const visible = [...unread.values()].filter(notice => notice.level !== "silent");
+      return NoticeList.parse({ notices: visible.slice(0, limit), unread: visible.length });
+    },
+    async readNotices(request_id: string, ids: string[]) {
+      const command = NoticeCommand.parse({ request_id, op: "read", notices: ids });
+      writes.push(command.notices);
+      for (const id of ids) unread.delete(id);
+      return { updated: ids };
+    },
+  };
+  const hub = { attention: async () => [] };
+  const live = new LiveData(client, hub);
+  const owner = new ElementStub("div");
+  const pane = new OverviewPane(owner as unknown as HTMLElement, client as never, hub as never, () => {}, "Synthetic", () => live.invalidate(), live);
+  return { owner, pane, unread, writes, client, row: (id: string) => owner.find(node => node.dataset.padRow === id) };
+}
+
+test("marking a focused Today reminder removes it after the write and focuses the next row", async () => {
+  const [first, second] = [syntheticNotice(1), syntheticNotice(2)];
+  const f = todayReminders([first, second]);
+  try {
+    await settle();
+    const row = f.row(first.id)!;
+    row.focus();
+    row.click();
+    await Bun.sleep(0);
+    expect(f.writes).toEqual([[first.id]]);
+    expect(f.row(first.id)).toBeUndefined();
+    expect(document.activeElement).toBe(f.row(second.id) as unknown as HTMLElement);
+  } finally { f.pane.dispose(); }
+});
+
+test("marking all read drains multiple batches and moves focus when Today has no remaining reminders", async () => {
+  const notices = Array.from({ length: 101 }, (_, index) => syntheticNotice(index + 1));
+  const important = syntheticNotice(102, "important"), silent = syntheticNotice(103, "silent");
+  const f = todayReminders([...notices, important, silent]);
+  try {
+    await settle();
+    const all = button(f.owner, "Mark all read")!;
+    all.focus();
+    all.click();
+    all.click();
+    await Bun.sleep(0);
+    expect(f.writes.map(ids => ids.length)).toEqual([100, 2]);
+    expect(f.writes.flat()).toEqual([...notices, important].map(notice => notice.id));
+    expect([...f.unread.keys()]).toEqual([silent.id]);
+    expect(button(f.owner, "Mark all read")).toBeUndefined();
+    expect(document.activeElement).toBe(f.owner.querySelector(".today-title") as unknown as HTMLElement);
+  } finally { f.pane.dispose(); }
+});
+
+test("a run is acknowledged only after rendering or interacting with its current, visible detail", async () => {
+  const first = Job.parse({ spec: { protocol_version: 2, id: `job_${suffix}`, runtime: `act_${suffix}`, lease: "synthetic-lease-value",
+    run: { kind: "agent", engine: "codex", prompt: "Synthetic run" }, workdir: "~/synthetic", timeout_seconds: 60,
+    created: "2026-11-17T00:00:00Z" }, status: "done" });
+  const second = Job.parse({ ...first, spec: { ...first.spec, id: `job_${suffix.slice(0, -1)}1` } });
+  const reads: string[] = [];
+  const root = new ElementStub("div");
+  const detail = new ElementStub("section");
+  const loading = Promise.withResolvers<Job>();
+  let job = loading.promise;
+  const pane = Object.assign(Object.create(ExecutionPane.prototype), {
+    root, detail, active: true, mode: "jobs", detailGeneration: 0, list: new ElementStub("div"), split: new ElementStub("div"),
+    taskTitles: [], runtimeName: () => "Synthetic runtime", cancellationRequested: new Set(),
+    client: { job: () => job, jobArtifacts: async () => [] },
+    onReadSubject: (id: string) => reads.push(id),
+  }) as { openJob(id: string, quiet?: boolean): Promise<void>; markJobRead(): void };
+
+  const opening = pane.openJob(first.spec.id);
+  pane.markJobRead();
+  expect(reads).toEqual([]);
+  loading.resolve(first);
+  await opening;
+  expect(reads.splice(0)).toEqual([first.spec.id]);
+  await pane.openJob(first.spec.id, true);
+  expect(reads).toEqual([]);
+  pane.markJobRead();
+  expect(reads.splice(0)).toEqual([first.spec.id]);
+  root.hidden = true;
+  pane.markJobRead();
+  expect(reads).toEqual([]);
+  root.hidden = false;
+  const overdue = Promise.withResolvers<Job>();
+  job = overdue.promise;
+  const previous = pane.openJob(first.spec.id);
+  pane.markJobRead();
+  expect(reads).toEqual([]);
+  job = Promise.resolve(second);
+  await pane.openJob(second.spec.id);
+  overdue.resolve(first);
+  await previous;
+  expect(reads).toEqual([second.spec.id]);
 });
 
 test("Today and its badge exclude task decisions until the prerequisites are resolved", async () => {

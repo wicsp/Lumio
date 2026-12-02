@@ -27,6 +27,7 @@ type Personal = Awaited<ReturnType<NonNullable<HubExtras["personalView"]>>>;
 type Region = "header" | "tasks" | "needs" | "notices" | "personal" | "activity" | "projects";
 
 const LIVE = ["queued", "assigned", "running"];
+const NOTICE_READ_BATCH = 100;
 
 
 function overviewTitle(run: ExecutionOverviewItem, tasks: WorkTask[]): string {
@@ -47,6 +48,7 @@ export class OverviewPane {
   private decisionFilter = "";
   private expanded = new Set<string>();
   private live: LiveData;
+  private markingAllRead = false;
 
   constructor(owner: HTMLElement, private client: Client, private hub: HubExtras, private navigate: Navigate, private name: string, private changed: () => void = () => {}, live?: LiveData) {
     this.live = live ?? new LiveData(client, hub);
@@ -70,7 +72,7 @@ export class OverviewPane {
     const date = new Intl.DateTimeFormat(locale(), { month: "long", day: "numeric", weekday: "long" }).format(now);
     return h("header", { class: "today-head" },
       h("div", { class: "today-head-text" },
-        h("h1", { class: "today-title" }, t("Today")),
+        h("h1", { class: "today-title", tabindex: "-1" }, t("Today")),
         h("time", { class: "today-date", datetime: new Intl.DateTimeFormat("sv-SE", { dateStyle: "short" }).format(now) }, date)),
       h("div", { class: "today-actions" },
         h("button", { type: "button", class: "btn btn-small", title: t("Save source"), "aria-label": t("Save source"), onclick: () => this.navigate("inbox", undefined, "capture") }, icon("inbox"), h("span", {}, t("Save source"))),
@@ -118,7 +120,7 @@ export class OverviewPane {
         if (current()) this.renderAttention(result, tasks);
       }),
       read.notices.then(notices => {
-        if (current()) this.draw("notices", notices, () => [notices.status === "fulfilled" ? this.pending(pendingNotices(notices.value)) : null]);
+        if (current() && notices.status === "fulfilled") this.renderPending(pendingNotices(notices.value));
       }),
       personal.then(value => {
         if (current()) this.draw("personal", [value?.events, value?.todos, value?.sync_ok, value?.timezone, new Date().toDateString()], () => [this.personal(value)]);
@@ -199,20 +201,61 @@ export class OverviewPane {
           ? h("p", { class: "today-empty" }, t("No personal events or to-dos due today.")) : null));
   }
 
+  private renderPending(notices: Notice[]): void {
+    const region = this.regions.get("notices")!;
+    const signature = JSON.stringify(notices);
+    if (region.signature === signature) return;
+    const focused = document.activeElement as HTMLElement | null;
+    const index = focused && region.element.contains(focused)
+      ? Array.from(region.element.querySelectorAll("button")).indexOf(focused as HTMLButtonElement) : -1;
+    clear(region.element, notices.length ? this.pending(notices) : null);
+    region.signature = signature;
+    if (index < 0) return;
+    const buttons = Array.from(region.element.querySelectorAll("button"));
+    const next = buttons.find(button => button.dataset.padRow === focused?.dataset.padRow)
+      ?? buttons[Math.min(index, buttons.length - 1)] ?? this.body.querySelector<HTMLElement>(".today-title");
+    next?.focus({ preventScroll: true });
+  }
+
+  private async updateNoticeReads(write: () => Promise<void>): Promise<void> {
+    try { await write(); }
+    catch (cause) { if (this.active) toast(errorText(cause), "error"); }
+    finally {
+      if (this.active) { this.changed(); void this.load(); }
+    }
+  }
+
+  private async markAllRead(button: HTMLButtonElement): Promise<void> {
+    if (this.markingAllRead) return;
+    this.markingAllRead = true;
+    button.setAttribute("aria-disabled", "true");
+    await this.updateNoticeReads(async () => {
+      try {
+        while (this.active) {
+          const { notices } = await this.client.notices({ unread: true, limit: NOTICE_READ_BATCH });
+          if (!this.active || !notices.length) break;
+          await this.client.readNotices(newRequestId("notice"), notices.map(notice => notice.id));
+        }
+      } finally {
+        this.markingAllRead = false;
+        this.regions.get("notices")?.element.querySelector(".notice-mark-all")?.removeAttribute("aria-disabled");
+      }
+    });
+  }
+
   /** 待处理（ADR 0059 第 4 节）：后台预读与提醒里还没看的；点开对象即标为已读。 */
-  private pending(notices: Notice[]): HTMLElement | null {
-    if (!notices.length) return null;
-    const read = async (ids: string[]) => {
-      try { await this.client.readNotices(newRequestId("notice"), ids); this.changed(); void this.load(); }
-      catch (cause) { toast(errorText(cause), "error"); }
-    };
+  private pending(notices: Notice[]): HTMLElement {
     const rows = h("div", { class: "today-rows" }, ...notices.map(notice => h("button", { type: "button", class: "today-row notice-row", "data-pad-row": notice.id,
-      onclick: () => { void read([notice.id]); if (notice.subject) void openResource(this.client, this.navigate, notice.subject.id); } },
+      onclick: () => {
+        void this.updateNoticeReads(async () => { await this.client.readNotices(newRequestId("notice"), [notice.id]); });
+        if (notice.subject) void openResource(this.client, this.navigate, notice.subject.id);
+      } },
       icon(notice.source === "watchdog" ? "alert" : notice.source === "exploration" ? "knowledge" : "bell"),
       h("span", { class: "row-main" }, h("span", { class: "row-title" }, noticeTitle(notice)),
         notice.summary && h("span", { class: "row-sub" }, noticePreview(notice.summary))),
       h("span", { class: "row-time" }, ago(notice.created)))));
-    const all = h("button", { type: "button", class: "text-btn", onclick: () => void read(notices.map(notice => notice.id)) }, t("Mark all read"));
+    const all = h("button", { type: "button", class: "text-btn notice-mark-all", "aria-disabled": this.markingAllRead ? "true" : undefined,
+      onclick: event => void this.markAllRead(event.currentTarget as HTMLButtonElement) }, t("Mark all read"));
     return h("section", { class: "today-section", "data-pad-region": "pending" },
       h("header", { class: "today-section-head" }, h("h2", {}, t("To look at")), h("span", { class: "count" }, notices.length), all),
       h("div", { class: "today-card" }, rows));
