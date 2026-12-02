@@ -32,7 +32,8 @@ export class InboxFiles {
     this.options = { stateDir: config.stateDir };
   }
 
-  async prepare(capture: Capture, extracted: Extracted, id: string, now: Date, provenance?: Pick<OriginalFrontmatter, "glance" | "captured">): Promise<CapturePlan> {
+  async prepare(capture: Capture, extracted: Extracted, id: string, now: Date,
+    provenance?: Pick<OriginalFrontmatter, "glance" | "captured">, title = extracted.note.title): Promise<CapturePlan> {
     const note = extracted.note, captured = now.toISOString();
     const extraction = { body: extracted.body, extractor: extracted.extractor, lang: extracted.lang, captured, ...provenance };
     if (capture.entity?.id && capture.original) {
@@ -42,7 +43,12 @@ export class InboxFiles {
     }
     const originalPath = (entity: NoteRef) => `${VAULT_LAYOUT.originals}/${aiNoteFileName(entity.title, entity.id!)}.md`;
     const kind = note.kind === "idea" ? "web" : note.kind;
-    const template = withLanguage("zh", () => knowledgeTemplate({ kind, locale: "zh" }, msg)).body;
+    const template = withLanguage("zh", () => {
+      const body = knowledgeTemplate({ kind, locale: "zh" }, msg).body;
+      if (!capture.url || !extracted.sourceTitle) return body;
+      const originalTitle = extracted.sourceTitle.replace(/\s+/g, " ").trim().replace(/[\\`*{}\[\]()#+\-.!_$|>【】]/g, "\\$&");
+      return `**${msg("inbox.original_title")}** ${originalTitle}\n\n${body}`;
+    });
     const status = capture.triage && capture.triage !== "discard" ? capture.triage : "to-read";
     const context = { now, tz: "UTC", newId: () => id };
     if (note.kind === "paper") {
@@ -55,7 +61,7 @@ export class InboxFiles {
       }
       for (const suffix of ["", ..."bcdefghijklmnopqrstuvwxyz"]) {
         const rendered = renderKnowledgeNote({ request_id: capture.id, note: { ...note, url: undefined }, body: template }, context, suffix);
-        const metadata = Paper.parse({ ...rendered.result.metadata, status, url: capture.url });
+        const metadata = Paper.parse({ ...rendered.result.metadata, title, status, url: capture.url });
         const entity = { id, path: rendered.relativePath, type: metadata.type, title: metadata.title, citekey: metadata.citekey };
         try { await lstat(join(this.vault, entity.path)); }
         catch (cause) {
@@ -66,7 +72,7 @@ export class InboxFiles {
       }
       throw new CaptureFailure("extract_failed");
     }
-    const metadata = Source.parse({ id, type: "source", title: note.title, kind: capture.kind === "podcast" || capture.kind === "text" ? capture.kind : kind,
+    const metadata = Source.parse({ id, type: "source", title, kind: capture.kind === "podcast" || capture.kind === "text" ? capture.kind : kind,
       status, url: capture.url, site: "site" in note ? note.site : undefined, created: captured, updated: captured });
     const entity = { id, type: metadata.type, title: metadata.title, path: `${entityDirectory("source")}/${aiNoteFileName(metadata.title, id)}.md` };
     return { entity, original: originalPath(entity), extraction, entityBytes: render(metadata, template) };

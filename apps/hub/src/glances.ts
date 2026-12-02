@@ -269,10 +269,10 @@ export class Glances {
 
   private preparePage(page: NonNullable<GlanceCreate["page"]>, text: string, url: string) {
     try {
-      const result = extractPageContent({ format: page.format, body: text }, url);
+      const { sourceTitle, ...result } = extractPageContent({ format: page.format, body: text }, url);
       const bytes = Buffer.byteLength(result.body);
       if (!bytes || bytes > GLANCE_LIMITS.max_page_bytes || result.body.length > GLANCE_LIMITS.max_page_chars) return;
-      const title = (page.title ?? result.title)?.trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, "");
+      const title = (page.title ?? sourceTitle ?? result.title)?.trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, "");
       return { ...result, title: title || undefined, format: page.format, bytes, sha256: digest(result.body) };
     } catch { /* The existing screen capture remains usable when HTML extraction fails. */ }
   }

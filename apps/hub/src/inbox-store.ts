@@ -12,6 +12,7 @@ export interface StoredCapture {
   input: CaptureCreate;
   collectedContent?: CaptureContent;
   fromCollection?: true;
+  displayTitle?: string;
   plan?: CapturePlan;
   transcriptionJob?: string;
   cardId?: string;

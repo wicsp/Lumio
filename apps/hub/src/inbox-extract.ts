@@ -84,7 +84,8 @@ function htmlText(html: string, url?: string, paper = false, supplied = false) {
   const lang = doc.documentElement?.getAttribute("lang")?.trim();
   const fallback = doc.querySelector("article,main,[role=main]") ?? doc.body;
   const meta = (name: string) => doc.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? undefined;
-  const fallbackTitle = meta("citation_title") ?? doc.querySelector("title,h1")?.textContent ?? undefined;
+  const pageTitle = doc.querySelector("title")?.textContent ?? undefined;
+  const fallbackTitle = meta("citation_title") ?? pageTitle ?? doc.querySelector("h1")?.textContent ?? undefined;
   let body: string, title = fallbackTitle;
   if (paper || supplied) {
     // arXiv uses LaTeXML. Retain equations, figures and bibliography from the article.
@@ -101,7 +102,8 @@ function htmlText(html: string, url?: string, paper = false, supplied = false) {
     body = markdown(candidate, url);
     title = article?.title || fallbackTitle;
   }
-  return { body, title, lang: lang && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(lang) ? lang.toLowerCase() : undefined };
+  return { body, title, sourceTitle: titleOf(pageTitle ?? fallbackTitle ?? "") || undefined,
+    lang: lang && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(lang) ? lang.toLowerCase() : undefined };
 }
 
 type NoteInput = KnowledgeCreateRequest["note"];
@@ -110,6 +112,7 @@ export interface Extracted {
   body: string;
   extractor: string;
   lang?: string;
+  sourceTitle?: string;
 }
 
 const titleOf = (value: string) => value.replace(/\s+/g, " ").trim().slice(0, 500).replace(/[\uD800-\uDBFF]$/, "");
@@ -122,7 +125,7 @@ export function extractPageContent(content: CaptureContent, url?: string) {
       extractor: "page-html@1" as const,
     };
   }
-  return { body: content.body.trim(), title: undefined, lang: undefined, extractor: "pasted@1" as const };
+  return { body: content.body.trim(), title: undefined, sourceTitle: undefined, lang: undefined, extractor: "pasted@1" as const };
 }
 
 export async function extractCapture(
@@ -136,6 +139,7 @@ export async function extractCapture(
   }
   const supplied = content && extractPageContent(content, url);
   let body = supplied?.body ?? "", extractor: string = supplied?.extractor ?? "pasted@1", lang = supplied?.lang;
+  let sourceTitle = titleOf(title ?? "") || supplied?.sourceTitle;
   title ??= supplied?.title;
   if (kind === "paper") {
     const paperUrl = new URL(url!);
@@ -179,7 +183,7 @@ export async function extractCapture(
     return checked({
       note: { kind: "paper", title: titleOf(title ?? resolvedTitle) || resolvedTitle, authors, year, arxiv: arxivId, doi, venue,
         url, firstAuthorFamily, bibtex, tags: [] },
-      body, extractor, lang,
+      body, extractor, lang, sourceTitle: sourceTitle ?? titleOf(resolvedTitle),
     });
   }
   if (!content) {
@@ -191,12 +195,13 @@ export async function extractCapture(
     } else {
       const article = htmlText(response.body, response.url);
       ({ body, lang } = article);
+      sourceTitle ??= article.sourceTitle;
       title ??= article.title;
       extractor = "readability@1";
     }
   }
   return checked({ note: { kind: kind === "video" ? "video" : "web", title: titleOf(title ?? "") || titleFallback(body.split("\n")[0]!),
-    url, site: url ? new URL(url).hostname : undefined, tags: [] }, body, extractor, lang });
+    url, site: url ? new URL(url).hostname : undefined, tags: [] }, body, extractor, lang, sourceTitle });
 }
 
 function checked(extracted: Extracted): Extracted {
