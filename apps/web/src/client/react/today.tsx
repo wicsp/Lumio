@@ -29,23 +29,20 @@ export function Today() {
     <Button onClick={() => navigate("inbox", undefined, "capture")}><Icon name="inbox" />{t("Save source")}</Button>
     <Button primary onClick={() => navigate("work", "new-task")}><Icon name="plus" />{t("New task")}</Button>
   </>}>
-    <section className="rx-assistant-banner">
-      <div className="rx-banner-art" aria-hidden="true" />
-      <div className="rx-banner-title"><span className="rx-tile-icon"><Icon name="assistant" /></span><h2>{t("Ask the assistant")}</h2></div>
-      <form className="rx-compose" onSubmit={event => {
-        event.preventDefault();
-        if (!question.trim()) return;
-        navigate("assistant", undefined, "ask:" + question.trim());
-        setQuestion("");
-      }}>
-        <input value={question} aria-label={t("Message")} placeholder={t("Message")} onChange={event => setQuestion(event.target.value)} />
-        <Button primary type="submit" disabled={!question.trim()}><Icon name="send" />{t("Ask")}</Button>
-      </form>
-    </section>
+    <form className="rx-compose" onSubmit={event => {
+      event.preventDefault();
+      if (!question.trim()) return;
+      navigate("assistant", undefined, "ask:" + question.trim());
+      setQuestion("");
+    }}>
+      <Icon name="assistant" />
+      <input value={question} aria-label={t("Ask the assistant")} placeholder={t("Ask the assistant")} onChange={event => setQuestion(event.target.value)} />
+      <Button type="submit" disabled={!question.trim()}><Icon name="send" />{t("Ask")}</Button>
+    </form>
     {!snapshot && <Empty>{t("Gathering today's work…")}</Empty>}
     <div className="rx-columns">
       <div className="rx-stack">
-        <Group title={t("Needs you")} icon="alert" tone="warm" count={snapshot && !decisionError ? needsYouCount(snapshot) : undefined}>
+        <Group title={t("Needs you")} count={snapshot && !decisionError ? needsYouCount(snapshot) : undefined}>
           {decisionError?.status === "rejected" && <p role="alert" className="rx-error">{errorText(decisionError.reason)}</p>}
           {liveRequests.map(item => <RouteLink key={item.job} section="execution" id={item.job} navigate={navigate} icon="execution">
             {t(item.kind === "question" ? "Agent has a question" : "Waiting for your approval")}
@@ -58,7 +55,7 @@ export function Today() {
             icon="execution" secondary={item.preview}>{item.label || JOB_LABELS[item.status]}</RouteLink>)}
           {snapshot && !decisions.length && !liveRequests.length && !approvals.length && !runs?.standalone_attention.total && !decisionError && <Empty>{t("Nothing needs your attention.")}</Empty>}
         </Group>
-        <Group title={t("Ready to start")} icon="work" count={snapshot?.tasks.status === "fulfilled" ? tasks.length : undefined}>
+        <Group title={t("Ready to start")} count={snapshot?.tasks.status === "fulfilled" ? tasks.length : undefined}>
           {tasks.slice(0, 8).map(task => <RouteLink key={task.id} section="work" id={task.id} navigate={navigate}
             badge={dueLabel(task.due)?.text} icon="work">{task.title}</RouteLink>)}
           {snapshot?.tasks.status === "rejected" && <p role="alert" className="rx-error">{errorText(snapshot.tasks.reason)}</p>}
@@ -66,12 +63,12 @@ export function Today() {
         </Group>
       </div>
       <div className="rx-stack">
-        <Group title={t("Agent activity")} icon="execution" tone="green" count={runs?.execution_count}>
+        <Group title={t("Agent activity")} count={runs?.execution_count}>
           {runs?.activity.map(item => <RouteLink key={item.id} section="execution" id={item.id} navigate={navigate}
             icon="execution" secondary={JOB_LABELS[item.status]}>{item.label || t("Agent run")}</RouteLink>)}
           {runs && !runs.activity.length && <Empty>{t("No current agent activity.")}</Empty>}
         </Group>
-        <Group title={t("To look at")} icon="bell" count={snapshot?.notices.status === "fulfilled" ? notices.length : undefined} actions={!!notices.length && <Button disabled={reading.busy} onClick={() => void reading.run(async () => {
+        <Group title={t("To look at")} count={snapshot?.notices.status === "fulfilled" ? notices.length : undefined} actions={!!notices.length && <Button disabled={reading.busy} onClick={() => void reading.run(async () => {
           while (!session.signal.aborted) {
             const { notices: unread } = await session.client.notices({ unread: true, limit: 100 });
             if (!unread.length) break;
