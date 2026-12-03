@@ -42,9 +42,16 @@ test("overview counts all current jobs and pages standalone issues without trans
   expect(next.items.map(row => row.id)).toEqual([14, 13, 12, 11, 10].map(n => id("job", n)));
   expect(next.total).toBe(26);
   expect(next.next_before).toBeUndefined();
-  const withoutBackground = ExecutionOverview.parse(store.overview({ ...turns, background: [id("job", 56), id("job", 10)] }));
-  expect(withoutBackground.execution_count).toBe(28);
-  expect(withoutBackground.standalone_attention.total).toBe(24);
-  expect(withoutBackground.standalone_attention.items.some(row => row.id === id("job", 56))).toBe(false);
+  const activeBackground = add(57, "running");
+  const filtered = ExecutionOverview.parse(store.overview({
+    ...turns, background: [activeBackground, id("job", 56), id("job", 54), id("job", 10)],
+  }));
+  expect(filtered.activity.map(row => row.id)).toEqual([
+    activeBackground, missing, parallel, id("job", 53), id("job", 52),
+  ]);
+  expect(filtered.activity_live_count).toBe(3);
+  expect(filtered.execution_count).toBe(29);
+  expect(filtered.standalone_attention.total).toBe(24);
+  expect(filtered.standalone_attention.items.some(row => row.id === id("job", 56))).toBe(false);
   expect(store.overview(turns, id("job", 999))).toBeUndefined();
 });

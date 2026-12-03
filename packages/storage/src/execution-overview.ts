@@ -24,20 +24,21 @@ export function readExecutionOverview(db: Database, turns: OverviewTurns, before
   ).get(before);
   if (before && !cursor) return undefined;
 
-  const activity = db.query<{ id: string; live_count: number }, [string, string]>(`
+  const background = JSON.stringify(turns.background ?? []);
+  const activity = db.query<{ id: string; live_count: number }, { $background: string; $current: string; $visible: string }>(`
     WITH metadata AS MATERIALIZED (
       SELECT id, ${sourceTask} AS task, ${live} AS live, ${created} AS time FROM jobs INDEXED BY jobs_overview
     ), candidates AS (
       SELECT id, live, time,
         row_number() OVER (PARTITION BY coalesce(task, id) ORDER BY live DESC, time DESC, id DESC) AS priority
-      FROM metadata WHERE task IS NULL OR id IN (SELECT value FROM json_each(?))
-        OR (live AND task NOT IN (SELECT value FROM json_each(?)))
+      FROM metadata WHERE (live OR id NOT IN (SELECT value FROM json_each($background)))
+        AND (task IS NULL OR id IN (SELECT value FROM json_each($current))
+          OR (live AND task NOT IN (SELECT value FROM json_each($visible))))
     )
     SELECT id, sum(live) OVER () AS live_count FROM candidates WHERE priority = 1
     ORDER BY live DESC, time DESC, id DESC LIMIT 5
-  `).all(JSON.stringify(turns.current), JSON.stringify(turns.visible));
+  `).all({ $background: background, $current: JSON.stringify(turns.current), $visible: JSON.stringify(turns.visible) });
 
-  const background = JSON.stringify(turns.background ?? []);
   const counts = db.query<{ execution: number; attention: number }, { $background: string; $needs: string }>(`
     SELECT count(*) FILTER (WHERE ${live} OR (${standalone}) OR id IN (SELECT value FROM json_each($needs))) AS execution,
       count(*) FILTER (WHERE ${standalone}) AS attention
