@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AIConnection, AssistantEvent, AssistantMain, Capture, CaptureCreate, CaptureCreateResult, DecisionGateBinding,
-  Job, JobResult, NoticeCommand, NoticeCommandResult, NoticeList, ResourceRef, RuntimeRegistration, TYPESAFE_JEV_BASE_URL,
-  WorkCommandRequest, WorkCommandResult, WorkTaskDetail, type AssistantModelRequest, type NoticeLevel,
+  Job, JobResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, NoteDetail, NoticeCommand, NoticeCommandResult, NoticeList,
+  ResourceRef, RuntimeRegistration, TYPESAFE_JEV_BASE_URL, WorkCommandRequest, WorkCommandResult, WorkTaskDetail,
+  toolName, type AssistantModelRequest, type NoticeLevel,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
 import { startHub } from "../src/server.ts";
@@ -18,6 +19,9 @@ const privateNote = ResourceRef.parse({ module: "knowledge", id: "ast_0000000000
 async function fixture(options: Parameters<typeof startHub>[1] = {}) {
   const dir = await mkdtemp(join(tmpdir(), "lumio-a1-7-")), vault = join(dir, "vault");
   await cp(new URL("../../../fixtures/k4-ai-notes", import.meta.url), vault, { recursive: true });
+  const papers = join(vault, "library", "papers");
+  await mkdir(papers, { recursive: true });
+  await cp(new URL("../../../fixtures/query-vault/library/papers/Alpha_2024_Paper.md", import.meta.url), join(papers, "Alpha_2024_Paper.md"));
   const config = { ...readConfig({
     HOME: dir, LUMIO_STATE_DIR: join(dir, "state"), LUMIO_VAULT: vault, LUMIO_PUBLIC_URL: "https://hub.example.test",
   }), port: 0, localRuntime: "server" };
@@ -29,7 +33,9 @@ async function fixture(options: Parameters<typeof startHub>[1] = {}) {
   };
   const owner = credential("owner"), agent = credential("agent", "agent"), runtime = credential("server", "runtime");
   hub.store.registerRuntime(runtime.actor.id, RuntimeRegistration.parse({
-    protocol_version: 2, name: "server", engines: [{ name: "pi", version: "synthetic", sandbox: "none" }], tags: [], max_concurrent: 2,
+    protocol_version: 2, name: "server", engines: [
+      { name: "pi", version: "synthetic", sandbox: "none" }, { name: "codex", version: "synthetic", sandbox: "os" },
+    ], tags: [], max_concurrent: 2,
   }), new Date());
   const api = (path: string, method = "GET", body?: unknown, token = owner.token, accept = "application/json") =>
     fetch(new URL(path, hub.server.url), { method,
@@ -79,6 +85,104 @@ async function stream(response: Response) {
   expect(response.status).toBe(200);
   return (await response.text()).trim().split("\n").map(line => AssistantEvent.parse(JSON.parse(line)));
 }
+
+test("delegated article research is saved by the Job and reopened when discussion returns to the article", async () => {
+  const paper = ResourceRef.parse({ module: "knowledge", id: "pap_00000000000000000000000001" });
+  const description = "Research the paper's indexing method. Deliver the full findings as an AI Note via lumio ai-note create, verify with lumio show and link it in the round report.";
+  const reportBody = "## Finding\nThe fixture describes research indexing; it supplies no performance measurements.";
+  let proposal = "", task = "", jobId = "", noteId = "", followUp = false, step = 0;
+  const call = (name: string, args: Record<string, unknown>) => ({ content: "", tool_calls: [{ id: randomUUID(), name: toolName(name), args }] });
+  const f = await fixture({ assistantModel: { async complete(input) {
+    const last = input.messages.at(-1)!;
+    if (followUp) {
+      switch (step++) {
+        case 0: return call("knowledge.note.links", { ref: paper.id });
+        case 1:
+          expect(last.content).toContain(task);
+          return call("work.task.show", { task });
+        case 2:
+          expect(last.content).toContain(jobId);
+          return call("execution.job.show", { job: jobId });
+        case 3:
+          expect(JSON.parse(last.content).item.ai_note).toBe(noteId);
+          return call("knowledge.note.show", { ref: noteId });
+        case 4:
+          expect(JSON.parse(last.content).item.body).toContain("no performance measurements");
+          return call("ui.navigate", { section: "knowledge", target: { module: "knowledge", id: noteId } });
+        default: return { content: "The report found no performance measurements.", tool_calls: [] };
+      }
+    }
+    switch (step++) {
+      case 0:
+        expect(input.tools.find(tool => tool.name === toolName("work.task.create"))?.description).toContain("lumio ai-note create");
+        return call("execution.target.list", { online: true });
+      case 1:
+        expect(last.content).toContain("codex@server");
+        return call("work.task.create", { title: "Research English Index Paper", description, references: [paper] });
+      case 2: {
+        const created = WorkCommandResult.parse(JSON.parse(last.content));
+        if (created.kind !== "task") throw new Error("Expected a task");
+        task = created.task.id;
+        return call("work.task.dispatch", { task, expected_revision: created.task.revision, to: "codex@server" });
+      }
+      default: {
+        const submitted = WorkCommandResult.parse(JSON.parse(last.content));
+        if (submitted.kind !== "proposal") throw new Error("Expected a proposal");
+        proposal = submitted.proposal;
+        return { content: "Codex delegation awaits approval.", tool_calls: [] };
+      }
+    }
+  } } });
+  try {
+    const conversation = await f.ensure();
+    const chat = (message: string) => f.api("/v2/assistant/chat", "POST", {
+      request_id: randomUUID(), conversation, message, focus: { section: "knowledge", primary: paper },
+    }, f.owner.token, "application/x-ndjson").then(stream);
+    await chat("Have my local Codex research this paper, save the full result in my knowledge base, and give me a short update.");
+    expect((await f.detail(task)).executions).toHaveLength(0);
+    expect((await f.api(`/v2/approval/proposals/${proposal}/accept`, "POST", {})).status).toBe(200);
+    jobId = (await f.detail(task)).executions[0]!.job;
+    const job = Job.parse(await (await f.api(`/v2/execution/jobs/${jobId}`)).json());
+    expect(job.spec.run).toMatchObject({ kind: "agent", engine: "codex", prompt: expect.stringContaining(description) });
+    expect((await f.api("/v1/runtime/ack", "POST", { accepted: [jobId] }, f.runtime.token)).status).toBe(200);
+    const token = f.hub.store.issueJobAccess(job.spec, new Date())!.token;
+    const noteCommand = KnowledgeAiNoteCommand.parse({ request_id: randomUUID(), operation: { op: "knowledge.ainote.create", args: {
+      title: "English Index Paper research", body: reportBody, derived_from: [task, paper.id],
+    } } });
+    const written = await f.api("/v2/knowledge/ai-note-commands", "POST", noteCommand, token);
+    expect(written.status).toBe(201);
+    const { note } = KnowledgeAiNoteResult.parse(await written.json());
+    noteId = note.id!;
+    const readBack = NoteDetail.parse(await (await f.api(`/v2/knowledge/notes/${noteId}`, "GET", undefined, token)).json());
+    expect(readBack.frontmatter.derived_from).toEqual([task, paper.id, jobId]);
+    expect(readBack.body).toContain(reportBody);
+
+    const oldNote = "[Background digest](lumio:ain_00000000000000000000000001)";
+    const brief = `The paper does not include performance measurements. ${oldNote} [Research report](lumio:${noteId})`;
+    expect((await (await f.result(job, brief)).submit()).status).toBe(200);
+    await f.hub.modules.notices.drain();
+    const notice = (await f.list()).notices.find(notice => notice.event === `turn:${jobId}`);
+    expect(notice).toMatchObject({ subject: { module: "knowledge", id: noteId }, summary: brief });
+    const markRead = NoticeCommand.parse({ request_id: randomUUID(), op: "read", notices: [notice!.id] });
+    expect((await f.api("/v2/notices/commands", "POST", markRead)).status).toBe(200);
+
+    followUp = true;
+    step = 0;
+    const events = await chat("Open our research report on this paper. What did it find about indexing performance?");
+    expect(events.find(event => event.type === "ui")).toMatchObject({ action: {
+      action: "navigate", section: "knowledge", target: { module: "knowledge", id: noteId },
+    } });
+    expect(events.find(event => event.type === "result")).toBeDefined();
+
+    const other = await f.task("Synthetic run without a saved report");
+    const unsaved = await f.dispatch(other.id);
+    expect((await (await f.result(unsaved, `Wrote report.md locally. ${oldNote}`)).submit()).status).toBe(200);
+    await f.hub.modules.notices.drain();
+    expect((await f.list()).notices.find(notice => notice.event === `turn:${unsaved.spec.id}`)).toMatchObject({
+      subject: { module: "work", id: other.id },
+    });
+  } finally { await f.close(); }
+});
 
 test("round pre-read waits for the main turn and only notifies about the original Work report", async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();

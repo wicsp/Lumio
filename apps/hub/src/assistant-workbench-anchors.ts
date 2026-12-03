@@ -46,6 +46,7 @@ function reference(id: string): ResourceRef | undefined {
 
 function relatedNotes(links: LinksResult): Neighbor[] {
   return [
+    ...(links.work_incoming ?? []).map(link => neighbor("Task using this note", link.task.id)),
     ...[...links.outgoing, ...(links.ai_outgoing ?? [])].map(link => neighbor("Reference", link.note?.id)),
     ...[...links.incoming, ...(links.ai_incoming ?? [])].map(link => neighbor("Backlink", link.note.id)),
   ];
@@ -84,7 +85,10 @@ function recentComments(comments: WorkComment[], roles: ReadonlyMap<string, Acto
 
 /** Every automatic resource read is under the internal assistant agent, without private delegation. */
 export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
-  readonly instructions = "When the user explicitly asks to save this discussion as an Idea, use knowledge__idea__save_discussion. Creating a task from this conversation attaches its original discussion automatically when available. For other concluded discussions, suggest an AI note or task description update if useful. Use the existing authorization rules and do not save ordinary conversations to knowledge or memory without a request.";
+  readonly instructions = [
+    "When the user explicitly asks to save this discussion as an Idea, use knowledge__idea__save_discussion. Creating a task from this conversation attaches its original discussion automatically when available. For other concluded discussions, suggest an AI note or task description update if useful. Use the existing authorization rules and do not save ordinary conversations to knowledge or memory without a request.",
+    "For delegated research, briefly report the outcome and link the saved AI Note when available. If only a local path was delivered, say the report is still on the executor. If the user returns to discuss the findings, find the delivered AI Note from the result notice, related notes, or the saved article's knowledge__note__links followed by work__task__show and execution__job__show. If the article was only a URL, search by the article title. Use knowledge__note__show to read the report and ui__navigate to open the report in knowledge. Ground the discussion in its findings.",
+  ].join("\n");
 
   constructor(private readonly modules: Modules, private readonly hub: HubStore, private readonly main: AssistantMainConversations,
     private readonly notices: Notices) {}
@@ -202,12 +206,15 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
         return { title, summary: summary(description, title), body: { id, title, description, status, revision, goal, tags, deadline } };
       }
       case "execution.job.show": {
-        const { spec, status, result: outcome } = Job.parse(result);
+        const job = Job.parse(result);
+        const { spec, status, result: outcome } = job;
         const { id, created, source } = spec;
         const report = outcome?.report ?? outcome?.question ?? outcome?.error;
         const title = id + " (" + status + ")";
-        return { title, summary: summary(report, title), body: { id, status, created, report },
-          neighbors: [neighbor("Task", source?.task), neighbor("Routine", source?.routine), neighbor("Previous run", source?.previous)] };
+        const aiNote = await this.modules.resources.deliveredNote(job, identity);
+        return { title, summary: summary(report, title), body: { id, status, created, report, ai_note: aiNote },
+          neighbors: [neighbor("Delivered AI Note", aiNote), neighbor("Task", source?.task),
+            neighbor("Routine", source?.routine), neighbor("Previous run", source?.previous)] };
       }
       case "knowledge.note.show": {
         const { note, body, frontmatter, revision } = NoteDetail.parse(result);
