@@ -13,7 +13,7 @@ import { Voice } from "./voice.tsx";
 import { ReviewRound } from "./review.tsx";
 import { ProjectControls } from "./project.tsx";
 import { Plan } from "./plan.tsx";
-import { Button, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
+import { Button, Collection, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 const WORK = ["tasks", "attention", "execution", "proposals", "jobAttention", "notices"] as const;
 
@@ -25,33 +25,34 @@ export function Work() {
   const taskId = route.id?.startsWith("task_") ? route.id : undefined;
   const showProjects = !!projectId || route.id === "projects" || route.id === "new-project";
   const projects = useResource("projects", revision, () => client.workProjects(), active);
-  const tasks = useResource(projectId ?? "tasks", revision, () => client.workTasks(projectId ? { project: projectId } : {}), active);
+  const tasks = useResource("tasks", revision, () => client.workTasks(), active && !showProjects);
+  const projectTasks = useResource(projectId, revision, () => client.workTasks({ project: projectId! }), active);
   const task = useResource(taskId, revision, () => client.workTask(taskId!), active);
   const project = useResource(projectId, revision, () => client.workProject(projectId!), active);
+  const creating = route.id === "new-task" || route.id === "new-project";
+  const detail = creating ? <CreateWork key={route.id} project={route.id === "new-project"} projects={projects.data ?? []} />
+    : taskId ? <Read resource={task}>{value => <TaskView key={value.task.id} detail={value} saved={task.replace} projects={projects.data ?? []} />}</Read>
+    : projectId ? <Read resource={project}>{value => <>
+      <Group title={value.title}><WorkFields key={value.id} record={value} saved={project.replace} projects={projects.data ?? []} /></Group>
+      <ProjectControls key={value.id + ":project"} record={value} saved={project.replace} />
+      <Read resource={projectTasks}>{list => <ProjectTasks tasks={list} />}</Read>
+    </>}</Read> : undefined;
+  const back = () => navigate("work", showProjects ? "projects" : "tasks");
 
-  return <Page title={t("Work")} actions={<>
-    <div className="rx-segmented" role="group" aria-label={t("Work")}>
-      <Button aria-pressed={!showProjects} onClick={() => navigate("work", "tasks")}>{t("Tasks")}</Button>
-      <Button aria-pressed={showProjects} onClick={() => navigate("work", "projects")}>{t("Projects")}</Button>
+  return <Page title={t("Work")} className="rx-collection" back={detail ? back : undefined} tabs={
+    <div className="segmented rx-tabs" role="group" aria-label={t("Work")}>
+      <button type="button" aria-pressed={!showProjects} onClick={() => navigate("work", "tasks")}>{t("Tasks")}</button>
+      <button type="button" aria-pressed={showProjects} onClick={() => navigate("work", "projects")}>{t("Projects")}</button>
     </div>
-    <Button primary onClick={() => navigate("work", showProjects ? "new-project" : "new-task")}><Icon name="plus" />{t(showProjects ? "New project" : "New task")}</Button>
-  </>}>
-    {route.id === "new-task" || route.id === "new-project" ? <CreateWork key={route.id} project={route.id === "new-project"} projects={projects.data ?? []} />
-      : taskId ? <Read resource={task}>{value => <TaskView key={value.task.id} detail={value} saved={task.replace} projects={projects.data ?? []} />}</Read>
-      : projectId ? <Read resource={project}>{value => <>
-        <Group title={value.title}><WorkFields key={value.id} record={value} saved={project.replace} projects={projects.data ?? []} /></Group>
-        <ProjectControls key={value.id + ":project"} record={value} saved={project.replace} />
-        <Read resource={tasks}>{list => <ProjectTasks tasks={list} />}</Read>
-      </>}</Read>
-      : <>
-        <Group title={t(showProjects ? "Projects" : "Tasks")} icon="work">
-          <div className="rx-filter"><Icon name="search" /><input type="search" aria-label={t("Search")} placeholder={t("Search")}
-            value={query} onChange={event => setQuery(event.target.value)} /></div>
-          {showProjects ? <Read resource={projects}>{list => list.filter(item => matches(item.title, query)).map(item =>
-            <RouteLink key={item.id} section="work" id={item.id} navigate={navigate} icon="work" secondary={item.goal}>{item.title}</RouteLink>)}</Read>
-            : <Read resource={tasks}>{list => <TaskList tasks={list.filter(item => matches(item.title, query))} />}</Read>}
-        </Group>
-      </>}
+  } actions={<Button className="rx-create" aria-label={t(showProjects ? "New project" : "New task")} primary
+    onClick={() => navigate("work", showProjects ? "new-project" : "new-task")}><Icon name="plus" /><span>{t("New")}</span></Button>}>
+    <Collection icon="work" detail={detail} tools={
+      <div className="search-box"><Icon name="search" /><input type="search" aria-label={t("Search")} placeholder={t(showProjects ? "Search projects" : "Search tasks")}
+        value={query} onChange={event => setQuery(event.target.value)} /></div>
+    } list={showProjects ? <Read resource={projects}>{list => list.filter(item => matches(item.title, query)).map(item =>
+      <RouteLink key={item.id} section="work" id={item.id} navigate={navigate} icon="folder"
+        aria-current={item.id === projectId ? "page" : undefined} secondary={item.goal}>{item.title}</RouteLink>)}</Read>
+      : <Read resource={tasks}>{list => <TaskList tasks={list.filter(item => matches(item.title, query))} />}</Read>} />
   </Page>;
 }
 
@@ -65,10 +66,10 @@ function ProjectTasks({ tasks }: { tasks: WorkTask[] }) {
 function matches(text: string, query: string): boolean { return text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()); }
 
 function TaskList({ tasks }: { tasks: WorkTask[] }) {
-  const { navigate, snapshot } = useWorkspace();
+  const { navigate, snapshot, route } = useWorkspace();
   const unread = new Set(snapshot?.notices.status === "fulfilled" ? snapshot.notices.value.map(notice => notice.subject?.id) : []);
   return tasks.length ? groupTasksByTurn(tasks).map(([group, grouped]) => <Group key={group} title={TURN_GROUP_LABELS[group]} count={grouped.length}>{grouped.map(task =>
-    <RouteLink key={task.id} section="work" id={task.id} navigate={navigate} icon="work"
+    <RouteLink key={task.id} section="work" id={task.id} navigate={navigate} icon="work" aria-current={route.id === task.id ? "page" : undefined}
       badge={unread.has(task.id) ? t("Unread") : dueLabel(task.due)?.text} secondary={turnText(task)}>
       {task.title}
     </RouteLink>)}</Group>) : <Empty>{t("No tasks")}</Empty>;

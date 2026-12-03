@@ -7,11 +7,12 @@ import { formatTime, newRequestId } from "../commands.ts";
 import { lang, onLang, setLang, t } from "../i18n.ts";
 import { DEFAULT_SETTINGS_SECTION, settingsNavGroups, settingsSection, type SettingsSection } from "../settings-sections.ts";
 import { LANGS, THEMES } from "../settings.ts";
-import { onTheme, setTheme, themeChoice, type ThemeChoice } from "../theme.ts";
+import { onTheme, setTheme, themeChoice } from "../theme.ts";
 import { useWorkspace } from "./context.ts";
 import { CaptureSettings, ExecutionSettings } from "./settings-extra.tsx";
 import { GitHub, HostingSettings, Models, Notifications } from "./shared-settings.tsx";
 import { useResource } from "./resources.ts";
+import { routeHref } from "./route.ts";
 import { Button, Empty, Field, Group, Icon, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 const CATEGORIES: Record<SettingsSection, ComponentType> = {
@@ -22,29 +23,41 @@ const CATEGORIES: Record<SettingsSection, ComponentType> = {
 export function Settings() {
   const { route, name, signOut, navigate } = useWorkspace();
   const category = settingsSection(route.id);
-  const Panel = CATEGORIES[category ?? DEFAULT_SETTINGS_SECTION];
   const selected = category ?? DEFAULT_SETTINGS_SECTION;
+  const Panel = CATEGORIES[selected];
   const groups = settingsNavGroups();
   const label = groups.flatMap(group => group.sections).find(item => item.key === selected)?.label;
-  return <Page title={t("Settings")} className="rx-settings-page" actions={<Button onClick={signOut}><Icon name="logout" />{t("Sign out")}</Button>}>
-    <div className={"rx-settings" + (category ? " rx-settings-selected" : "")}>
-      <div className="rx-settings-index">
-        <div className="rx-settings-user"><span className="rx-avatar" aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span><strong>{name}</strong></div>
-        {groups.map(group => <nav key={group.title} aria-label={group.title ? t(group.title) : t("About")}>
-          {group.title && <small>{t(group.title)}</small>}
-          {group.sections.map(item => <RouteLink key={item.key} section="settings" id={item.key} navigate={navigate}
-            aria-current={item.key === selected ? "page" : undefined} icon={item.icon}>{t(item.label)}</RouteLink>)}
+  return <article className="rx-settings-page">
+    <header className="bar set-bar rx-page-head">
+      <button type="button" className="icon-btn mobile-only" aria-label={t("Back")} onClick={() => category ? navigate("settings") : navigate("overview")}><Icon name="back" /></button>
+      <h1 className="bar-title"><span className="set-desktop-title">{t("Settings")}</span>
+        <span className="set-mobile-title">{t(label && category ? label : "Settings")}</span></h1>
+    </header>
+    <div className={category ? "set-shell" : "set-shell at-index"}>
+      <div className="set-nav">
+        <div className="rx-settings-user"><span className="who-avatar" aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span><strong>{name}</strong></div>
+        {groups.map(group => <nav className="set-nav-group" key={group.title} aria-label={group.title ? t(group.title) : t("About")}>
+          {group.title && <small className="set-nav-heading">{t(group.title)}</small>}
+          <div className="set-nav-list">{group.sections.map(item => <a key={item.key} className="set-nav-item"
+            href={routeHref("settings", item.key)} aria-current={item.key === selected ? "page" : undefined} onClick={event => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+              event.preventDefault();
+              navigate("settings", item.key);
+            }}>
+            <span className="set-nav-icon"><Icon name={item.icon} /></span><span className="set-nav-label">{t(item.label)}</span>
+            <span className="set-nav-chevron" aria-hidden="true"><Icon name="chevron" /></span>
+          </a>)}</div>
         </nav>)}
+        <button type="button" className="set-nav-item set-nav-signout" onClick={signOut}><span className="set-nav-icon"><Icon name="logout" /></span>{t("Sign out")}</button>
       </div>
-      <div className="rx-settings-panel">
-        <header className="rx-settings-heading">
-          {category && <Button className="rx-settings-back" onClick={() => navigate("settings")} aria-label={t("Back")}><Icon name="back" /></Button>}
-          {label && <h2>{t(label)}</h2>}
-        </header>
-        <Panel />
+      <div className="set-content">
+        <div className="set-page">
+          {label && <h2 className="set-title">{t(label)}</h2>}
+          <Panel />
+        </div>
       </div>
     </div>
-  </Page>;
+  </article>;
 }
 
 function General() {
@@ -53,22 +66,37 @@ function General() {
   const sidebar = useSyncExternalStore(sidebarUsageStyle.subscribe, () => sidebarUsageStyle.value);
   const { setInterface } = useWorkspace();
   const [switchError, setSwitchError] = useState("");
-  return <Group title={t("Appearance")}>
-    <div className="rx-form">
-      <Field label={t("Theme")}><select value={theme} onChange={event => setTheme(event.target.value as ThemeChoice)}>
-        {THEMES.map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
-      </select></Field>
-      <Field label={t("Language")}><select value={language} onChange={event => setLang(event.target.value === "zh" ? "zh" : "en")}>
-        {LANGS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select></Field>
-      <Field label={t(sidebarUsageStyle.label)}><select value={sidebar} onChange={event => sidebarUsageStyle.choose(event.target.value)}>
-        {sidebarUsageStyle.options.map(option => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
-      </select></Field>
-      <div className="rx-preference"><span>{t("Web interface")} <small>{t("React interface")}</small></span><Button onClick={() => void setInterface("classic")
-        .catch(cause => setSwitchError(cause instanceof Error ? cause.message : errorText(cause)))}>{t("Classic interface")}</Button></div>
+  return <>
+    <Group title={t("Appearance")}>
+      <div className="theme-tiles" role="group" aria-label={t("Theme")}>
+        {THEMES.map(([key, label, glyph]) => <button key={key} type="button" className={`theme-tile theme-tile-${key}`}
+          aria-pressed={theme === key} onClick={() => setTheme(key)}>
+          <span className="theme-preview" aria-hidden="true"><span className="tp-side" />
+            <span className="tp-main"><span className="tp-line" /><span className="tp-line short" /><span className="tp-dot" /></span>
+          </span>
+          <span className="theme-name"><Icon name={glyph} />{t(label)}</span>
+        </button>)}
+      </div>
+      <label className="set-row">
+        <span className="set-label">{t(sidebarUsageStyle.label)}</span>
+        <select className="set-choice" value={sidebar} onChange={event => sidebarUsageStyle.choose(event.target.value)}>
+          {sidebarUsageStyle.options.map(option => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
+        </select>
+      </label>
+      <div className="set-row">
+        <span className="set-label">{t("Web interface")}</span>
+        <Button onClick={() => void setInterface("classic")
+          .catch(cause => setSwitchError(cause instanceof Error ? cause.message : errorText(cause)))}>{t("Classic interface")}</Button>
+      </div>
       {switchError && <p className="rx-error" role="alert">{switchError}</p>}
-    </div>
-  </Group>;
+    </Group>
+    <Group title={t("Language")}>
+      <div className="set-rows" role="group" aria-label={t("Language")}>
+        {LANGS.map(([key, label]) => <button key={key} className="set-row" type="button" aria-pressed={language === key}
+          onClick={() => setLang(key)}><span className="set-label">{label}</span>{language === key && <Icon name="check" />}</button>)}
+      </div>
+    </Group>
+  </>;
 }
 
 function Controls() {

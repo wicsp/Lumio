@@ -1,3 +1,4 @@
+import { SIDEBAR_COLLAPSED_KEY } from "../browser-preferences.ts";
 import { UsageObservations } from "../usage-observations.ts";
 import { referenceLinks } from "../reference-links.ts";
 import { resourceLinks } from "../resources.ts";
@@ -32,7 +33,7 @@ import { newRequestId } from "../commands.ts";
 import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 
 /** 记住侧栏是否收起（只影响本设备）。 */
-const SIDEBAR_KEY = "lumio.web.sidebar-collapsed";
+
 
 type PaneKey = Section | "projects";
 type MountedPane = { target: HTMLElement; pane: Pane };
@@ -275,12 +276,12 @@ export class WorkbenchView {
       logo.tabIndex = collapsed ? 0 : -1;
       logo.setAttribute("aria-hidden", String(!collapsed));
       if (focus) {
-        try { localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0"); } catch { /* 存储不可用时只是不记住 */ }
+        try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0"); } catch { /* 存储不可用时只是不记住 */ }
         (collapsed ? logo : toggle).focus();
       }
     };
     let remembered = false;
-    try { remembered = localStorage.getItem(SIDEBAR_KEY) === "1"; } catch { remembered = false; }
+    try { remembered = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1"; } catch { remembered = false; }
     collapse(remembered);
     toggle.addEventListener("click", () => collapse(true, true));
     logo.addEventListener("click", () => { if (shell.classList.contains("sidebar-collapsed")) collapse(false, true); });

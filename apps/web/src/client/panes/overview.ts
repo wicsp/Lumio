@@ -21,7 +21,7 @@ import { isBlocked, turnGroup, turnIcon, turnText } from "../turn.ts";
 import { isWorkProposal, proposalCard } from "../proposal-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
 import { personalSchedule } from "./personal.ts";
-import { pendingNotices, visibleDecisions } from "../workbench-data.ts";
+import { overviewTitle, pendingNotices, todayTaskGroups, visibleDecisions } from "../workbench-data.ts";
 export { needsYouCount, pendingNotices } from "../workbench-data.ts";
 import { LiveData, settled, settleRead, type AttentionSnapshot, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 
@@ -33,12 +33,6 @@ type Region = "header" | "tasks" | "needs" | "notices" | "personal" | "activity"
 const LIVE = ["queued", "assigned", "running"];
 const NOTICE_READ_BATCH = 100;
 
-
-function overviewTitle(run: ExecutionOverviewItem, tasks: WorkTask[]): string {
-  if (run.task) return tasks.find(task => task.id === run.task)?.title ?? t("Task round {0}", run.round ?? "");
-  if (run.routine) return t("Routine");
-  return run.engine ? t("{0} run", run.engine) : run.label || t("Command");
-}
 
 export class OverviewPane {
   private body = h("div", { class: "today-inner" });
@@ -209,12 +203,8 @@ export class OverviewPane {
   private renderTasks(tasks: LiveSnapshot["tasks"], projectData: WorkProject[]): void {
     const taskData = settled(tasks);
     const now = new Date();
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
     const mine = taskData?.filter(task => turnGroup(task) === "todo" && !this.dispatched.target(task)) ?? [];
-    const dueSoon = (task: WorkTask) => !!task.due && new Date(task.due).getTime() < endOfToday;
-    // 今天：今天到期或已逾期的待办；没有的话，最近交回给你的排在前面。
-    const focus = mine.filter(dueSoon).sort(byFocus);
-    const next = mine.filter(task => !focus.includes(task)).sort(byDue);
+    const { focus, next } = todayTaskGroups(mine, now);
     this.draw("tasks", [tasks, mine.map(task => task.id), projectData.map(project => [project.id, project.title]), now.toDateString()], () => [
       focus.length || tasks.status === "rejected" ? this.section("due", t("Due or overdue"), focus.length, () => this.navigate("work", "tasks"),
         tasks.status === "rejected" ? failure(errorText(tasks.reason)) : this.taskList(focus, projectData, "")) : null,
@@ -529,12 +519,3 @@ export class OverviewPane {
     return form;
   }
 }
-
-/** 逾期在前，其次是今天到期，最后是进行中但没有期限的。 */
-function byFocus(a: WorkTask, b: WorkTask): number {
-  if (a.due && b.due) return a.due.localeCompare(b.due);
-  if (a.due) return -1;
-  if (b.due) return 1;
-  return b.updated.localeCompare(a.updated);
-}
-const byDue = byFocus;

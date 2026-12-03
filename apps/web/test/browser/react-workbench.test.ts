@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { browserChoice } from "../../src/client/browser-preferences.ts";
+import { todayTaskGroups } from "../../src/client/workbench-data.ts";
 import { SECTIONS } from "../../src/client/navigation.ts";
 import { readRoute, routeHref } from "../../src/client/react/route.ts";
-import { Group, Markdown, Page, RouteLink } from "../../src/client/react/ui.tsx";
+import { Collection, Group, Markdown, Page, RouteLink } from "../../src/client/react/ui.tsx";
 
 test("both workbenches can reopen each existing section from the same bookmarks", () => {
   for (const { key } of SECTIONS) expect(readRoute(routeHref(key))).toEqual({ section: key });
@@ -59,4 +60,26 @@ test("workbench summaries distinguish zero items from a count that is still unav
   expect(markup.match(/rx-group-count/g)).toHaveLength(1);
   expect(markup).toContain('<span class="rx-group-count">0</span>');
   expect(markup).toContain('aria-hidden="true"');
+});
+
+test("both Today views separate overdue and same-day tasks from upcoming work", () => {
+  const date = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
+  const tasks = [
+    { id: "tomorrow", due: date(4, 0), updated: date(2, 8) },
+    { id: "today", due: date(3, 23), updated: date(2, 8) },
+    { id: "overdue", due: date(2, 8), updated: date(2, 8) },
+    { id: "older", due: undefined, updated: date(2, 7) },
+    { id: "newer", due: undefined, updated: date(2, 9) },
+  ];
+  const result = todayTaskGroups(tasks, new Date(2026, 11, 3, 14));
+  expect(result.focus.map(task => task.id)).toEqual(["overdue", "today"]);
+  expect(result.next.map(task => task.id)).toEqual(["tomorrow", "newer", "older"]);
+  expect(tasks[0]?.id).toBe("tomorrow");
+});
+
+test("the collection keeps its list beside an open detail on desktop", () => {
+  const markup = renderToStaticMarkup(createElement(Collection, { icon: "work", tools: "Search", list: "Tasks", detail: "Task details" }));
+  expect(markup).toContain('class="split has-detail"');
+  expect(markup).toContain('class="list-scroll">Tasks');
+  expect(markup).toContain('class="rx-collection-detail">Task details');
 });

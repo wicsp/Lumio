@@ -86,3 +86,5 @@ export const webInterface = browserChoice({
   options: [{ value: "classic", label: "Classic interface" }, { value: "react", label: "React interface" }],
   fallback: "classic",
 });
+
+export const SIDEBAR_COLLAPSED_KEY = "lumio.web.sidebar-collapsed";
