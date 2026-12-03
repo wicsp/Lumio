@@ -1,5 +1,6 @@
-import type { Notice, WorkTask } from "@lumio/schema";
+import type { ExecutionOverviewItem, Notice, WorkTask } from "@lumio/schema";
 import { settled, type AttentionSnapshot, type LiveSnapshot } from "./live-data.ts";
+import { t } from "./i18n.ts";
 import { isBlocked, matchesDecision } from "./turn.ts";
 
 /** 规则判为重要的（需要你回答、验收、处理失败、待批准）已经在「需要你处理」里，这里不重复。 */
@@ -34,4 +35,23 @@ export function needsYouCount(snapshot: LiveSnapshot): number {
   const { approvals, rounds, liveRequests } = visibleDecisions(snapshot, settled(snapshot.tasks));
   return rounds.length + liveRequests.length
     + (settled(snapshot.execution)?.standalone_attention.total ?? 0) + approvals.length;
+}
+
+export function overviewTitle(run: ExecutionOverviewItem, tasks: readonly WorkTask[]): string {
+  if (run.task) return tasks.find(task => task.id === run.task)?.title ?? t("Task round {0}", run.round ?? "");
+  if (run.routine) return t("Routine");
+  return run.engine ? t("{0} run", run.engine) : run.label || t("Command");
+}
+
+export function todayTaskGroups<T extends Pick<WorkTask, "due" | "updated">>(tasks: readonly T[], now = new Date()) {
+  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  const byDue = (a: T, b: T) => {
+    if (a.due && b.due) return a.due.localeCompare(b.due);
+    if (a.due) return -1;
+    if (b.due) return 1;
+    return b.updated.localeCompare(a.updated);
+  };
+  const ordered = [...tasks].sort(byDue);
+  const due = (task: T) => !!task.due && Date.parse(task.due) < endOfToday;
+  return { focus: ordered.filter(due), next: ordered.filter(task => !due(task)) };
 }

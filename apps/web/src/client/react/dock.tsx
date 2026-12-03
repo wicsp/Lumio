@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { PersonalAssistantReceipt, ResourceRef, WorkbenchAction } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import type { SpeechService } from "../speech-input.ts";
@@ -14,11 +14,11 @@ import { Button, Field, Group, Icon, Markdown, Read, RouteLink } from "./ui.tsx"
 
 type Display = { action: WorkbenchAction; tool: string; turn: string; conversation: string };
 
-export function Dock({ session, speech, route, focus, navigate, dirty, changed }: {
+export function Dock({ session, speech, route, focus, navigate, dirty, changed, open, setOpen, returnFocus }: {
+  open: boolean; setOpen(value: boolean): void; returnFocus: RefObject<HTMLButtonElement | null>;
   session: Session; speech?: SpeechService; route: Route; focus?: ResourceRef; navigate: Navigate; dirty(value: boolean): void; changed(): void;
 }) {
   const { client } = session;
-  const [open, setOpen] = useState(false);
   const [share, setShare] = useState(true);
   const [fixed, setFixed] = useState<ResourceRef>();
   const [draft, setDraft] = useState(() => drafts().read<string>("react:dock") ?? "");
@@ -106,9 +106,12 @@ export function Dock({ session, speech, route, focus, navigate, dirty, changed }
     void client.recordPresentation(item.conversation, { tool: item.tool, turn: item.turn, client: newRequestId("display"), outcome: "presented" }).catch(() => {});
   }
 
-  function close() { setOpen(false); button.current?.focus(); }
+  function close() {
+    setOpen(false);
+    (button.current?.getClientRects().length ? button.current : returnFocus.current)?.focus();
+  }
   return <>
-    <button type="button" className="rx-dock-launcher" aria-label={t("Ask the assistant")} aria-expanded={open} ref={button} onClick={() => open ? close() : setOpen(true)}>
+    <button type="button" className="dock-launcher" aria-label={t("Ask the assistant")} aria-expanded={open} ref={button} onClick={() => open ? close() : setOpen(true)}>
       <Icon name="assistant" />
     </button>
     {open && <aside className="rx-dock" aria-label={t("Assistant")}>

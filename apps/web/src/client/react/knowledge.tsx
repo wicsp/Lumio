@@ -9,7 +9,7 @@ import { NoteBody } from "./note-body.tsx";
 import { safeExternalUrl } from "../utils/markdown.ts";
 import { useDirty, useFocus, useWorkspace } from "./context.ts";
 import { useResource } from "./resources.ts";
-import { Button, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
+import { Button, Collection, Empty, Field, Group, Icon, Markdown, Page, Read, RouteLink, useAction } from "./ui.tsx";
 
 export function Knowledge() {
   const { route, revision, active, session, navigate } = useWorkspace();
@@ -18,41 +18,51 @@ export function Knowledge() {
   const [includePrivate, setIncludePrivate] = useState(false);
   const [showGraph, setShowGraph] = useState(false);
   const scope = JSON.stringify([query, type, includePrivate]);
-  const list = useResource(scope, revision, () => session.client.search(query.trim(), { type: type || undefined, includePrivate, limit: 100 }), active && !route.id);
+  const list = useResource(scope, revision, () => session.client.search(query.trim(), { type: type || undefined, includePrivate, limit: 100 }), active && !showGraph);
   const reference = route.id && route.id !== "new" ? route.id : undefined;
   const noteKey = reference && JSON.stringify([reference, includePrivate]);
   const note = useResource(noteKey, revision, () => session.client.show(reference!, { includePrivate }), active);
   const links = useResource(noteKey, revision, () => session.client.links(reference!, { includePrivate }), active);
 
-  return <Page title={t("Knowledge")} actions={<>
-    {route.id && <Button onClick={() => navigate("knowledge")}>{t("Back")}</Button>}
-    {!route.id && <Button aria-pressed={showGraph} onClick={() => setShowGraph(value => !value)}>{t(showGraph ? "List" : "Graph")}</Button>}
-    <Button onClick={() => navigate("inbox")}>{t("Saved sources")}</Button>
-    <Button primary onClick={() => navigate("knowledge", "new")}><Icon name="plus" />{t("New note")}</Button>
-  </>}>
-    {route.id === "new" ? <CreateNote /> : <>
-      <label className="rx-check"><input type="checkbox" checked={includePrivate} onChange={event => setIncludePrivate(event.target.checked)} />{t("Show private notes")}</label>
-      {reference ? <>
-        <Read resource={note}>{value => <Note key={value.note.id ?? value.note.path} value={value} />}</Read>
-        <Read resource={links}>{value => <>
-          {!!value.incoming.length && <Group title={t("Backlinks")}>{value.incoming.map((link, index) =>
-            <RouteLink key={link.note.path + index} section="knowledge" id={link.note.id ?? link.note.path} navigate={navigate}>{link.note.title}</RouteLink>)}</Group>}
-          {!!value.work_incoming?.length && <Group title={t("Tasks")}>{value.work_incoming.map(link =>
-            <RouteLink key={link.task.id} section="work" id={link.task.id} navigate={navigate}>{link.task.title}</RouteLink>)}</Group>}
-        </>}</Read>
-      </> : showGraph ? <NotesGraph filter={{ include_private: includePrivate, type: type || undefined }} /> : <>
-        <div className="rx-fields">
-          <Field label={t("Search")}><input value={query} type="search" onChange={event => setQuery(event.target.value)} /></Field>
-          <Field label={t("Filter by type")}><select value={type} onChange={event => setType(event.target.value as typeof type)}>
-            <option value="">{t("All")}</option>{NOTE_TYPES.map(kind => <option key={kind} value={kind}>{kind}</option>)}
-          </select></Field>
-        </div>
-        <Group title={t("Notes")} icon="knowledge"><Read resource={list}>{value => value.hits.length ? value.hits.map(hit =>
-          <RouteLink key={hit.note.id ?? hit.note.path} section="knowledge" id={hit.note.id ?? hit.note.path} navigate={navigate}
-            secondary={hit.snippet} badge={hit.note.type} icon="knowledge">{hit.note.title}</RouteLink>)
-          : <Empty>{t("No matching notes.")}</Empty>}</Read></Group>
-      </>}
-    </>}
+  const editingNew = route.id === "new";
+  const detail = editingNew ? <CreateNote /> : reference ? <>
+    <Read resource={note}>{value => <Note key={value.note.id ?? value.note.path} value={value} />}</Read>
+    <Read resource={links}>{value => <>
+      {!!value.incoming.length && <Group title={t("Backlinks")}>{value.incoming.map((link, index) =>
+        <RouteLink key={link.note.path + index} section="knowledge" id={link.note.id ?? link.note.path} navigate={navigate}>{link.note.title}</RouteLink>)}</Group>}
+      {!!value.work_incoming?.length && <Group title={t("Tasks")}>{value.work_incoming.map(link =>
+        <RouteLink key={link.task.id} section="work" id={link.task.id} navigate={navigate}>{link.task.title}</RouteLink>)}</Group>}
+    </>}</Read>
+  </> : undefined;
+  const filters = <>
+    {!showGraph && <div className="search-box"><Icon name="search" /><input aria-label={t("Search notes")} placeholder={t("Search notes")}
+      value={query} type="search" onChange={event => setQuery(event.target.value)} /></div>}
+    <select className="rx-note-filter" aria-label={t("Filter by type")} value={type} onChange={event => setType(event.target.value as typeof type)}>
+      <option value="">{t("All types")}</option>{NOTE_TYPES.map(kind => <option key={kind} value={kind}>{kind}</option>)}
+    </select>
+    <label className="rx-check"><input type="checkbox" checked={includePrivate} onChange={event => setIncludePrivate(event.target.checked)} />{t("Show private notes")}</label>
+  </>;
+  function view(graph: boolean) {
+    setShowGraph(graph);
+    navigate("knowledge");
+  }
+
+  return <Page title={t("Knowledge")} className={showGraph && !detail ? undefined : "rx-collection"}
+    back={detail ? () => navigate("knowledge") : undefined} tabs={
+      <div className="segmented rx-tabs" role="group" aria-label={t("Knowledge")}>
+        <button type="button" aria-pressed={!showGraph} onClick={() => view(false)}>{t("List")}</button>
+        <button type="button" aria-pressed={showGraph} onClick={() => view(true)}>{t("Graph")}</button>
+        <button type="button" onClick={() => navigate("inbox")}>{t("Saved sources")}</button>
+      </div>
+    } actions={<Button className="rx-create" aria-label={t("New note")} primary onClick={() => navigate("knowledge", "new")}><Icon name="plus" /><span>{t("New note")}</span></Button>}>
+    {showGraph && !detail ? <><div className="rx-actions">{filters}</div><NotesGraph filter={{ include_private: includePrivate, type: type || undefined }} /></> :
+      <Collection icon="knowledge" tools={filters} detail={detail} list={
+        <Read resource={list}>{value => value.hits.length ? value.hits.map(hit => {
+          const id = hit.note.id ?? hit.note.path;
+          return <RouteLink key={id} section="knowledge" id={id} navigate={navigate} aria-current={reference === id ? "page" : undefined}
+            secondary={hit.snippet} badge={hit.note.type} icon="knowledge">{hit.note.title}</RouteLink>;
+        }) : <Empty>{t("No matching notes.")}</Empty>}</Read>
+      } />}
   </Page>;
 }
 

@@ -8,7 +8,7 @@ import { routeHref } from "./route.ts";
 import type { Resource } from "./resources.ts";
 
 export function Icon({ name }: { name: string }) {
-  return <svg className="rx-icon" viewBox="-2 -2 28 28" aria-hidden="true" fill="none">
+  return <svg className="icon rx-icon" viewBox="-2 -2 28 28" aria-hidden="true" fill="none">
     {(icons[name] ?? []).map(([tag, attrs], index) => createElement(tag, {
       ...Object.fromEntries(Object.entries(attrs).map(([key, value]) => [key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()), value])),
       key: index,
@@ -17,23 +17,40 @@ export function Icon({ name }: { name: string }) {
 }
 
 export function Button({ children, primary, className, ...props }: ComponentProps<"button"> & { primary?: boolean }) {
-  return <button type="button" {...props} className={["rx-button", primary && "rx-primary", className].filter(Boolean).join(" ")}>{children}</button>;
+  return <button type="button" {...props} className={["btn rx-button", primary && "btn-primary", className].filter(Boolean).join(" ")}>{children}</button>;
 }
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="rx-field"><span>{label}</span>{children}</label>;
 }
 
-export function Page({ title, subtitle, className, actions, children }: {
-  title: string; subtitle?: string; className?: string; actions?: ReactNode; children: ReactNode;
+export function Page({ title, subtitle, className, tabs, actions, back, children }: {
+  title: string; subtitle?: string; className?: string; tabs?: ReactNode; actions?: ReactNode; back?: () => void; children: ReactNode;
 }) {
   return <article className={className ? "rx-page " + className : "rx-page"}>
-    <header className="rx-page-head">
+    <header className="bar rx-page-head">
+      {back && <button className="icon-btn mobile-only" type="button" aria-label={t("Back")} onClick={back}><Icon name="back" /></button>}
       <div>{subtitle && <p className="rx-page-subtitle">{subtitle}</p>}<h1>{title}</h1></div>
+      {tabs}
+      <span className="bar-spacer" />
       {actions && <div className="rx-actions">{actions}</div>}
     </header>
-    {children}
+    <div className="rx-page-body">{children}</div>
   </article>;
+}
+
+export function Collection({ tools, list, detail, icon }: {
+  tools: ReactNode; list: ReactNode; detail?: ReactNode; icon: string;
+}) {
+  return <div className={detail ? "split has-detail" : "split"}>
+    <div className="list-pane">
+      <div className="list-tools">{tools}</div>
+      <div className="list-scroll">{list}</div>
+    </div>
+    <div className="detail-pane">
+      {detail ? <div className="rx-collection-detail">{detail}</div> : <div className="placeholder"><Icon name={icon} /></div>}
+    </div>
+  </div>;
 }
 
 export function Group({ title, icon, tone, count, actions, children }: {
