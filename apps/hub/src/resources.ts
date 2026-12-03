@@ -1,5 +1,8 @@
-import { StorageError, countKnowledgeReferences, noteById, type SqliteArtifacts, type SqliteAssistantStore, type SqliteRoutineStore, type SqliteWorkStore } from "@lumio/storage";
-import { ResourceSummary, TRASHED_REASON } from "@lumio/schema";
+import { CoreError } from "@lumio/foundation";
+import { extractKnowledgeLinks } from "@lumio/knowledge";
+import { StorageError, countKnowledgeReferences, noteById, showNote, type SqliteArtifacts, type SqliteAssistantStore, type SqliteRoutineStore, type SqliteWorkStore } from "@lumio/storage";
+import { ResourceSummary, TRASHED_REASON, type Job } from "@lumio/schema";
+import { HubError } from "./errors.ts";
 import type { HubStore, Identity } from "./store.ts";
 import type { HubConfig } from "./config.ts";
 import type { authorize } from "./authorize.ts";
@@ -33,6 +36,27 @@ export class Resources {
       for (const comment of workStore.comments(id)) ids.push(comment.id);
     }
     return countKnowledgeReferences(this.config.vault, ids, { stateDir: this.config.stateDir, includePrivate: identity.actor.role === "human" && includePrivate });
+  }
+
+  /** Only a visible AI Note with this Job in its provenance can be offered as its deliverable. */
+  async deliveredNote(job: Job, identity: Identity): Promise<string | undefined> {
+    const { vault, stateDir } = this.config;
+    if (!vault || job.spec.run.kind !== "agent" || job.result?.status !== "done" || !job.result.report ||
+        this.decide(identity.actor, { operation: "show" }).result !== "allow") return;
+    const { resourceIds } = extractKnowledgeLinks(job.result.report, "");
+    const candidates = [...new Set(resourceIds.filter(id => id.startsWith("ain_")))].slice(0, 8);
+    for (const id of candidates) {
+      try {
+        assertNoteVisible(this.store.db, id);
+        const { note, frontmatter } = await showNote(vault, id, { stateDir });
+        if (note.id === id && note.type === "ai-note" && Array.isArray(frontmatter.derived_from) &&
+            frontmatter.derived_from.includes(job.spec.id)) return id;
+      } catch (cause) {
+        if (cause instanceof HubError && cause.code === "NOT_FOUND") continue;
+        if (cause instanceof CoreError && (cause.code === "NOTE_NOT_FOUND" || cause.code === "AMBIGUOUS_REFERENCE")) continue;
+        throw cause;
+      }
+    }
   }
 
   async resolve(id: string, identity: Identity, access: ResourceAccess = {}): Promise<ResourceSummary> {

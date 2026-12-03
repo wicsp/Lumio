@@ -171,9 +171,10 @@ export class Notices {
           if (source.task && !task) return;
           const title = excerpt(task?.task.title, 120) ?? msg("notices.round");
           const summary = excerpt(job.result.question ?? job.result.report ?? job.result.error, 1500);
+          const note = await this.modules.resources.deliveredNote(job, identity);
           return { title, summary, status, task, required: source.alreadyPushed,
-            subject: task ? ref("work", task.task.id) : ref("execution", job.spec.id),
-            path: task ? "#work/" + task.task.id : "#execution" };
+            subject: note ? ref("knowledge", note) : task ? ref("work", task.task.id) : ref("execution", job.spec.id),
+            path: note ? "#knowledge/" + note : task ? "#work/" + task.task.id : "#execution" };
         } catch (cause) { if (!inaccessible(cause)) throw cause; return; }
       }
       case "proposal": {
