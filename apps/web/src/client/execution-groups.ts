@@ -33,7 +33,9 @@ export function executionGroups(jobs: Job[], tasks?: WorkTask[], attention?: Wor
         : task ? needsYou(task) && task.turn.job === job.spec.id
         : PROBLEMS.includes(job.status) && latest.get(taskId) === job;
       if (needs) group = "needs";
-    } else if (PROBLEMS.includes(job.status)) group = "needs"; // Standalone and routine runs have no Work turn.
+    } else if (PROBLEMS.includes(job.status) && (job.spec.run.kind !== "command" || job.spec.source?.routine)) {
+      group = "needs";
+    }
     groups[group].push(job);
   }
   return groups;

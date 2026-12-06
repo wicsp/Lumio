@@ -122,4 +122,16 @@ describe("execution attention follows the current turn", () => {
       source: { routine: id("rtn", 1), round: 1 } } });
     expect(executionGroups([standalone, routine], [], []).needs).toEqual([standalone, routine]);
   });
+
+  test("standalone command failures stay in history and active commands stay in progress", () => {
+    const command = (n: number, status: Job["status"]) => {
+      const job = run(n, status);
+      return Job.parse({ ...job, spec: { ...job.spec, run: { kind: "command", argv: ["/demo/script"] } } });
+    };
+    const failed = command(1, "failed"), unknown = command(2, "unknown"), running = command(3, "running");
+    const routine = Job.parse({ ...failed, spec: { ...failed.spec, id: id("job", 4), source: { routine: id("rtn", 1), round: 1 } } });
+    const jobs = [failed, unknown, running, routine];
+    expect(executionGroups(jobs, [], [])).toEqual({ needs: [routine], live: [running], history: [failed, unknown] });
+    expect(executionGroups(jobs, [], [], "failed")).toEqual({ needs: [routine], live: [], history: [failed] });
+  });
 });
