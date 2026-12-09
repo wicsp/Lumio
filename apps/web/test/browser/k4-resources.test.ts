@@ -13,6 +13,15 @@ describe("lumio: links", () => {
     expect(html).toBe(`<a href="#" class="resource-link" data-resource="${amsg}">当时的讨论</a>`);
     expect(renderMarkdown(`see [run](lumio:${job}) and [web](https://example.com)`)).toContain(`data-resource="${job}"`);
   });
+  test("task reports show device file paths as text and retain relative note links", () => {
+    for (const path of ["/Users/example/report.md", "/tmp/report.md", "file:///tmp/report.md", "C:\\Reports\\report.md"]) {
+      const html = renderMarkdown(`[Report](${path})`);
+      expect(html).toContain(`<code>${path}</code>`);
+      expect(html).not.toContain("<a ");
+    }
+    expect(renderInline("[Report](%2Ftmp%2Freport.md)")).toContain("<code>/tmp/report.md</code>");
+    expect(renderInline("[Report](../notes/report.md#results)")).toContain('data-note="../notes/report.md"');
+  });
   test("malformed or unknown IDs stay inert text", () => {
     for (const href of ["lumio:amsg_x", `lumio://${amsg}`, `lumio:zzz_${ULID}`, "lumio:"]) {
       const html = renderInline(`[x](${href})`);

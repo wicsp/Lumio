@@ -1469,6 +1469,7 @@ export const ZH: Record<string, string> = {
   "ID copied": "已复制编号",
   "Couldn't copy ID. Check clipboard permissions and try again.": "无法复制编号。请检查剪贴板权限后重试。",
   "Idea": "想法",
+  "Local file": "本地文件",
   "Image: {0}": "图片：{0}",
   "In progress": "进行中",
   "Incl. private": "含私密",

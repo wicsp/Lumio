@@ -3,6 +3,7 @@ import type { ResourceRef } from "@lumio/schema";
 import type { Session } from "../api.ts";
 import { SIDEBAR_COLLAPSED_KEY } from "../browser-preferences.ts";
 import { dismissMenu, icon as domIcon, openMenu } from "../dom.ts";
+import { resourceLinks } from "../resources.ts";
 import { turnGroup } from "../turn.ts";
 import { UsageIndicator } from "../usage-indicator.ts";
 import { drafts } from "../drafts.ts";
@@ -89,6 +90,9 @@ export function Workbench({ session, humans, signOut, setInterface, dirty }: {
     if (location.hash !== hash) history.pushState(null, "", hash);
     openRoute({ section, id, intent });
   }, [openRoute]);
+  useEffect(() => {
+    if (main.current) return resourceLinks(main.current, session.client, navigate);
+  }, [session, navigate]);
   useEffect(() => {
     const service = new SpeechService(session);
     setSpeechService(service);
