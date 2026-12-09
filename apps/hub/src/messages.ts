@@ -880,7 +880,8 @@ Key: ${String(p2)}`,
   "modules.round_no_sandbox": "This engine runs as the runtime account without an OS sandbox. Files and Git operations are subject to that account's access. Follow the working directory and stage limits above.",
   "modules.round_permission_question": "If a required operation is blocked, tell the user exactly what access you need and why. For ordinary-account access such as Git writes, use <lumio-question>What access is needed and why</lumio-question> and end the round for a decision. Do not try to bypass the restriction.",
   "modules.round_permission_request": "If an ordinary-account operation is blocked, state what access you need and why, then end the report with a separate line such as <lumio-permission>git</lumio-permission>. You can request git, write, full or secret:<name>, separated by commas. Wait for the user's decision.",
-  "modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir": (p0: unknown, p1: unknown, p2: unknown, p3: unknown) => `You are completing round ${String(p0)} of a user task. Do only the work assigned for this round and its current stage, if any. Work only in the working directory and do not access the Lumio knowledge directory.
+  "modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir": (p0: unknown, p1: unknown, p2: unknown, p3: unknown) => `You are completing round ${String(p0)} of a user task. Do only the work assigned for this round and its current stage, if any. Keep filesystem work inside the working directory. Never access vault files directly. Use the round’s Lumio connection for authorized Hub operations.
+If this round calls for saving a report to knowledge, use \`lumio ai-note create\` to publish the full text and \`lumio show <returned ID> --json\` to verify it. Link the verified note as [Report](lumio:<returned ID>). If publication or verification fails, report the error. For a report without a verified note or another requested, accessible destination, include its text in the round reply. A local file path cannot deliver a report in Lumio.
 ${String(p1)}
 ${String(p3)}
 For system commands that require root, use \`lumio runtime sudo -- <absolute program path> [arguments]\` and wait for human approval. If the runtime has no privileged helper configured, report that blocker to the user.
@@ -1926,7 +1927,8 @@ ${String(p0)}`,
   "modules.round_no_sandbox": "此引擎以执行器账号运行，没有操作系统沙箱。文件和 Git 操作受该账号权限约束，仍须遵守上述工作目录和阶段范围。",
   "modules.round_permission_question": "如果必要操作受阻，向用户说明具体需要什么权限以及原因。写 Git 等普通账号权限用 <lumio-question>所需权限和理由</lumio-question> 申请，结束本轮等待用户决定。不要绕过权限限制。",
   "modules.round_permission_request": "如果普通账号操作受阻，请说明需要什么权限和原因，并在汇报末尾单独一行写 <lumio-permission>git</lumio-permission>。可申请 git、write、full 或 secret:<名称>，多项用逗号分隔。结束本轮等待用户决定。",
-  "modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir": (p0: unknown, p1: unknown, p2: unknown, p3: unknown) => `你正在完成用户任务的第 ${String(p0)} 轮。只做本轮交代的工作，有阶段时只做当前阶段。只在工作目录内工作，不读写 Lumio 知识库。
+  "modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir": (p0: unknown, p1: unknown, p2: unknown, p3: unknown) => `你正在完成用户任务的第 ${String(p0)} 轮。只做本轮交代的工作，有阶段时只做当前阶段。文件操作限于工作目录，禁止直接读写 vault 文件。通过本轮 Lumio 连接执行获准的 Hub 操作。
+本轮要求将报告存入知识库时，用 \`lumio ai-note create\` 发布全文，再用 \`lumio show <返回的 ID> --json\` 回读核对。用 [报告](lumio:<返回的 ID>) 链接核对过的笔记。发布或回读失败时说明错误。若没有核对过的笔记，也没有其他按要求交付且可访问的位置，就在本轮回复中给出报告正文。本机文件路径无法在 Lumio 中交付报告。
 ${String(p1)}
 ${String(p3)}
 确实需要 root 的系统命令使用 \`lumio runtime sudo -- <程序绝对路径> [参数]\` 并等待人工批准。如果执行器未配置高权限助手，向用户说明这一阻塞。

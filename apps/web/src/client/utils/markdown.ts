@@ -24,11 +24,13 @@ export function safeExternalUrl(raw: string): string | undefined {
   return undefined;
 }
 
-/** 相对路径的 .md 链接目标（去掉 #标题），否则 undefined。 */
-export function noteLinkTarget(raw: string): string | undefined {
-  const target = raw.trim().replace(/#.*$/, "");
-  if (!target.endsWith(".md") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || target.startsWith("//")) return undefined;
-  try { return decodeURIComponent(target); } catch { return undefined; }
+/** 相对 Markdown 路径可以打开笔记，设备上的绝对路径只供复制。 */
+function markdownFileTarget(raw: string) {
+  let path: string;
+  try { path = decodeURIComponent(raw.trim().replace(/#.*$/, "")); } catch { return; }
+  if (!path.endsWith(".md") || path.startsWith("//")) return;
+  if (/^(?:\/|~\/|[A-Za-z]:[\\/]|\\\\|file:\/\/\/)/i.test(path)) return { local: true, path };
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return { local: false, path };
 }
 
 /** wikilink 去掉别名与标题：[[名称#标题|别名]] → { target: 名称, label: 别名 }。 */
@@ -104,10 +106,11 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
     } else if (m[4] !== undefined) out += `<span class="img-placeholder">[${escapeHtml(t("Image: {0}", m[3] || t("Untitled")))}]</span>`;
     else if (m[6] !== undefined) {
       const resource = idOfLumioLink(m[6].trim());
-      const external = resource ? undefined : safeExternalUrl(m[6]); const note = external || resource ? undefined : noteLinkTarget(m[6]);
+      const external = resource ? undefined : safeExternalUrl(m[6]); const file = external || resource ? undefined : markdownFileTarget(m[6]);
       if (resource) out += `<a href="#" class="resource-link" data-resource="${escapeHtml(resource)}">${escapeHtml(m[5]!)}</a>`;
       else if (external) out += `<a href="${escapeHtml(external)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(m[5]!)}</a>`;
-      else if (note) out += `<a href="#" class="note-link" data-note="${escapeHtml(note)}">${escapeHtml(m[5]!)}</a>`;
+      else if (file?.local) out += `${escapeHtml(m[5]!)} (${escapeHtml(t("Local file"))} <code>${escapeHtml(file.path)}</code>)`;
+      else if (file) out += `<a href="#" class="note-link" data-note="${escapeHtml(file.path)}">${escapeHtml(m[5]!)}</a>`;
       else out += escapeHtml(m[5]!);
     } else out += `<strong>${renderInline(m[7]!, imageOrigins)}</strong>`;
   }
