@@ -16,6 +16,7 @@ export class App {
   private pending?: Session;
   private view?: MountedWorkbench;
   private frontend?: ReactFrontend;
+  private frontendKind: WebInterface = "classic";
   private connectDispose?: () => void;
   private interfaceGeneration = 0;
   private generation = 0;
@@ -38,7 +39,7 @@ export class App {
       const saved = this.storage.load();
       if (!saved || saved.token !== this.login.token) this.showConnect(t("You signed out or switched accounts in another tab. Connect again."));
     });
-    if (webInterface.value === "react") void this.startReact();
+    if (webInterface.value === "react" || webInterface.value === "desk") void this.startFrontend(webInterface.value);
     else this.start();
   }
 
@@ -47,21 +48,32 @@ export class App {
     if (saved) this.restore(saved); else this.showConnect();
   }
 
-  private async startReact(): Promise<void> {
-    try { this.frontend = await import("./react/frontend.tsx"); }
-    catch { webInterface.choose("classic"); }
+  private async loadFrontend(kind: "react" | "desk"): Promise<ReactFrontend> {
+    return kind === "desk" ? import("./desk/frontend.tsx") : import("./react/frontend.tsx");
+  }
+
+  private async startFrontend(kind: "react" | "desk"): Promise<void> {
+    try {
+      this.frontend = await this.loadFrontend(kind);
+      this.frontendKind = kind;
+    } catch {
+      this.frontend = undefined;
+      this.frontendKind = "classic";
+      webInterface.choose("classic");
+    }
     this.start();
   }
 
   private readonly changeInterface: SetInterface = async (value: WebInterface) => {
     const revision = ++this.interfaceGeneration;
-    if (value === (this.frontend ? "react" : "classic")) return true;
+    if (value === this.frontendKind) return true;
     if (this.view?.dirty) throw new Error(t("Save your edits before switching interfaces."));
     const generation = this.generation;
-    const frontend = value === "react" ? await import("./react/frontend.tsx") : undefined;
+    const frontend = value === "classic" ? undefined : await this.loadFrontend(value);
     if (revision !== this.interfaceGeneration || generation !== this.generation) return false;
     if (this.view?.dirty) throw new Error(t("Save your edits before switching interfaces."));
     this.frontend = frontend;
+    this.frontendKind = value;
     const saved = webInterface.choose(value);
     if (this.session) this.rebuildView();
     else if (this.connectArgs && !this.pending) this.showConnect(...this.connectArgs);
