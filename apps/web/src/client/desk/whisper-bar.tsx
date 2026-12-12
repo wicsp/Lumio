@@ -1,0 +1,194 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { ResourceRef } from "@lumio/schema";
+import { errorText, type Session } from "../api.ts";
+import { newRequestId } from "../commands.ts";
+import { t } from "../i18n.ts";
+import { buildFocus, navigateRoute } from "../workbench-assist.ts";
+import type { PaperRef } from "./state.ts";
+
+export function WhisperBar({
+  session,
+  focus,
+  cue,
+  onCue,
+  onClearCue,
+  onConversationReady,
+  onLiveChange,
+  onChatUpdated,
+  onExpandChat,
+  onPullRef,
+  onRefresh,
+}: {
+  session: Session;
+  focus?: ResourceRef;
+  cue: string;
+  onCue(text: string): void;
+  onClearCue(): void;
+  onConversationReady(id: string): void;
+  onLiveChange(live?: { question: string; text: string }): void;
+  onChatUpdated(): void;
+  onExpandChat(): void;
+  onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onRefresh(): void;
+}) {
+  const { client } = session;
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const streamRef = useRef<AbortController | null>(null);
+  const mainReq = useRef<Promise<string> | undefined>(undefined);
+
+  const ensureMain = useCallback(() => {
+    return (mainReq.current ??= client.assistantMain(newRequestId("main")).then(
+      value => {
+        onConversationReady(value.conversation);
+        return value.conversation;
+      },
+      cause => {
+        mainReq.current = undefined;
+        throw cause;
+      },
+    ));
+  }, [client, onConversationReady]);
+
+  useEffect(() => () => streamRef.current?.abort(), []);
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    const message = input.trim();
+    if (!message || streamRef.current) return;
+    setInput("");
+    const controller = new AbortController();
+    const request_id = newRequestId("chat");
+    const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
+    const scoped = focus
+      ? buildFocus({ section, id: focus.id, label: focus.label, revision: focus.revision })
+      : undefined;
+
+    streamRef.current = controller;
+    setBusy(true);
+    onCue("正在思考…");
+    onLiveChange({ question: message, text: "" });
+    let acc = "";
+
+    try {
+      const conversation = await ensureMain();
+      if (session.signal.aborted || controller.signal.aborted) return;
+      for await (const ev of client.assistantEvents(
+        {
+          request_id,
+          conversation,
+          message,
+          ...(scoped && { focus: scoped }),
+          workbench_receipts: true,
+        },
+        controller.signal,
+        true,
+      )) {
+        if (ev.type === "token") {
+          acc += ev.delta;
+          onLiveChange({ question: message, text: acc });
+          // Show concise cue in the floating Jarvis pill (first ~160 chars)
+          const firstLine = acc.replace(/\s+/g, " ").trim();
+          onCue(firstLine.length > 180 ? firstLine.slice(0, 180) + "…（点「长讨论 ↗」看全文）" : firstLine);
+        } else if (ev.type === "notice") {
+          onRefresh();
+        } else if (ev.type === "error") {
+          onCue(ev.error);
+        } else if (ev.type === "ui") {
+          if (ev.action.action === "navigate") {
+            const [sec, id] = navigateRoute(ev.action);
+            if (id && (sec === "knowledge" || sec === "work")) {
+              onPullRef({ kind: sec === "knowledge" ? "note" : "task", id }, "助手建议");
+              void client.recordPresentation(conversation, {
+                tool: ev.tool,
+                turn: ev.turn,
+                client: newRequestId("display"),
+                outcome: "presented",
+              }).catch(() => {});
+            }
+          } else if (ev.action.action === "show" && ev.action.panel.kind === "refs") {
+            const first = ev.action.panel.refs[0];
+            if (first && (first.module === "knowledge" || (first.module === "work" && first.id.startsWith("task_")))) {
+              onPullRef(
+                { kind: first.module === "knowledge" ? "note" : "task", id: first.id, title: first.label },
+                "助手找到的相关资料",
+              );
+            }
+          }
+        }
+      }
+    } catch (cause) {
+      if (!session.signal.aborted) {
+        onCue(controller.signal.aborted ? "已停止生成。" : errorText(cause));
+      }
+    } finally {
+      onLiveChange(undefined);
+      setBusy(false);
+      streamRef.current = null;
+      onChatUpdated();
+    }
+  }
+
+  return (
+    <div className="pd-whisper-wrap">
+      {cue && (
+        <div
+          role="status"
+          className="w-full rounded-[13px] px-3.5 py-2.5 text-[13px] leading-relaxed shadow-[var(--pd-shadow-float)] flex items-start gap-2.5"
+          style={{ background: "rgba(30, 28, 25, 0.91)", color: "#f6f4ef", backdropFilter: "blur(14px)" }}
+        >
+          <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#9ec5f0]" />
+          <span className="min-w-0 flex-1 break-words">{cue}</span>
+          <button
+            type="button"
+            onClick={onClearCue}
+            className="shrink-0 px-1.5 py-0.5 text-xs text-white/60 hover:text-white"
+          >
+            收起
+          </button>
+        </div>
+      )}
+
+      <form
+        onSubmit={e => void send(e)}
+        className="w-full flex items-center gap-2 rounded-full border border-[var(--pd-edge-strong)] px-3.5 py-1.5 shadow-[var(--pd-shadow-float)]"
+        style={{ background: "color-mix(in srgb, var(--pd-paper) 90%, transparent)", backdropFilter: "blur(16px)" }}
+      >
+        <input
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          disabled={busy}
+          placeholder={focus?.label ? `对着《${focus.label}》开口…` : "像面对面一样对助手说一句…"}
+          className="flex-1 min-w-0 text-[13.5px] text-[var(--pd-ink)] placeholder:text-[var(--pd-ink-3)] focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            void ensureMain().catch(() => {});
+            onExpandChat();
+          }}
+          className="shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)]"
+        >
+          长讨论 ↗
+        </button>
+        {busy ? (
+          <button
+            type="button"
+            onClick={() => streamRef.current?.abort()}
+            className="shrink-0 rounded-full bg-[var(--pd-crimson)] px-3 py-1 text-xs font-medium text-white"
+          >
+            {t("Stop")}
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!input.trim()}
+            className="shrink-0 rounded-full bg-[var(--pd-ink)] px-3.5 py-1 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-40"
+          >
+            开口
+          </button>
+        )}
+      </form>
+    </div>
+  );
+}

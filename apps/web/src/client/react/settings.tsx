@@ -85,8 +85,12 @@ function General() {
       </label>
       <div className="set-row">
         <span className="set-label">{t("Web interface")}</span>
-        <Button onClick={() => void setInterface("classic")
-          .catch(cause => setSwitchError(cause instanceof Error ? cause.message : errorText(cause)))}>{t("Classic interface")}</Button>
+        <div className="rx-actions">
+          <Button onClick={() => void setInterface("classic")
+            .catch(cause => setSwitchError(cause instanceof Error ? cause.message : errorText(cause)))}>{t("Classic interface")}</Button>
+          <Button primary onClick={() => void setInterface("desk")
+            .catch(cause => setSwitchError(cause instanceof Error ? cause.message : errorText(cause)))}>{t("Paper desk")}</Button>
+        </div>
       </div>
       {switchError && <p className="rx-error" role="alert">{switchError}</p>}
     </Group>
