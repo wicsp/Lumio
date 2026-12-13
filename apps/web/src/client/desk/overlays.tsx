@@ -367,7 +367,7 @@ export function DeskOverview({
                 className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-summary)] p-3 text-left space-y-1 hover:border-[var(--pd-ink-2)] transition-colors"
               >
                 <span className="block text-[11px] text-[var(--pd-ink-3)]">00 · 封面 Note</span>
-                <strong className="block font-[var(--pd-serif)] text-sm text-[var(--pd-ink)] truncate">
+                <strong className="block pd-serif text-sm text-[var(--pd-ink)] truncate">
                   {desk.name} · 总结与待办
                 </strong>
                 <span className="block text-xs text-[var(--pd-ink-3)] line-clamp-2">
@@ -384,7 +384,7 @@ export function DeskOverview({
                   <span className="block text-[11px] text-[var(--pd-ink-3)]">
                     0{i + 1} · {doc.kind === "note" ? "笔记纸" : "任务纸"}
                   </span>
-                  <strong className="block font-[var(--pd-serif)] text-sm text-[var(--pd-ink)] truncate">
+                  <strong className="block pd-serif text-sm text-[var(--pd-ink)] truncate">
                     {doc.title ?? doc.id}
                   </strong>
                 </button>

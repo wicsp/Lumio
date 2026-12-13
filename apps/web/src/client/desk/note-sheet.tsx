@@ -248,7 +248,7 @@ export function NoteSheet({
                   aria-label={t("Title")}
                 />
               ) : (
-                <h1 className="font-[var(--pd-serif)] text-[24px] font-bold leading-snug text-[var(--pd-ink)] mb-3">
+                <h1 className="pd-serif text-[24px] font-bold leading-snug text-[var(--pd-ink)] mb-3">
                   {display.note.title}
                 </h1>
               )}
@@ -364,7 +364,7 @@ export function NoteSheet({
         <div className="pd-back space-y-6">
           <div>
             <div className="text-[11.5px] text-[var(--pd-ink-3)] mb-1">纸张背面 · 元信息与双链</div>
-            <h2 className="font-[var(--pd-serif)] text-[20px] font-bold text-[var(--pd-ink)]">{currentTitle}</h2>
+            <h2 className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">{currentTitle}</h2>
           </div>
 
           {display && (
@@ -372,12 +372,12 @@ export function NoteSheet({
               <dt className="text-[var(--pd-ink-3)]">类型</dt>
               <dd className="m-0 text-[var(--pd-ink)]">{display.note.type}</dd>
               <dt className="text-[var(--pd-ink-3)]">路径</dt>
-              <dd className="m-0 font-[var(--pd-mono)] text-xs text-[var(--pd-ink-2)] break-all">{display.note.path}</dd>
+              <dd className="m-0 pd-mono text-xs text-[var(--pd-ink-2)] break-all">{display.note.path}</dd>
               {noteId && (
                 <>
                   <dt className="text-[var(--pd-ink-3)]">稳定 ID</dt>
                   <dd className="m-0 flex items-center gap-2">
-                    <code className="font-[var(--pd-mono)] text-xs">{noteId}</code>
+                    <code className="pd-mono text-xs">{noteId}</code>
                     <button
                       type="button"
                       onClick={() => {

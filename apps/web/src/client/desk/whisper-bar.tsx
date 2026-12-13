@@ -149,17 +149,13 @@ export function WhisperBar({
         </div>
       )}
 
-      <form
-        onSubmit={e => void send(e)}
-        className="w-full flex items-center gap-2 rounded-full border border-[var(--pd-edge-strong)] px-3.5 py-1.5 shadow-[var(--pd-shadow-float)]"
-        style={{ background: "color-mix(in srgb, var(--pd-paper) 90%, transparent)", backdropFilter: "blur(16px)" }}
-      >
+      <form onSubmit={e => void send(e)} className="pd-whisper-pill">
         <input
           value={input}
           onChange={e => setInput(e.target.value)}
           disabled={busy}
           placeholder={focus?.label ? `对着《${focus.label}》开口…` : "像面对面一样对助手说一句…"}
-          className="flex-1 min-w-0 text-[13.5px] text-[var(--pd-ink)] placeholder:text-[var(--pd-ink-3)] focus:outline-none"
+          className="pd-whisper-input"
         />
         <button
           type="button"
@@ -167,7 +163,7 @@ export function WhisperBar({
             void ensureMain().catch(() => {});
             onExpandChat();
           }}
-          className="shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)]"
+          className="shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] transition-colors"
         >
           长讨论 ↗
         </button>
@@ -175,7 +171,7 @@ export function WhisperBar({
           <button
             type="button"
             onClick={() => streamRef.current?.abort()}
-            className="shrink-0 rounded-full bg-[var(--pd-crimson)] px-3 py-1 text-xs font-medium text-white"
+            className="shrink-0 rounded-full bg-[var(--pd-crimson)] px-3.5 py-1.5 text-xs font-medium text-white"
           >
             {t("Stop")}
           </button>
@@ -183,7 +179,7 @@ export function WhisperBar({
           <button
             type="submit"
             disabled={!input.trim()}
-            className="shrink-0 rounded-full bg-[var(--pd-ink)] px-3.5 py-1 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-40"
+            className="shrink-0 rounded-full bg-[var(--pd-ink)] px-3.5 py-1.5 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-40 transition-opacity"
           >
             开口
           </button>

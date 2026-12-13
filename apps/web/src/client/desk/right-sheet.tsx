@@ -118,7 +118,7 @@ function ApprovalSheetBody({
             </span>
           </div>
 
-          <h1 className="font-[var(--pd-serif)] text-[21px] font-bold leading-snug text-[var(--pd-ink)]">
+          <h1 className="pd-serif text-[21px] font-bold leading-snug text-[var(--pd-ink)]">
             {title}
           </h1>
 
@@ -184,7 +184,7 @@ function ApprovalSheetBody({
       ) : (
         <div className="pd-back space-y-3">
           <div className="text-[11.5px] text-[var(--pd-ink-3)]">纸张背面 · 原始技术参数</div>
-          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3.5 font-[var(--pd-mono)] text-xs whitespace-pre-wrap overflow-x-auto leading-relaxed">
+          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3.5 pd-mono text-xs whitespace-pre-wrap overflow-x-auto leading-relaxed">
             {JSON.stringify(decision.item, null, 2)}
           </pre>
         </div>
@@ -233,7 +233,7 @@ function ChatSheetBody({
           </span>
           <span>聊完随时收走，不常驻侧栏</span>
         </div>
-        <h1 className="font-[var(--pd-serif)] text-[20px] font-bold text-[var(--pd-ink)]">
+        <h1 className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">
           与助手的深度推演
         </h1>
 

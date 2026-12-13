@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { buildAssets } from "../../src/build.ts";
 import { webInterface } from "../../src/client/browser-preferences.ts";
 import {
   addPrimaryPaper,
@@ -47,4 +48,11 @@ test("primary paper list enforces the 4-document cognitive cap and deduplicates"
   expect(overflow.full).toBe(true);
   expect(overflow.added).toBe(false);
   expect(overflow.list).toHaveLength(MAX_PRIMARY_DOCS);
+});
+
+test("buildAssets isolates classic CSS inside @layer classic so Paper Desk Tailwind utilities win", async () => {
+  const assets = await buildAssets();
+  expect(assets.css.startsWith("@layer classic, theme, base, components, utilities;\n@layer classic {\n")).toBe(true);
+  expect(assets.css).toContain(".pd-whisper-pill");
+  expect(assets.css).toContain(".pd-goal-input");
 });
