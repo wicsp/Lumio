@@ -55,4 +55,13 @@ test("buildAssets isolates classic CSS inside @layer classic so Paper Desk Tailw
   expect(assets.css.startsWith("@layer classic, theme, base, components, utilities;\n@layer classic {\n")).toBe(true);
   expect(assets.css).toContain(".pd-whisper-pill");
   expect(assets.css).toContain(".pd-goal-input");
+  expect(assets.css).toContain(".kind-job");
+});
+
+test("primary paper list supports project home papers alongside notes and tasks", () => {
+  const first = addPrimaryPaper([], { kind: "home", id: "prj_1", title: "项目 · 主页" });
+  expect(first.added).toBe(true);
+  const dup = addPrimaryPaper(first.list, { kind: "home", id: "prj_1" });
+  expect(dup.added).toBe(false);
+  expect(dup.list).toHaveLength(1);
 });

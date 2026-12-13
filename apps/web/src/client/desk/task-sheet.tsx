@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Lock, Play } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
-import { commentCommand, workPatchCommand } from "../commands.ts";
+import { commentCommand, dispatchCommand, workPatchCommand } from "../commands.ts";
 import { ago, dueLabel } from "../format.ts";
 import { t } from "../i18n.ts";
 import { turnActionCommand, turnActions, TURN_ACTION_LABELS, turnText } from "../turn.ts";
@@ -107,9 +108,32 @@ export function TaskSheet({
     }
   }
 
+  async function runDelegate() {
+    if (!task || !task.next_target?.target || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.workCommand(dispatchCommand(task, task.next_target.target));
+      onRefresh();
+      onSpeak(`已将《${task.title}》委托给 ${task.next_target.target}。`);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const due = task ? dueLabel(task.due) : undefined;
   const actions = task ? turnActions(task) : [];
   const comments = detail.data?.comments ?? [];
+  const blockers = task?.blocked_by ?? [];
+  const canDelegate = Boolean(
+    task &&
+    task.outcome === "open" &&
+    blockers.length === 0 &&
+    task.turn.reason !== "working" &&
+    task.next_target?.target,
+  );
 
   return (
     <div className="pd-pane-content">
@@ -208,8 +232,40 @@ export function TaskSheet({
                 aria-label={t("Title")}
               />
 
-              {actions.length > 0 && (
+              {blockers.length > 0 && (
+                <div className="rounded-xl border border-[var(--pd-ochre)]/35 bg-[var(--pd-ochre-soft)] px-3.5 py-2.5 space-y-1.5">
+                  <div className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--pd-ochre)]">
+                    <Lock className="h-3.5 w-3.5" />
+                    等待 {blockers.length} 项前置任务完成后才能开工
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {blockers.map(blockerId => (
+                      <button
+                        key={blockerId}
+                        type="button"
+                        onClick={() => onPullRef({ kind: "task", id: blockerId }, task.title)}
+                        className="rounded-md bg-[var(--pd-paper)] px-2 py-0.5 text-[11.5px] pd-mono text-[var(--pd-ink)] border border-[var(--pd-edge)] hover:border-[var(--pd-ochre)]"
+                      >
+                        {blockerId} →
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(canDelegate || actions.length > 0) && (
                 <div className="flex flex-wrap gap-2">
+                  {canDelegate && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void runDelegate()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--pd-ink)] px-3.5 py-1.5 text-xs font-medium text-[var(--pd-paper)] hover:opacity-90 disabled:opacity-45"
+                    >
+                      <Play className="h-3 w-3" />
+                      委托给 {task.next_target!.target}
+                    </button>
+                  )}
                   {actions.map(action => (
                     <button
                       key={action}
@@ -221,6 +277,31 @@ export function TaskSheet({
                       {t(TURN_ACTION_LABELS[action])}
                     </button>
                   ))}
+                </div>
+              )}
+
+              {((task.tags?.length ?? 0) > 0 || (task.references?.length ?? 0) > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {task.tags?.map(tag => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2 py-0.5 text-[11px] text-[var(--pd-ink-2)]"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                  {task.references?.map((ref, idx) =>
+                    ref.module === "knowledge" && ref.id ? (
+                      <button
+                        key={`${ref.id}:${idx}`}
+                        type="button"
+                        onClick={() => onPullRef({ kind: "note", id: ref.id, title: ref.label || ref.id }, task.title)}
+                        className="rounded-full bg-[var(--pd-accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--pd-accent)] hover:bg-[var(--pd-accent)] hover:text-[var(--pd-paper)] transition-colors"
+                      >
+                        [[{ref.label || ref.id}]]
+                      </button>
+                    ) : null,
+                  )}
                 </div>
               )}
 

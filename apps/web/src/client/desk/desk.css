@@ -17,6 +17,8 @@
   --pd-approval-spine: #f5e8e4;
   --pd-chat: #f5f7fa;
   --pd-chat-spine: #e9eef5;
+  --pd-job: #f4f8f5;
+  --pd-job-spine: #e7f0ea;
   --pd-edge: #ded9ce;
   --pd-edge-strong: #c7c0b2;
   --pd-ink: #1e1c19;
@@ -52,6 +54,8 @@
   --pd-approval-spine: #2f2320;
   --pd-chat: #1a1e24;
   --pd-chat-spine: #212730;
+  --pd-job: #19211d;
+  --pd-job-spine: #202b25;
   --pd-edge: #302e2a;
   --pd-edge-strong: #46433c;
   --pd-ink: #f1efe9;
@@ -201,6 +205,10 @@
 .pd-pane.reference.kind-chat .pd-pane-content { background: var(--pd-chat); }
 .pd-pane.reference.kind-chat .pd-spine { background: var(--pd-chat-spine); }
 
+.pd-pane.reference.kind-job { background: var(--pd-job); border-top-color: var(--pd-sage); }
+.pd-pane.reference.kind-job .pd-pane-content { background: var(--pd-job); }
+.pd-pane.reference.kind-job .pd-spine { background: var(--pd-job-spine); }
+
 /* ── 42px Sticky Vertical Spine ── */
 .pd-spine {
   flex: 0 0 var(--pd-spine-w);
@@ -222,6 +230,7 @@
 .pd-pane.reference .pd-spine-num { color: var(--pd-ochre); font-weight: 600; }
 .pd-pane.reference.kind-approval .pd-spine-num { color: var(--pd-crimson); }
 .pd-pane.reference.kind-chat .pd-spine-num { color: var(--pd-accent); }
+.pd-pane.reference.kind-job .pd-spine-num { color: var(--pd-sage); }
 .pd-spine-title {
   writing-mode: vertical-rl;
   text-orientation: mixed;
@@ -240,6 +249,7 @@
 .pd-pane.reference .pd-spine-dot { background: var(--pd-ochre); }
 .pd-pane.reference.kind-approval .pd-spine-dot { background: var(--pd-crimson); }
 .pd-pane.reference.kind-chat .pd-spine-dot { background: var(--pd-accent); }
+.pd-pane.reference.kind-job .pd-spine-dot { background: var(--pd-sage); }
 
 /* ── Paper Body & Editorial Markdown ── */
 .pd-pane-content {

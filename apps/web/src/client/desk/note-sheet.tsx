@@ -256,26 +256,40 @@ export function NoteSheet({
               <div className={`pd-body-grid mt-5 ${!hasMargins ? "no-margin" : ""}`}>
                 <div className="min-w-0">
                   {editingBody && editable && noteId ? (
-                    <div className="pd-editor-host rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3">
-                      <NoteBody
-                        client={client}
-                        id={noteId}
-                        title={titleDraft}
-                        value={bodyDraft}
-                        imageOrigins={imageOrigins}
-                        onChange={(next, composing) => {
-                          setBodyDraft(next);
-                          if (!composing) scheduleSave(titleDraft, next);
-                        }}
-                        open={ref => onPullRef({ kind: "note", id: ref }, currentTitle)}
-                        save={() => void persist(titleDraft, bodyDraft)}
-                      />
+                    <div className="space-y-2">
+                      <div className="pd-editor-host rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3">
+                        <NoteBody
+                          client={client}
+                          id={noteId}
+                          title={titleDraft}
+                          value={bodyDraft}
+                          imageOrigins={imageOrigins}
+                          onChange={(next, composing) => {
+                            setBodyDraft(next);
+                            if (!composing) scheduleSave(titleDraft, next);
+                          }}
+                          open={ref => onPullRef({ kind: "note", id: ref }, currentTitle)}
+                          save={() => void persist(titleDraft, bodyDraft)}
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void persist(titleDraft, bodyDraft);
+                            setEditingBody(false);
+                          }}
+                          className="rounded-lg bg-[var(--pd-ink)] px-3 py-1 text-xs font-medium text-[var(--pd-paper)]"
+                        >
+                          完成编辑
+                        </button>
+                      </div>
                     </div>
-                  ) : (
+                  ) : display.body?.trim() ? (
                     <div
                       className="pd-markdown"
                       onDoubleClick={() => { if (editable) setEditingBody(true); }}
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body || "") }}
+                      dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body) }}
                       onClick={event => {
                         const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
                         if (!targetNote) return;
@@ -283,6 +297,16 @@ export function NoteSheet({
                         onPullRef({ kind: "note", id: targetNote }, currentTitle);
                       }}
                     />
+                  ) : editable ? (
+                    <button
+                      type="button"
+                      onClick={() => setEditingBody(true)}
+                      className="w-full rounded-xl border border-dashed border-[var(--pd-edge-strong)] px-4 py-6 text-left text-[13.5px] text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)]/60 hover:text-[var(--pd-ink-2)] transition-colors"
+                    >
+                      这张纸还是空白的，点击这里开始书写…
+                    </button>
+                  ) : (
+                    <p className="text-sm text-[var(--pd-ink-3)]">暂无正文。</p>
                   )}
                 </div>
 

@@ -3,7 +3,7 @@ import type { JobAttention, Proposal, WorkAttention, WorkProject } from "@lumio/
 export const MAX_PRIMARY_DOCS = 4;
 export const SPINE_WIDTH = 42;
 
-export type PaperKind = "note" | "task";
+export type PaperKind = "home" | "note" | "task";
 
 export interface PaperRef {
   kind: PaperKind;
@@ -19,7 +19,8 @@ export type DeskDecision =
 export type RightSheetPayload =
   | { kind: "ref"; paper: PaperRef; sourceTitle: string; afterPrimaryId: string }
   | { kind: "approval"; decision: DeskDecision; afterPrimaryId: string }
-  | { kind: "chat"; afterPrimaryId: string };
+  | { kind: "chat"; afterPrimaryId: string }
+  | { kind: "job"; jobId: string; title?: string; afterPrimaryId: string };
 
 export interface DeskModel {
   id: string; // "free" or WorkProject.id
