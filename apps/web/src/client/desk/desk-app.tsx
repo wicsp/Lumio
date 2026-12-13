@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Notice, ResourceRef, WorkProject } from "@lumio/schema";
+import type { Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
 import { Settings } from "lucide-react";
 import type { Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
@@ -9,6 +9,7 @@ import { t } from "../i18n.ts";
 import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 import { onTheme, resolvedTheme } from "../theme.ts";
 import { needsYouCount, pendingNotices, visibleDecisions } from "../workbench-data.ts";
+import { HomeSheet } from "./home-sheet.tsx";
 import { NoteSheet } from "./note-sheet.tsx";
 import { BringToDeskModal, CornerTrayPopover, DeskOverview, DeskQuickSettings } from "./overlays.tsx";
 import { RightSheetBody } from "./right-sheet.tsx";
@@ -50,6 +51,7 @@ export function PaperDeskApp({
   const live = useMemo(() => new LiveData(session.client, session.hub), [session]);
   const [snapshot, setSnapshot] = useState<LiveSnapshot>();
   const [projects, setProjects] = useState<WorkProject[]>([]);
+  const [jobs, setJobs] = useState<Job[]>([]);
   const [recentNotes, setRecentNotes] = useState<PaperRef[]>([]);
   const [revision, setRevision] = useState(0);
   const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1440));
@@ -86,6 +88,9 @@ export function PaperDeskApp({
       void session.client.workProjects().then(list => {
         if (!session.signal.aborted) setProjects(list.filter(p => p.status !== "done"));
       }).catch(() => {});
+      void session.client.jobs().then(list => {
+        if (!session.signal.aborted) setJobs(list);
+      }).catch(() => {});
       void session.client.search("", { limit: 4 }).then(res => {
         if (!session.signal.aborted) {
           setRecentNotes(res.hits.map(h => ({ kind: "note", id: h.note.id ?? h.note.path, title: h.note.title })));
@@ -112,15 +117,17 @@ export function PaperDeskApp({
     document.title = t("{0} · Lumio", t("Paper desk"));
   }, []);
 
-  // Build ordered list of Desks: Free Desk + Active Projects
+  // Build ordered list of Desks: Active Projects (defaulting to Home paper) + Free Desk
   const desks: DeskModel[] = useMemo(() => {
     const list: DeskModel[] = [];
     for (const project of projects) {
+      const saved = deskPapers[project.id];
+      const defaultHome: PaperRef[] = [{ kind: "home", id: project.id, title: `${project.title} · 主页` }];
       list.push({
         id: project.id,
         name: project.title,
         project,
-        primaryDocs: deskPapers[project.id] ?? [],
+        primaryDocs: saved !== undefined ? saved : defaultHome,
       });
     }
     const freeDocs = deskPapers["free"] ?? recentNotes.slice(0, 2);
@@ -131,6 +138,11 @@ export function PaperDeskApp({
     });
     return list;
   }, [projects, deskPapers, recentNotes]);
+
+  const runningJobCount = useMemo(
+    () => jobs.filter(j => j.status === "running" || j.status === "queued").length,
+    [jobs],
+  );
 
   const activeDeskIdx = activeDeskId ? Math.max(0, desks.findIndex(d => d.id === activeDeskId)) : 0;
   const activeDesk = desks[activeDeskIdx] ?? desks[0]!;
@@ -373,16 +385,26 @@ export function PaperDeskApp({
           onClick={() => { setTrayOpen(v => !v); setSettingsOpen(false); }}
           className="pd-hud-pill"
         >
-          {cornerCount > 0 && (
+          {(cornerCount > 0 || runningJobCount > 0) && (
             <span
-              className="h-1.5 w-1.5 rounded-full"
+              className={`h-1.5 w-1.5 rounded-full ${runningJobCount > 0 && decisions.length === 0 ? "animate-pulse" : ""}`}
               style={{
-                background: decisions.length > 0 ? "var(--pd-crimson)" : "var(--pd-ochre)",
-                boxShadow: decisions.length > 0 ? "0 0 0 3px var(--pd-crimson-soft)" : "0 0 0 3px var(--pd-ochre-soft)",
+                background:
+                  decisions.length > 0
+                    ? "var(--pd-crimson)"
+                    : runningJobCount > 0
+                      ? "var(--pd-sage)"
+                      : "var(--pd-ochre)",
+                boxShadow:
+                  decisions.length > 0
+                    ? "0 0 0 3px var(--pd-crimson-soft)"
+                    : runningJobCount > 0
+                      ? "0 0 0 3px var(--pd-sage-soft)"
+                      : "0 0 0 3px var(--pd-ochre-soft)",
               }}
             />
           )}
-          <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : ""}</span>
+          <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span>
         </button>
         <span className="pd-hud-sep" />
         <button
@@ -453,7 +475,7 @@ export function PaperDeskApp({
                             onClick={() => scrollDeskToIndex(desk.id, roles, sIdx, true)}
                           >
                             <span className="pd-spine-num">00</span>
-                            <span className="pd-spine-title">{desk.name} · 封面总结</span>
+                            <span className="pd-spine-title">{desk.name} · 状态卡</span>
                             <span className="pd-spine-dot" />
                           </button>
                           <div className="pd-pane-content">
@@ -461,11 +483,25 @@ export function PaperDeskApp({
                               desk={desk}
                               deskIndex={dIdx}
                               tasks={tasks}
+                              runningJobCount={runningJobCount}
                               session={session}
                               onFocusPaper={paper => {
                                 const targetIdx = slots.findIndex(s => s.kind === "primary" && paperKey(s.paper) === paperKey(paper));
                                 if (targetIdx >= 0) scrollDeskToIndex(desk.id, roles, targetIdx, true);
                               }}
+                              onOpenHome={
+                                desk.project
+                                  ? () => {
+                                      const homeRef: PaperRef = { kind: "home", id: desk.project!.id, title: `${desk.name} · 主页` };
+                                      const existingIdx = slots.findIndex(s => s.kind === "primary" && paperKey(s.paper) === paperKey(homeRef));
+                                      if (existingIdx >= 0) {
+                                        scrollDeskToIndex(desk.id, roles, existingIdx, true);
+                                      } else {
+                                        addPrimary(desk.id, homeRef);
+                                      }
+                                    }
+                                  : undefined
+                              }
                               onPullPaper={(paper, src) => {
                                 const afterId = activePrimaryByDesk[desk.id] ?? (desk.primaryDocs[0] ? paperKey(desk.primaryDocs[0]) : "summary");
                                 openRightSheet(desk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
@@ -481,14 +517,30 @@ export function PaperDeskApp({
 
                     if (slot.kind === "reference") {
                       const payload = slot.payload;
-                      const kindCls = payload.kind === "approval" ? "kind-approval" : payload.kind === "chat" ? "kind-chat" : "";
-                      const spineNum = payload.kind === "approval" ? "审" : payload.kind === "chat" ? "聊" : "参";
+                      const kindCls =
+                        payload.kind === "approval"
+                          ? "kind-approval"
+                          : payload.kind === "chat"
+                            ? "kind-chat"
+                            : payload.kind === "job"
+                              ? "kind-job"
+                              : "";
+                      const spineNum =
+                        payload.kind === "approval"
+                          ? "审"
+                          : payload.kind === "chat"
+                            ? "聊"
+                            : payload.kind === "job"
+                              ? "产"
+                              : "参";
                       const spineTitle =
                         payload.kind === "approval"
                           ? "L2 待拍板"
                           : payload.kind === "chat"
                             ? "长讨论"
-                            : payload.paper.title ?? payload.paper.id;
+                            : payload.kind === "job"
+                              ? payload.title ?? "执行产物"
+                              : payload.paper.title ?? payload.paper.id;
                       return (
                         <article
                           key={slot.key}
@@ -543,7 +595,21 @@ export function PaperDeskApp({
                           <span className="pd-spine-title">{slot.paper.title ?? slot.paper.id}</span>
                           <span className="pd-spine-dot" />
                         </button>
-                        {slot.paper.kind === "note" ? (
+                        {slot.paper.kind === "home" && desk.project ? (
+                          <HomeSheet
+                            project={desk.project}
+                            tasks={tasks}
+                            session={session}
+                            canPutAway
+                            onPullRef={(paper, src) =>
+                              openRightSheet(desk.id, pKey, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: pKey })
+                            }
+                            onOpenCmd={() => setCmdOpen(true)}
+                            onPutAway={() => putAwayPrimary(desk.id, slot.paper)}
+                            onRefresh={() => refresh(["tasks", "attention", "notices"])}
+                            onSpeak={setCue}
+                          />
+                        ) : slot.paper.kind === "note" ? (
                           <NoteSheet
                             id={slot.paper.id}
                             session={session}
@@ -640,13 +706,25 @@ export function PaperDeskApp({
       <CornerTrayPopover
         open={trayOpen}
         onClose={() => setTrayOpen(false)}
+        session={session}
         decisions={decisions}
         notices={notices}
+        jobs={jobs}
         onOpenDecision={decision => {
           const afterId = activePrimaryKey ?? "summary";
           openRightSheet(activeDesk.id, afterId, { kind: "approval", decision, afterPrimaryId: afterId });
         }}
         onOpenNotice={handleOpenNotice}
+        onOpenJob={(jobId, title) => {
+          const afterId = activePrimaryKey ?? "summary";
+          openRightSheet(activeDesk.id, afterId, { kind: "job", jobId, title, afterPrimaryId: afterId });
+        }}
+        onPullRef={(paper, src) => {
+          const afterId = activePrimaryKey ?? "summary";
+          openRightSheet(activeDesk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+        }}
+        onRefresh={() => refresh()}
+        onSpeak={setCue}
       />
 
       <DeskQuickSettings

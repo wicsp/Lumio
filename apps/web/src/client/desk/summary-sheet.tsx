@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { WorkTask } from "@lumio/schema";
-import { Plus } from "lucide-react";
+import { Home, Plus } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand, workPatchCommand } from "../commands.ts";
 import { dueLabel } from "../format.ts";
@@ -12,8 +12,10 @@ export function SummarySheet({
   desk,
   deskIndex,
   tasks,
+  runningJobCount,
   session,
   onFocusPaper,
+  onOpenHome,
   onPullPaper,
   onOpenCmd,
   onRefresh,
@@ -22,8 +24,10 @@ export function SummarySheet({
   desk: DeskModel;
   deskIndex: number;
   tasks: readonly WorkTask[];
+  runningJobCount?: number;
   session: Session;
   onFocusPaper(paper: PaperRef): void;
+  onOpenHome?(): void;
   onPullPaper(paper: PaperRef, sourceTitle: string): void;
   onOpenCmd(): void;
   onRefresh(): void;
@@ -43,8 +47,10 @@ export function SummarySheet({
     ? tasks.filter(task => task.project === desk.project!.id && task.outcome === "open")
     : tasks.filter(task => !task.project && task.outcome === "open");
 
-  const needsTasks = deskTasks.filter(task => turnGroup(task) === "needs");
-  const openTasks = deskTasks.filter(task => turnGroup(task) !== "needs");
+  const needsTasks = deskTasks.filter(task => turnGroup(task) === "needs" && !(task.blocked_by?.length));
+  const blockedTasks = deskTasks.filter(task => Boolean(task.blocked_by?.length));
+  const openTasks = deskTasks.filter(task => turnGroup(task) !== "needs" || Boolean(task.blocked_by?.length));
+  const hasHomeOpen = Boolean(desk.project && desk.primaryDocs.some(d => d.kind === "home" && d.id === desk.project!.id));
 
   async function saveGoal() {
     if (!desk.project || savingGoal) return;
@@ -91,8 +97,14 @@ export function SummarySheet({
 
   return (
     <div className="pd-front">
-      <div className="text-[11.5px] tracking-wide text-[var(--pd-ink-3)] mb-2">
-        00 · 封面 Note
+      <div className="flex items-center justify-between gap-2 text-[11.5px] tracking-wide text-[var(--pd-ink-3)] mb-2">
+        <span>00 · 状态卡</span>
+        {runningJobCount ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--pd-sage-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--pd-sage)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse" />
+            {runningJobCount} 运行中
+          </span>
+        ) : null}
       </div>
       <h1 className="pd-serif text-[21px] font-bold leading-snug text-[var(--pd-ink)] mb-1.5">
         {deskNum} · {desk.name}
@@ -108,10 +120,38 @@ export function SummarySheet({
           className="pd-goal-input"
         />
       ) : (
-        <p className="text-[13px] leading-relaxed text-[var(--pd-ink-3)] mb-5">
+        <p className="text-[13px] leading-relaxed text-[var(--pd-ink-3)] mb-4">
           自由工作桌：放未归属项目的灵感、论文笔记与临时任务。
         </p>
       )}
+
+      {/* Status Tokens + Home Entry */}
+      <div className="flex flex-wrap items-center gap-1.5 mb-5">
+        {desk.project && onOpenHome && (
+          <button
+            type="button"
+            onClick={onOpenHome}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+              hasHomeOpen
+                ? "border-[var(--pd-accent)]/30 bg-[var(--pd-accent-soft)] text-[var(--pd-accent)]"
+                : "border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] text-[var(--pd-ink)] hover:border-[var(--pd-accent)]"
+            }`}
+          >
+            <Home className="h-3.5 w-3.5" />
+            {hasHomeOpen ? "聚焦项目主页" : "打开项目主页"}
+          </button>
+        )}
+        {needsTasks.length > 0 && (
+          <span className="rounded-lg bg-[var(--pd-crimson-soft)] px-2 py-1 text-[11px] font-medium text-[var(--pd-crimson)]">
+            待拍板 {needsTasks.length}
+          </span>
+        )}
+        {blockedTasks.length > 0 && (
+          <span className="rounded-lg bg-[var(--pd-ochre-soft)] px-2 py-1 text-[11px] font-medium text-[var(--pd-ochre)]">
+            受阻 {blockedTasks.length}
+          </span>
+        )}
+      </div>
 
       {error && (
         <p role="alert" className="mb-4 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
@@ -205,6 +245,10 @@ export function SummarySheet({
                   {needs ? (
                     <span className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-semibold bg-[var(--pd-crimson-soft)] text-[var(--pd-crimson)]">
                       待拍板
+                    </span>
+                  ) : task.blocked_by?.length ? (
+                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)]">
+                      受阻 {task.blocked_by.length}
                     </span>
                   ) : due ? (
                     <span className={`shrink-0 text-[11px] ${due.overdue ? "text-[var(--pd-crimson)] font-medium" : "text-[var(--pd-ink-3)]"}`}>

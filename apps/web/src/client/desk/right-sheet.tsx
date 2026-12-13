@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { errorText, type Session } from "../api.ts";
+import { artifactPresentation } from "../artifact-row.ts";
 import { answerCommand, newRequestId } from "../commands.ts";
+import { ago } from "../format.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import { useResource } from "../react/resources.ts";
@@ -286,6 +288,177 @@ function ChatSheetBody({
   );
 }
 
+function JobSheetBody({
+  jobId,
+  title,
+  session,
+  revision,
+  onPullRef,
+  onClose,
+  onRefresh,
+  onSpeak,
+}: {
+  jobId: string;
+  title?: string;
+  session: Session;
+  revision: number;
+  onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onClose(): void;
+  onRefresh(): void;
+  onSpeak(text: string): void;
+}) {
+  const detail = useResource(`pd:job:${jobId}`, revision, () => session.client.job(jobId), true);
+  const artifacts = useResource(`pd:job-art:${jobId}`, revision, () => session.client.jobArtifacts(jobId), true);
+  const [flipped, setFlipped] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [error, setError] = useState("");
+
+  const job = detail.data;
+  const isLive = job ? job.status === "queued" || job.status === "running" : false;
+  const engineLabel = job
+    ? `${job.spec.run.kind === "agent" ? job.spec.run.engine : "Command"} @ ${job.spec.runtime}`
+    : "";
+
+  async function stopJob() {
+    if (!job || stopping) return;
+    setStopping(true);
+    setError("");
+    try {
+      await session.client.cancelJob(job.spec.id);
+      onRefresh();
+      onSpeak("已请求停止本次运行。");
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return (
+    <div className="pd-pane-content">
+      <div className="absolute top-3.5 right-4 z-10 flex items-center gap-1">
+        {isLive && (
+          <button
+            type="button"
+            disabled={stopping}
+            onClick={() => void stopJob()}
+            className="rounded-md px-2 py-1 text-[11.5px] font-medium bg-[var(--pd-crimson-soft)] text-[var(--pd-crimson)] disabled:opacity-45"
+          >
+            {stopping ? "停止中…" : "停止运行"}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setFlipped(v => !v)}
+          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
+        >
+          {flipped ? "正面" : "翻面看原始数据"}
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
+        >
+          收走 ×
+        </button>
+      </div>
+
+      {!flipped ? (
+        <div className="pd-front space-y-5">
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--pd-ink-3)]">
+            <span className="rounded px-1.5 py-0.5 font-semibold text-[11px] bg-[var(--pd-sage-soft)] text-[var(--pd-sage)]">
+              执行产物纸 · {job?.status ?? "加载中"}
+            </span>
+            {engineLabel && <span className="pd-mono text-[11px]">{engineLabel}</span>}
+            {job?.spec.created && <span>{ago(job.spec.created)}</span>}
+          </div>
+
+          <h1 className="pd-serif text-[21px] font-bold leading-snug text-[var(--pd-ink)]">
+            {title || job?.spec.source?.task || job?.spec.id || jobId}
+          </h1>
+
+          {job?.spec.source?.task && (
+            <button
+              type="button"
+              onClick={() => onPullRef({ kind: "task", id: job.spec.source!.task! }, "执行产物")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs text-[var(--pd-accent)] hover:border-[var(--pd-edge-strong)]"
+            >
+              查看所属任务 →
+            </button>
+          )}
+
+          {detail.loading && !job && <p className="text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
+          {detail.error !== undefined && (
+            <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
+              {errorText(detail.error)}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
+              {error}
+            </p>
+          )}
+
+          {job?.result?.question && (
+            <div className="rounded-xl border border-[var(--pd-crimson)]/30 bg-[var(--pd-approval)] p-4 space-y-1.5">
+              <div className="text-[11px] font-semibold text-[var(--pd-crimson)]">Agent 正在等待你答复</div>
+              <div className="pd-markdown text-[14px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(job.result.question) }} />
+            </div>
+          )}
+
+          {job?.result?.report ? (
+            <div
+              className="pd-markdown"
+              onClick={event => {
+                const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
+                if (!targetNote) return;
+                event.preventDefault();
+                onPullRef({ kind: "note", id: targetNote }, title ?? "执行产物");
+              }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(job.result.report) }}
+            />
+          ) : (
+            <p className="text-[13.5px] text-[var(--pd-ink-3)]">
+              {isLive ? "Agent 正在执行中，产出汇报生成后会实时显示在这里…" : "本次运行未生成文字汇报。"}
+            </p>
+          )}
+
+          {artifacts.data && artifacts.data.length > 0 && (
+            <div className="pt-4 border-t border-dashed border-[var(--pd-edge)] space-y-2">
+              <div className="text-[11px] font-semibold tracking-wider text-[var(--pd-ink-3)]">
+                产出文件（{artifacts.data.length}）
+              </div>
+              <div className="space-y-1.5">
+                {artifacts.data.map(file => {
+                  const pres = artifactPresentation(file);
+                  return (
+                    <div
+                      key={file.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-3 py-2 text-xs"
+                    >
+                      <span className="truncate font-medium text-[var(--pd-ink)]">{pres.label || pres.filename}</span>
+                      <span className="shrink-0 pd-mono text-[11px] text-[var(--pd-ink-3)]">
+                        {Math.max(1, Math.round(file.size / 1024))} KB
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="pd-back space-y-3">
+          <div className="text-[11.5px] text-[var(--pd-ink-3)]">纸张背面 · 原始执行记录</div>
+          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3.5 pd-mono text-xs whitespace-pre-wrap overflow-x-auto leading-relaxed">
+            {JSON.stringify(job ?? { id: jobId }, null, 2)}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RightSheetBody({
   payload,
   session,
@@ -316,6 +489,20 @@ export function RightSheetBody({
       <ApprovalSheetBody
         decision={payload.decision}
         session={session}
+        onClose={onClose}
+        onRefresh={onRefresh}
+        onSpeak={onSpeak}
+      />
+    );
+  }
+  if (payload.kind === "job") {
+    return (
+      <JobSheetBody
+        jobId={payload.jobId}
+        title={payload.title}
+        session={session}
+        revision={revision}
+        onPullRef={onPullRef}
         onClose={onClose}
         onRefresh={onRefresh}
         onSpeak={onSpeak}

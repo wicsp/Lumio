@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import type { Notice, WorkTask } from "@lumio/schema";
-import { CheckSquare, FileText, Moon, Plus, Search, Sun } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { Capture, Job, Notice, WorkTask } from "@lumio/schema";
+import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sun } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
+import { captureInput } from "../capture-input.ts";
 import { newRequestId, taskCreateCommand } from "../commands.ts";
+import { ago } from "../format.ts";
 import type { SetInterface } from "../frontend.ts";
 import { lang, setLang, t } from "../i18n.ts";
 import { setTheme } from "../theme.ts";
@@ -243,76 +245,275 @@ export function BringToDeskModal({
 export function CornerTrayPopover({
   open,
   onClose,
+  session,
   decisions,
   notices,
+  jobs,
   onOpenDecision,
   onOpenNotice,
+  onOpenJob,
+  onPullRef,
+  onRefresh,
+  onSpeak,
 }: {
   open: boolean;
   onClose(): void;
+  session: Session;
   decisions: readonly DeskDecision[];
   notices: readonly Notice[];
+  jobs: readonly Job[];
   onOpenDecision(decision: DeskDecision): void;
   onOpenNotice(notice: Notice): void;
+  onOpenJob(jobId: string, title?: string): void;
+  onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onRefresh(): void;
+  onSpeak(text: string): void;
 }) {
+  const [tab, setTab] = useState<"attention" | "inbox" | "runs">("attention");
+  const [captures, setCaptures] = useState<Capture[]>([]);
+  const [loadingInbox, setLoadingInbox] = useState(false);
+  const [dropText, setDropText] = useState("");
+  const [dropping, setDropping] = useState(false);
+  const [dropError, setDropError] = useState("");
+
+  useEffect(() => {
+    if (!open || tab !== "inbox") return;
+    let active = true;
+    setLoadingInbox(true);
+    void session.client.captures({ untriaged: false, limit: 25 }).then(res => {
+      if (active) setCaptures(res.captures.filter(c => c.triage !== "discard"));
+    }).catch(() => {}).finally(() => {
+      if (active) setLoadingInbox(false);
+    });
+    return () => { active = false; };
+  }, [open, tab, session]);
+
   if (!open) return null;
+
+  const runningCount = jobs.filter(j => j.status === "running" || j.status === "queued").length;
+
+  async function submitDrop(event: FormEvent) {
+    event.preventDefault();
+    const req = captureInput(dropText, "web");
+    if (!req || dropping) return;
+    setDropping(true);
+    setDropError("");
+    try {
+      const res = await session.client.capture(req);
+      setDropText("");
+      setCaptures(prev => [res.capture, ...prev.filter(item => item.id !== res.capture.id)]);
+      onRefresh();
+      onSpeak("已投入收件托盘，后台整理中。");
+    } catch (cause) {
+      setDropError(errorText(cause));
+    } finally {
+      setDropping(false);
+    }
+  }
+
   return (
     <aside
       aria-label="桌角托盘"
-      className="fixed top-[52px] left-1/2 -translate-x-1/2 z-48 w-[min(360px,calc(100vw-24px))] max-h-[70vh] overflow-y-auto rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-3.5 shadow-[var(--pd-shadow-float)] space-y-2.5"
+      className="fixed top-[52px] left-1/2 -translate-x-1/2 z-48 w-[min(400px,calc(100vw-24px))] max-h-[72vh] flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
     >
-      <div className="flex items-center justify-between text-[11.5px] font-semibold text-[var(--pd-ink-3)]">
-        <span>桌角托盘（不打扰主视线）</span>
-        <button type="button" onClick={onClose} className="hover:text-[var(--pd-ink)]">收起</button>
+      <div className="flex items-center justify-between px-3.5 pt-3 pb-2 border-b border-[var(--pd-edge)]">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setTab("attention")}
+            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+              tab === "attention" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+            }`}
+          >
+            待处理{decisions.length + notices.length > 0 ? ` (${decisions.length + notices.length})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("inbox")}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+              tab === "inbox" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+            }`}
+          >
+            <Inbox className="h-3 w-3" />
+            收件箱
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("runs")}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+              tab === "runs" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+            }`}
+          >
+            <PlayCircle className="h-3 w-3" />
+            运行{runningCount > 0 ? ` (${runningCount})` : ""}
+          </button>
+        </div>
+        <button type="button" onClick={onClose} className="text-[11.5px] text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">
+          收起
+        </button>
       </div>
 
-      {decisions.length === 0 && notices.length === 0 && (
-        <p className="py-3 text-center text-xs text-[var(--pd-ink-3)]">桌角很安静，目前没有需要拍板或查看的事。</p>
-      )}
+      <div className="overflow-y-auto p-3.5 space-y-2.5">
+        {tab === "attention" && (
+          <>
+            {decisions.length === 0 && notices.length === 0 && (
+              <p className="py-4 text-center text-xs text-[var(--pd-ink-3)]">桌角很安静，目前没有需要拍板或查看的事。</p>
+            )}
 
-      {decisions.map((decision, idx) => {
-        const title =
-          decision.type === "proposal"
-            ? decision.item.operation.op
-            : decision.type === "round"
-              ? decision.taskTitle ?? decision.item.title
-              : decision.taskTitle ?? t("Agent run");
-        const desc =
-          decision.type === "proposal"
-            ? decision.item.reason ?? "等待你确认此操作"
-            : decision.type === "round"
-              ? decision.item.question ?? decision.item.summary ?? "等待你的回复"
-              : "运行中等待你的响应";
-        return (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => { onClose(); onOpenDecision(decision); }}
-            className="w-full text-left rounded-xl border border-[var(--pd-crimson)]/30 bg-[var(--pd-approval)] p-3 space-y-1 hover:border-[var(--pd-crimson)]/60 transition-colors"
-          >
-            <span className="block text-[11px] font-semibold text-[var(--pd-crimson)]">
-              ⚠ L2 待你拍板 · 人话意图卡
-            </span>
-            <strong className="block text-[13.5px] font-semibold text-[var(--pd-ink)] truncate">{title}</strong>
-            <span className="block text-xs text-[var(--pd-ink-2)] line-clamp-2">{desc}</span>
-          </button>
-        );
-      })}
+            {decisions.map((decision, idx) => {
+              const title =
+                decision.type === "proposal"
+                  ? decision.item.operation.op
+                  : decision.type === "round"
+                    ? decision.taskTitle ?? decision.item.title
+                    : decision.taskTitle ?? t("Agent run");
+              const desc =
+                decision.type === "proposal"
+                  ? decision.item.reason ?? "等待你确认此操作"
+                  : decision.type === "round"
+                    ? decision.item.question ?? decision.item.summary ?? "等待你的回复"
+                    : "运行中等待你的响应";
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => { onClose(); onOpenDecision(decision); }}
+                  className="w-full text-left rounded-xl border border-[var(--pd-crimson)]/30 bg-[var(--pd-approval)] p-3 space-y-1 hover:border-[var(--pd-crimson)]/60 transition-colors"
+                >
+                  <span className="block text-[11px] font-semibold text-[var(--pd-crimson)]">
+                    ⚠ L2 待你拍板 · 人话意图卡
+                  </span>
+                  <strong className="block text-[13.5px] font-semibold text-[var(--pd-ink)] truncate">{title}</strong>
+                  <span className="block text-xs text-[var(--pd-ink-2)] line-clamp-2">{desc}</span>
+                </button>
+              );
+            })}
 
-      {notices.slice(0, 6).map(notice => (
-        <button
-          key={notice.id}
-          type="button"
-          onClick={() => { onClose(); onOpenNotice(notice); }}
-          className="w-full text-left rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-3 space-y-1 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
-        >
-          <span className="block text-[11px] font-semibold text-[var(--pd-ochre)]">✦ 桌角提醒</span>
-          <strong className="block text-[13px] font-semibold text-[var(--pd-ink)] truncate">{noticeTitle(notice)}</strong>
-          {notice.summary && (
-            <span className="block text-xs text-[var(--pd-ink-2)] line-clamp-2">{noticePreview(notice.summary)}</span>
-          )}
-        </button>
-      ))}
+            {notices.slice(0, 6).map(notice => (
+              <button
+                key={notice.id}
+                type="button"
+                onClick={() => { onClose(); onOpenNotice(notice); }}
+                className="w-full text-left rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-3 space-y-1 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
+              >
+                <span className="block text-[11px] font-semibold text-[var(--pd-ochre)]">✦ 桌角提醒</span>
+                <strong className="block text-[13px] font-semibold text-[var(--pd-ink)] truncate">{noticeTitle(notice)}</strong>
+                {notice.summary && (
+                  <span className="block text-xs text-[var(--pd-ink-2)] line-clamp-2">{noticePreview(notice.summary)}</span>
+                )}
+              </button>
+            ))}
+          </>
+        )}
+
+        {tab === "inbox" && (
+          <>
+            <form onSubmit={e => void submitDrop(e)} className="flex items-center gap-1.5">
+              <input
+                value={dropText}
+                onChange={e => setDropText(e.target.value)}
+                disabled={dropping}
+                placeholder="丢一条链接、论文或随手想法…"
+                className="flex-1 min-w-0 rounded-xl border border-[var(--pd-edge-strong)] bg-[var(--pd-back)] px-3 py-2 text-xs text-[var(--pd-ink)] placeholder:text-[var(--pd-ink-3)] focus:bg-[var(--pd-paper)]"
+              />
+              <button
+                type="submit"
+                disabled={dropping || !dropText.trim()}
+                className="shrink-0 rounded-xl bg-[var(--pd-ink)] px-3 py-2 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-40"
+              >
+                投入
+              </button>
+            </form>
+            {dropError && (
+              <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-2.5 py-1.5 text-xs text-[var(--pd-crimson)]">
+                {dropError}
+              </p>
+            )}
+            {loadingInbox && captures.length === 0 && (
+              <p className="py-3 text-center text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>
+            )}
+            {!loadingInbox && captures.length === 0 && (
+              <p className="py-4 text-center text-xs text-[var(--pd-ink-3)]">收件托盘是空的。粘贴链接或想法即可直接丢进来。</p>
+            )}
+            {captures.map(item => {
+              const title = item.entity?.title || item.title || item.url || "未命名收集";
+              const noteId = item.entity?.id ?? item.ai_note;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!noteId}
+                  onClick={() => {
+                    if (!noteId) return;
+                    onClose();
+                    onPullRef({ kind: "note", id: noteId, title }, "收件箱");
+                  }}
+                  className="w-full text-left rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 space-y-0.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors disabled:opacity-60"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="truncate text-[13px] font-medium text-[var(--pd-ink)]">{title}</strong>
+                    <span className="shrink-0 text-[10.5px] text-[var(--pd-ink-3)]">{ago(item.created)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[var(--pd-ink-3)]">
+                    <span>{item.kind ?? "capture"}</span>
+                    <span>{noteId ? "拉到右侧 →" : item.state}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </>
+        )}
+
+        {tab === "runs" && (
+          <>
+            {jobs.length === 0 ? (
+              <p className="py-4 text-center text-xs text-[var(--pd-ink-3)]">最近没有 Agent 执行记录。</p>
+            ) : (
+              jobs.slice(0, 15).map(job => {
+                const isLive = job.status === "running" || job.status === "queued";
+                const engine = job.spec.run.kind === "agent" ? job.spec.run.engine : "Command";
+                return (
+                  <button
+                    key={job.spec.id}
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenJob(job.spec.id, job.spec.source?.task ?? `${engine} @ ${job.spec.runtime}`);
+                    }}
+                    className="w-full text-left rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 space-y-1 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            isLive
+                              ? "bg-[var(--pd-sage)] animate-pulse"
+                              : job.status === "failed"
+                                ? "bg-[var(--pd-crimson)]"
+                                : "bg-[var(--pd-ink-3)]"
+                          }`}
+                        />
+                        <span className={isLive ? "text-[var(--pd-sage)]" : "text-[var(--pd-ink-2)]"}>
+                          {job.status}
+                        </span>
+                      </span>
+                      <span className="text-[10.5px] text-[var(--pd-ink-3)]">{ago(job.spec.created)}</span>
+                    </div>
+                    <div className="truncate text-[13px] font-medium text-[var(--pd-ink)]">
+                      {engine} @ {job.spec.runtime}
+                    </div>
+                    {job.result?.report && (
+                      <div className="line-clamp-1 text-[11.5px] text-[var(--pd-ink-2)]">
+                        {job.result.report.replace(/\s+/g, " ").slice(0, 90)}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </>
+        )}
+      </div>
     </aside>
   );
 }
