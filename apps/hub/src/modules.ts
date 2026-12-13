@@ -43,6 +43,7 @@ import { SemanticSearch } from "./semantic-search.ts";
 import type { ImageHosting } from "./image-hosting.ts";
 import type { Glances } from "./glances.ts";
 import { WorkbenchAssistant } from "./workbench-assistant.ts";
+import { DeskStore } from "./desk-store.ts";
 import { WorkbenchTools } from "./workbench-tools.ts";
 import { FileKnowledgeRepository, SqliteWorkStore, SqliteAssistantStore, SqliteRoutineStore, SqliteArtifacts } from "@lumio/storage";
 import { ExecutionRoutines } from "@lumio/execution";
@@ -100,6 +101,7 @@ export class BusinessModules {
   readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
   readonly assistantMain: AssistantMainConversations;
+  readonly deskStore: DeskStore;
   readonly workbench: WorkbenchTools;
   readonly capabilities: Capabilities;
   readonly resources: Resources;
@@ -220,7 +222,8 @@ export class BusinessModules {
     this.capabilities = new Capabilities(this, store, config, options.authorize);
     this.assistantStore = new SqliteAssistantStore(store.db);
     this.assistantMain = new AssistantMainConversations(store, this.assistantStore);
-    this.workbench = new WorkbenchTools(this.assistantMain, this.assistantStore, this.resources);
+    this.deskStore = new DeskStore(store.db);
+    this.workbench = new WorkbenchTools(this.assistantMain, this.assistantStore, this.resources, this.deskStore);
     this.ai=new AIConfigurationService(store.aiStore,config.assistantModel);
     this.approvalSummaries = new ApprovalSummaries(this.ai, config.approvalSummaryProfile);
     this.semantic = new SemanticSearch(config, owner => {

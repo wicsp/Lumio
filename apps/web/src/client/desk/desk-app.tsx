@@ -20,6 +20,7 @@ import {
   loadPersistedDesks,
   MAX_PRIMARY_DOCS,
   paperKey,
+  reorderPrimaryPapers,
   savePersistedDesks,
   SPINE_WIDTH,
   type DeskDecision,
@@ -72,9 +73,16 @@ export function PaperDeskApp({
   const [conversationId, setConversationId] = useState<string>();
   const [liveChat, setLiveChat] = useState<{ question: string; text: string }>();
   const [chatVersion, setChatVersion] = useState(0);
+  const [scrubbingWs, setScrubbingWs] = useState(false);
+  const [draggingSpineKey, setDraggingSpineKey] = useState<string>();
 
   const stripRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const initializedScroll = useRef<Set<string>>(new Set());
+  const hubHydratedRef = useRef(false);
+  const hubUpdatedRef = useRef<string | undefined>(undefined);
+  const skipNextHubSaveRef = useRef(false);
+  const wsNavRef = useRef<HTMLElement | null>(null);
+  const spineDragRef = useRef<{ deskId: string; paperKey: string; startX: number; moved: boolean } | null>(null);
   const name = humans[0] ?? t("Me");
 
   const refresh = useCallback(
@@ -91,6 +99,26 @@ export function PaperDeskApp({
       void session.client.jobs().then(list => {
         if (!session.signal.aborted) setJobs(list);
       }).catch(() => {});
+      void session.client.deskState().then(remote => {
+        if (session.signal.aborted) return;
+        const firstSync = !hubHydratedRef.current;
+        hubHydratedRef.current = true;
+        if (remote.updated && remote.updated !== hubUpdatedRef.current) {
+          hubUpdatedRef.current = remote.updated;
+          skipNextHubSaveRef.current = true;
+          setDeskPapers(remote.desks);
+          if (remote.active_desk) setActiveDeskId(remote.active_desk);
+        } else if (firstSync && !remote.updated && Object.keys(deskPapers).length > 0) {
+          void session.client.saveDeskState({
+            ...(activeDeskId ? { active_desk: activeDeskId } : {}),
+            desks: deskPapers,
+          }).then(saved => {
+            if (saved.updated) hubUpdatedRef.current = saved.updated;
+          }).catch(() => {});
+        }
+      }).catch(() => {
+        hubHydratedRef.current = true;
+      });
       void session.client.search("", { limit: 4 }).then(res => {
         if (!session.signal.aborted) {
           setRecentNotes(res.hits.map(h => ({ kind: "note", id: h.note.id ?? h.note.path, title: h.note.title })));
@@ -149,7 +177,21 @@ export function PaperDeskApp({
 
   useEffect(() => {
     savePersistedDesks(hubKey, { version: 1, activeDeskId: activeDesk.id, desks: deskPapers });
-  }, [hubKey, activeDesk.id, deskPapers]);
+    if (!hubHydratedRef.current) return;
+    if (skipNextHubSaveRef.current) {
+      skipNextHubSaveRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void session.client
+        .saveDeskState({ active_desk: activeDesk.id, desks: deskPapers })
+        .then(saved => {
+          if (saved.updated) hubUpdatedRef.current = saved.updated;
+        })
+        .catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [hubKey, activeDesk.id, deskPapers, session]);
 
   // Helper to scroll a desk strip cleanly to a pane index
   const scrollDeskToIndex = useCallback((deskId: string, roles: readonly PaneRole[], targetIdx: number, smooth = true) => {
@@ -343,10 +385,44 @@ export function PaperDeskApp({
     signOut();
   }
 
+  function selectDeskByClientY(clientY: number) {
+    const nav = wsNavRef.current;
+    if (!nav || desks.length === 0) return;
+    const rect = nav.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = Math.max(0, Math.min(0.9999, (clientY - rect.top) / rect.height));
+    const idx = Math.min(desks.length - 1, Math.max(0, Math.floor(ratio * desks.length)));
+    const target = desks[idx];
+    if (target) {
+      setOverviewOpen(false);
+      setActiveDeskId(target.id);
+    }
+  }
+
   return (
     <div className="pd-root h-full w-full overflow-hidden">
-      {/* Left Floating Vertical Workspace Dots */}
-      <nav className="pd-float-ws" aria-label="纵向工作桌">
+      {/* Left Floating Vertical Workspace Switcher (tap or press-and-drag vertically) */}
+      <nav
+        ref={wsNavRef}
+        className={`pd-float-ws ${scrubbingWs ? "scrubbing" : ""}`}
+        aria-label="纵向工作桌"
+        onPointerDown={e => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setScrubbingWs(true);
+          selectDeskByClientY(e.clientY);
+        }}
+        onPointerMove={e => {
+          if (!scrubbingWs) return;
+          selectDeskByClientY(e.clientY);
+        }}
+        onPointerUp={e => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          setScrubbingWs(false);
+        }}
+        onPointerCancel={() => setScrubbingWs(false)}
+      >
         {desks.map((desk, idx) => (
           <button
             key={desk.id}
@@ -357,8 +433,10 @@ export function PaperDeskApp({
               setOverviewOpen(false);
               setActiveDeskId(desk.id);
             }}
-            className={`pd-ws-dot ${idx === activeDeskIdx ? "active" : ""}`}
-          />
+            className={`pd-ws-hit ${idx === activeDeskIdx ? "active" : ""}`}
+          >
+            <span className="pd-ws-dot" />
+          </button>
         ))}
       </nav>
 
@@ -577,18 +655,55 @@ export function PaperDeskApp({
 
                     const pKey = paperKey(slot.paper);
                     const isActive = activePrimaryKey === pKey;
+                    const isDragging = draggingSpineKey === `${desk.id}:${pKey}`;
                     return (
                       <article
                         key={slot.key}
-                        className={`pd-pane ${isActive ? "active" : ""} ${isExiting ? "collapsed" : ""}`}
+                        className={`pd-pane ${isActive ? "active" : ""} ${isDragging ? "dragging-spine" : ""} ${isExiting ? "collapsed" : ""}`}
                         style={style}
                       >
                         <button
                           type="button"
                           className="pd-spine"
-                          onClick={() => {
+                          title="点击聚焦 · 左右拖动页脊调整纸张顺序"
+                          onPointerDown={e => {
+                            if (e.button !== 0 && e.pointerType === "mouse") return;
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            spineDragRef.current = { deskId: desk.id, paperKey: pKey, startX: e.clientX, moved: false };
+                          }}
+                          onPointerMove={e => {
+                            const drag = spineDragRef.current;
+                            if (!drag || drag.deskId !== desk.id || drag.paperKey !== pKey) return;
+                            const dx = e.clientX - drag.startX;
+                            if (Math.abs(dx) < 26) return;
+                            const dir = dx > 0 ? 1 : -1;
+                            const currentList = deskPapers[desk.id] ?? desk.primaryDocs;
+                            const fromIdx = currentList.findIndex(item => paperKey(item) === pKey);
+                            const toIdx = fromIdx + dir;
+                            if (fromIdx >= 0 && toIdx >= 0 && toIdx < currentList.length) {
+                              drag.moved = true;
+                              drag.startX = e.clientX;
+                              setDraggingSpineKey(`${desk.id}:${pKey}`);
+                              setDeskPapers(prev => ({
+                                ...prev,
+                                [desk.id]: reorderPrimaryPapers(prev[desk.id] ?? desk.primaryDocs, fromIdx, toIdx),
+                              }));
+                            }
+                          }}
+                          onPointerUp={e => {
+                            const drag = spineDragRef.current;
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                            spineDragRef.current = null;
+                            setDraggingSpineKey(undefined);
+                            if (drag?.moved) return;
                             setActivePrimaryByDesk(prev => ({ ...prev, [desk.id]: pKey }));
                             scrollDeskToIndex(desk.id, roles, sIdx, true);
+                          }}
+                          onPointerCancel={() => {
+                            spineDragRef.current = null;
+                            setDraggingSpineKey(undefined);
                           }}
                         >
                           <span className="pd-spine-num">0{slot.num}</span>
@@ -754,6 +869,21 @@ export function PaperDeskApp({
         onPullRef={(paper, src) => {
           const afterId = activePrimaryKey ?? "summary";
           openRightSheet(activeDesk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+        }}
+        onDeskPlace={({ desk: targetDeskId, slot, paper, note }) => {
+          const destDeskId = targetDeskId && desks.some(d => d.id === targetDeskId) ? targetDeskId : activeDesk.id;
+          if (destDeskId !== activeDesk.id) setActiveDeskId(destDeskId);
+          if (slot === "primary") {
+            addPrimary(destDeskId, paper);
+          } else {
+            const afterId = activePrimaryByDesk[destDeskId] ?? activePrimaryKey ?? "summary";
+            openRightSheet(destDeskId, afterId, {
+              kind: "ref",
+              paper,
+              sourceTitle: note ?? "助手递来的参考",
+              afterPrimaryId: afterId,
+            });
+          }
         }}
         onRefresh={() => refresh()}
       />

@@ -112,3 +112,14 @@ export function addPrimaryPaper(current: readonly PaperRef[], paper: PaperRef): 
   }
   return { list: [...current, paper], added: true, full: false };
 }
+
+export function reorderPrimaryPapers(current: readonly PaperRef[], fromIdx: number, toIdx: number): PaperRef[] {
+  if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= current.length || toIdx >= current.length) {
+    return [...current];
+  }
+  const next = [...current];
+  const [moved] = next.splice(fromIdx, 1);
+  if (!moved) return [...current];
+  next.splice(toIdx, 0, moved);
+  return next;
+}

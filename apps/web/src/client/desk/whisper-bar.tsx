@@ -17,6 +17,7 @@ export function WhisperBar({
   onChatUpdated,
   onExpandChat,
   onPullRef,
+  onDeskPlace,
   onRefresh,
 }: {
   session: Session;
@@ -29,6 +30,7 @@ export function WhisperBar({
   onChatUpdated(): void;
   onExpandChat(): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onDeskPlace?(action: { desk?: string; slot: "primary" | "reference"; paper: PaperRef; note?: string }): void;
   onRefresh(): void;
 }) {
   const { client } = session;
@@ -99,6 +101,29 @@ export function WhisperBar({
             const [sec, id] = navigateRoute(ev.action);
             if (id && (sec === "knowledge" || sec === "work")) {
               onPullRef({ kind: sec === "knowledge" ? "note" : "task", id }, "助手建议");
+              void client.recordPresentation(conversation, {
+                tool: ev.tool,
+                turn: ev.turn,
+                client: newRequestId("display"),
+                outcome: "presented",
+              }).catch(() => {});
+            }
+          } else if (ev.action.action === "desk_place") {
+            const target = ev.action.target;
+            const paper: PaperRef | undefined =
+              target.module === "knowledge"
+                ? { kind: "note", id: target.id, title: target.label }
+                : target.module === "work" && target.id.startsWith("task_")
+                  ? { kind: "task", id: target.id, title: target.label }
+                  : target.module === "work" && target.id.startsWith("prj_")
+                    ? { kind: "home", id: target.id, title: target.label }
+                    : undefined;
+            if (paper) {
+              if (onDeskPlace) {
+                onDeskPlace({ desk: ev.action.desk, slot: ev.action.slot, paper, note: ev.action.note });
+              } else {
+                onPullRef(paper, ev.action.note ?? "助手摆上桌面");
+              }
               void client.recordPresentation(conversation, {
                 tool: ev.tool,
                 turn: ev.turn,
