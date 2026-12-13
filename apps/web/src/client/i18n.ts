@@ -681,6 +681,7 @@ export const ZH: Record<string, string> = {
   "ready": "就绪",
   "Classic interface": "经典版",
   "React interface": "React 版",
+  "Paper desk": "纸面书桌",
   "Save your edits before switching interfaces.": "请先保存编辑，再切换界面。",
   "Bars": "细条",
   "Arcs": "圆弧",

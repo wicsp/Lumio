@@ -1,0 +1,489 @@
+import { useEffect, useRef, useState } from "react";
+import type { Notice, WorkTask } from "@lumio/schema";
+import { CheckSquare, FileText, Moon, Plus, Search, Sun } from "lucide-react";
+import { errorText, type Session } from "../api.ts";
+import { newRequestId, taskCreateCommand } from "../commands.ts";
+import type { SetInterface } from "../frontend.ts";
+import { lang, setLang, t } from "../i18n.ts";
+import { setTheme } from "../theme.ts";
+import { noticePreview, noticeTitle } from "../workbench-assist.ts";
+import { MAX_PRIMARY_DOCS, paperKey, type DeskDecision, type DeskModel, type PaperRef } from "./state.ts";
+
+export function BringToDeskModal({
+  open,
+  onClose,
+  session,
+  activeDesk,
+  onAddPrimary,
+  onPullRef,
+  onRefresh,
+  onSpeak,
+}: {
+  open: boolean;
+  onClose(): void;
+  session: Session;
+  activeDesk: DeskModel;
+  onAddPrimary(paper: PaperRef): void;
+  onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onRefresh(): void;
+  onSpeak(text: string): void;
+}) {
+  const [query, setQuery] = useState("");
+  const [notes, setNotes] = useState<Array<{ id: string; title: string; type: string }>>([]);
+  const [tasks, setTasks] = useState<WorkTask[]>([]);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setError("");
+    setTimeout(() => inputRef.current?.focus(), 20);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const needle = query.trim().toLowerCase();
+    const timer = window.setTimeout(() => {
+      void Promise.allSettled([
+        session.client.search(query.trim(), { limit: 8 }),
+        session.client.workTasks(),
+      ]).then(([noteRes, taskRes]) => {
+        if (!active) return;
+        if (noteRes.status === "fulfilled") {
+          setNotes(
+            noteRes.value.hits.map(hit => ({
+              id: hit.note.id ?? hit.note.path,
+              title: hit.note.title,
+              type: hit.note.type,
+            })),
+          );
+        }
+        if (taskRes.status === "fulfilled") {
+          setTasks(
+            taskRes.value
+              .filter(item => item.outcome === "open")
+              .filter(item => !needle || item.title.toLowerCase().includes(needle))
+              .slice(0, 6),
+          );
+        }
+      });
+    }, needle ? 120 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [open, query, session]);
+
+  async function createBlankNote() {
+    if (creating) return;
+    setCreating(true);
+    setError("");
+    try {
+      const title = query.trim() || "未命名草稿";
+      const created = await session.client.createNote({
+        request_id: newRequestId("note"),
+        note: { kind: "idea", title, tags: [] },
+        body: "",
+      });
+      onClose();
+      onRefresh();
+      onAddPrimary({ kind: "note", id: created.id, title: created.metadata.title });
+      onSpeak(`已新建棉纸《${created.metadata.title}》并摆上当前桌面。`);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function createQuickTask() {
+    if (creating) return;
+    setCreating(true);
+    setError("");
+    try {
+      const title = query.trim() || "新任务";
+      const result = await session.client.workCommand(
+        taskCreateCommand({ title, description: "", project: activeDesk.project?.id }),
+      );
+      onClose();
+      onRefresh();
+      if (result.kind === "task") {
+        onAddPrimary({ kind: "task", id: result.task.id, title: result.task.title });
+        onSpeak(`已新建任务《${result.task.title}》并摆上当前桌面。`);
+      }
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/28 backdrop-blur-[4px] pt-[12vh] px-4"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="w-full max-w-[580px] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden">
+        <div className="flex items-center gap-2.5 border-b border-[var(--pd-edge)] px-4 py-3">
+          <Search className="h-4 w-4 text-[var(--pd-ink-3)] shrink-0" />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="搜一篇笔记、任务，或直接输入标题新建纸张摆上桌面…"
+            className="w-full text-[15px] text-[var(--pd-ink)] placeholder:text-[var(--pd-ink-3)] focus:outline-none"
+          />
+          <kbd className="rounded border border-[var(--pd-edge)] bg-[var(--pd-back)] px-1.5 py-0.5 text-[11px] text-[var(--pd-ink-3)]">
+            ESC
+          </kbd>
+        </div>
+
+        {error && (
+          <p className="mx-3 mt-2 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-1.5 text-xs text-[var(--pd-crimson)]">
+            {error}
+          </p>
+        )}
+
+        <div className="max-h-[420px] overflow-y-auto p-2 space-y-1">
+          {notes.map(note => (
+            <div
+              key={note.id}
+              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 hover:bg-[var(--pd-back)] transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <FileText className="h-4 w-4 shrink-0 text-[var(--pd-ink-3)]" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13.5px] font-medium text-[var(--pd-ink)]">{note.title}</div>
+                  <div className="text-[11px] text-[var(--pd-ink-3)]">{note.type}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onPullRef({ kind: "note", id: note.id, title: note.title }, "⌘K 搜索"); }}
+                  className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:bg-[var(--pd-ink)] hover:text-[var(--pd-paper)]"
+                >
+                  拉为右侧参考
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onAddPrimary({ kind: "note", id: note.id, title: note.title }); }}
+                  className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:bg-[var(--pd-ink)] hover:text-[var(--pd-paper)]"
+                >
+                  摆为主文档
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {tasks.map(task => (
+            <div
+              key={task.id}
+              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 hover:bg-[var(--pd-back)] transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <CheckSquare className="h-4 w-4 shrink-0 text-[var(--pd-ink-3)]" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13.5px] font-medium text-[var(--pd-ink)]">{task.title}</div>
+                  <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Task")}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onPullRef({ kind: "task", id: task.id, title: task.title }, "⌘K 搜索"); }}
+                  className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:bg-[var(--pd-ink)] hover:text-[var(--pd-paper)]"
+                >
+                  拉为右侧参考
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { onClose(); onAddPrimary({ kind: "task", id: task.id, title: task.title }); }}
+                  className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:bg-[var(--pd-ink)] hover:text-[var(--pd-paper)]"
+                >
+                  摆为主文档
+                </button>
+              </div>
+            </div>
+          ))}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-[var(--pd-edge)] mt-2 pt-2.5 px-2 pb-1">
+            <span className="text-xs text-[var(--pd-ink-3)]">
+              {query.trim() ? `用「${query.trim()}」新建：` : "快速新建并摆上当前桌面："}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={creating}
+                onClick={() => void createBlankNote()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-back)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建笔记纸</span>
+              </button>
+              <button
+                type="button"
+                disabled={creating}
+                onClick={() => void createQuickTask()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-back)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建任务纸</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function CornerTrayPopover({
+  open,
+  onClose,
+  decisions,
+  notices,
+  onOpenDecision,
+  onOpenNotice,
+}: {
+  open: boolean;
+  onClose(): void;
+  decisions: readonly DeskDecision[];
+  notices: readonly Notice[];
+  onOpenDecision(decision: DeskDecision): void;
+  onOpenNotice(notice: Notice): void;
+}) {
+  if (!open) return null;
+  return (
+    <aside
+      aria-label="桌角托盘"
+      className="fixed top-[52px] left-1/2 -translate-x-1/2 z-48 w-[min(360px,calc(100vw-24px))] max-h-[70vh] overflow-y-auto rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-3.5 shadow-[var(--pd-shadow-float)] space-y-2.5"
+    >
+      <div className="flex items-center justify-between text-[11.5px] font-semibold text-[var(--pd-ink-3)]">
+        <span>桌角托盘（不打扰主视线）</span>
+        <button type="button" onClick={onClose} className="hover:text-[var(--pd-ink)]">收起</button>
+      </div>
+
+      {decisions.length === 0 && notices.length === 0 && (
+        <p className="py-3 text-center text-xs text-[var(--pd-ink-3)]">桌角很安静，目前没有需要拍板或查看的事。</p>
+      )}
+
+      {decisions.map((decision, idx) => {
+        const title =
+          decision.type === "proposal"
+            ? decision.item.operation.op
+            : decision.type === "round"
+              ? decision.taskTitle ?? decision.item.title
+              : decision.taskTitle ?? t("Agent run");
+        const desc =
+          decision.type === "proposal"
+            ? decision.item.reason ?? "等待你确认此操作"
+            : decision.type === "round"
+              ? decision.item.question ?? decision.item.summary ?? "等待你的回复"
+              : "运行中等待你的响应";
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={() => { onClose(); onOpenDecision(decision); }}
+            className="w-full text-left rounded-xl border border-[var(--pd-crimson)]/30 bg-[var(--pd-approval)] p-3 space-y-1 hover:border-[var(--pd-crimson)]/60 transition-colors"
+          >
+            <span className="block text-[11px] font-semibold text-[var(--pd-crimson)]">
+              ⚠ L2 待你拍板 · 人话意图卡
+            </span>
+            <strong className="block text-[13.5px] font-semibold text-[var(--pd-ink)] truncate">{title}</strong>
+            <span className="block text-xs text-[var(--pd-ink-2)] line-clamp-2">{desc}</span>
+          </button>
+        );
+      })}
+
+      {notices.slice(0, 6).map(notice => (
+        <button
+          key={notice.id}
+          type="button"
+          onClick={() => { onClose(); onOpenNotice(notice); }}
+          className="w-full text-left rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-3 space-y-1 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
+        >
+          <span className="block text-[11px] font-semibold text-[var(--pd-ochre)]">✦ 桌角提醒</span>
+          <strong className="block text-[13px] font-semibold text-[var(--pd-ink)] truncate">{noticeTitle(notice)}</strong>
+          {notice.summary && (
+            <span className="block text-xs text-[var(--pd-ink-2)] line-clamp-2">{noticePreview(notice.summary)}</span>
+          )}
+        </button>
+      ))}
+    </aside>
+  );
+}
+
+export function DeskOverview({
+  open,
+  desks,
+  activeDeskIdx,
+  onSelectDesk,
+  onClose,
+}: {
+  open: boolean;
+  desks: readonly DeskModel[];
+  activeDeskIdx: number;
+  onSelectDesk(deskIdx: number, paper?: PaperRef): void;
+  onClose(): void;
+}) {
+  return (
+    <div
+      className={`fixed inset-0 z-38 overflow-y-auto px-6 sm:px-12 pt-16 pb-28 transition-all duration-300 ${
+        open ? "opacity-100 scale-100 pointer-events-auto" : "opacity-0 scale-105 pointer-events-none"
+      }`}
+      style={{ background: "color-mix(in srgb, var(--pd-desk) 94%, transparent)", backdropFilter: "blur(16px)" }}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="mx-auto max-w-[1120px] space-y-4">
+        {desks.map((desk, dIdx) => (
+          <section
+            key={desk.id}
+            className={`rounded-2xl border p-4 transition-colors ${
+              dIdx === activeDeskIdx
+                ? "border-[var(--pd-edge-strong)] bg-[var(--pd-paper)]/92 shadow-sm"
+                : "border-[var(--pd-edge)] bg-[var(--pd-paper)]/65"
+            }`}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <button
+                type="button"
+                onClick={() => onSelectDesk(dIdx)}
+                className="text-[13.5px] font-semibold text-[var(--pd-ink)] hover:text-[var(--pd-accent)]"
+              >
+                {String(dIdx + 1).padStart(2, "0")} · {desk.name}
+              </button>
+              <span className="text-xs text-[var(--pd-ink-3)]">
+                {desk.primaryDocs.length} / {MAX_PRIMARY_DOCS} 主文档
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() => onSelectDesk(dIdx)}
+                className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-summary)] p-3 text-left space-y-1 hover:border-[var(--pd-ink-2)] transition-colors"
+              >
+                <span className="block text-[11px] text-[var(--pd-ink-3)]">00 · 封面 Note</span>
+                <strong className="block font-[var(--pd-serif)] text-sm text-[var(--pd-ink)] truncate">
+                  {desk.name} · 总结与待办
+                </strong>
+                <span className="block text-xs text-[var(--pd-ink-3)] line-clamp-2">
+                  {desk.project?.goal || "本桌目标与待办总览"}
+                </span>
+              </button>
+              {desk.primaryDocs.map((doc, i) => (
+                <button
+                  key={paperKey(doc)}
+                  type="button"
+                  onClick={() => onSelectDesk(dIdx, doc)}
+                  className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3 text-left space-y-1 hover:border-[var(--pd-ink-2)] transition-colors"
+                >
+                  <span className="block text-[11px] text-[var(--pd-ink-3)]">
+                    0{i + 1} · {doc.kind === "note" ? "笔记纸" : "任务纸"}
+                  </span>
+                  <strong className="block font-[var(--pd-serif)] text-sm text-[var(--pd-ink)] truncate">
+                    {doc.title ?? doc.id}
+                  </strong>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function DeskQuickSettings({
+  open,
+  onClose,
+  theme,
+  name,
+  setInterface,
+  signOut,
+  onSpeak,
+}: {
+  open: boolean;
+  onClose(): void;
+  theme: "light" | "dark";
+  name: string;
+  setInterface: SetInterface;
+  signOut(): void;
+  onSpeak(text: string): void;
+}) {
+  if (!open) return null;
+  const currentLang = lang();
+  return (
+    <aside
+      aria-label={t("Settings")}
+      className="fixed top-[52px] left-1/2 -translate-x-1/2 z-48 w-[min(320px,calc(100vw-24px))] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-4 shadow-[var(--pd-shadow-float)] space-y-3.5"
+    >
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-[var(--pd-ink)]">{name} · {t("Paper desk")}</span>
+        <button type="button" onClick={onClose} className="text-xs text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">收起</button>
+      </div>
+
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-[var(--pd-ink-2)]">主题</span>
+        <button
+          type="button"
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1 text-[var(--pd-ink)]"
+        >
+          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          <span>{theme === "dark" ? "切到浅色" : "切到深色"}</span>
+        </button>
+      </div>
+
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-[var(--pd-ink-2)]">{t("Language")}</span>
+        <button
+          type="button"
+          onClick={() => setLang(currentLang === "zh" ? "en" : "zh")}
+          className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1 text-[var(--pd-ink)]"
+        >
+          {currentLang === "zh" ? "English" : "中文"}
+        </button>
+      </div>
+
+      <div className="border-t border-dashed border-[var(--pd-edge)] pt-3 space-y-1.5">
+        <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Web interface")}</div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              void setInterface("classic").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
+            }}
+            className="flex-1 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
+          >
+            {t("Classic interface")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              void setInterface("react").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
+            }}
+            className="flex-1 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
+          >
+            {t("React interface")}
+          </button>
+        </div>
+      </div>
+
+      <div className="border-t border-dashed border-[var(--pd-edge)] pt-2.5 flex justify-end">
+        <button
+          type="button"
+          onClick={signOut}
+          className="text-xs text-[var(--pd-crimson)] hover:underline"
+        >
+          {t("Sign out")}
+        </button>
+      </div>
+    </aside>
+  );
+}

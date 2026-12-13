@@ -5,6 +5,7 @@
 import { fileURLToPath } from "node:url";
 import { basename } from "node:path";
 import { createHash } from "node:crypto";
+import tailwind from "bun-plugin-tailwind";
 
 export interface WebAssets {
   js: string;
@@ -34,11 +35,21 @@ export async function buildAssets(): Promise<WebAssets> {
     name: `geist-${createHash("sha256").update(fontBytes).digest("hex").slice(0, 16)}.woff2`,
     base64: fontBytes.toString("base64"),
   };
-  const [classicCss, reactCss] = await Promise.all([
+  const [classicCss, reactCss, deskCssResult] = await Promise.all([
     Bun.file(new URL("./client/styles.css", import.meta.url)).text(),
     Bun.file(new URL("./client/react/workbench.css", import.meta.url)).text(),
+    Bun.build({
+      entrypoints: [fileURLToPath(new URL("./client/desk/desk.css", import.meta.url))],
+      plugins: [tailwind],
+      minify: true,
+    }),
   ]);
-  const css = classicCss.replace("./geist.woff2", font.name) + "\n" + reactCss;
+  if (!deskCssResult.success) {
+    throw new WebBuildError(`Tailwind 样式构建失败：${deskCssResult.logs.map(String).join("\n")}`);
+  }
+  const deskCssOutput = deskCssResult.outputs.find((output) => output.path.endsWith(".css"));
+  const deskCss = deskCssOutput ? await deskCssOutput.text() : "";
+  const css = classicCss.replace("./geist.woff2", font.name) + "\n" + reactCss + "\n" + deskCss;
   const chunks: Record<string, string> = {};
   for (const output of result.outputs) {
     if (output.kind === "chunk") chunks[basename(output.path)] = await output.text();

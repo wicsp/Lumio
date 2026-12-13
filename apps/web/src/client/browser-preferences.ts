@@ -79,11 +79,15 @@ export const sidebarUsageStyle = browserChoice({
   fallback: "bars",
 });
 
-export type WebInterface = "classic" | "react";
+export type WebInterface = "classic" | "react" | "desk";
 export const webInterface = browserChoice({
   key: "lumio.web.interface",
   label: "Web interface",
-  options: [{ value: "classic", label: "Classic interface" }, { value: "react", label: "React interface" }],
+  options: [
+    { value: "classic", label: "Classic interface" },
+    { value: "react", label: "React interface" },
+    { value: "desk", label: "Paper desk" },
+  ],
   fallback: "classic",
 });
 

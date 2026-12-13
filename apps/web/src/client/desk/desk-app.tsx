@@ -1,0 +1,684 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { Notice, ResourceRef, WorkProject } from "@lumio/schema";
+import { Settings } from "lucide-react";
+import type { Session } from "../api.ts";
+import { newRequestId } from "../commands.ts";
+import { drafts } from "../drafts.ts";
+import type { SetInterface } from "../frontend.ts";
+import { t } from "../i18n.ts";
+import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-data.ts";
+import { onTheme, resolvedTheme } from "../theme.ts";
+import { needsYouCount, pendingNotices, visibleDecisions } from "../workbench-data.ts";
+import { NoteSheet } from "./note-sheet.tsx";
+import { BringToDeskModal, CornerTrayPopover, DeskOverview, DeskQuickSettings } from "./overlays.tsx";
+import { RightSheetBody } from "./right-sheet.tsx";
+import {
+  addPrimaryPaper,
+  computePaneWidths,
+  computeTargetScrollLeft,
+  loadPersistedDesks,
+  MAX_PRIMARY_DOCS,
+  paperKey,
+  savePersistedDesks,
+  SPINE_WIDTH,
+  type DeskDecision,
+  type DeskModel,
+  type PaneRole,
+  type PaperRef,
+  type RightSheetPayload,
+} from "./state.ts";
+import { SummarySheet } from "./summary-sheet.tsx";
+import { TaskSheet } from "./task-sheet.tsx";
+import { WhisperBar } from "./whisper-bar.tsx";
+
+const ANIM_MS = 320;
+
+export function PaperDeskApp({
+  session,
+  humans,
+  signOut,
+  setInterface,
+  dirty,
+}: {
+  session: Session;
+  humans: readonly string[];
+  signOut(): void;
+  setInterface: SetInterface;
+  dirty: Set<string>;
+}) {
+  const theme = useSyncExternalStore(cb => onTheme(() => cb()), resolvedTheme, () => "light" as const);
+  const live = useMemo(() => new LiveData(session.client, session.hub), [session]);
+  const [snapshot, setSnapshot] = useState<LiveSnapshot>();
+  const [projects, setProjects] = useState<WorkProject[]>([]);
+  const [recentNotes, setRecentNotes] = useState<PaperRef[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1440));
+
+  const hubKey = typeof location !== "undefined" ? location.origin : "local";
+  const persisted = useMemo(() => loadPersistedDesks(hubKey), [hubKey]);
+  const [deskPapers, setDeskPapers] = useState<Record<string, PaperRef[]>>(() => persisted.desks);
+  const [activeDeskId, setActiveDeskId] = useState<string>(() => persisted.activeDeskId ?? "");
+  const [rightSheets, setRightSheets] = useState<Record<string, RightSheetPayload | undefined>>({});
+  const [exitingKeys, setExitingKeys] = useState<Set<string>>(() => new Set());
+  const [activePrimaryByDesk, setActivePrimaryByDesk] = useState<Record<string, string>>({});
+
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cue, setCue] = useState("");
+  const [conversationId, setConversationId] = useState<string>();
+  const [liveChat, setLiveChat] = useState<{ question: string; text: string }>();
+  const [chatVersion, setChatVersion] = useState(0);
+
+  const stripRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const initializedScroll = useRef<Set<string>>(new Set());
+  const name = humans[0] ?? t("Me");
+
+  const refresh = useCallback(
+    (sources?: readonly LiveSource[]) => {
+      if (sources) live.invalidate(sources);
+      const read = live.read(sources ? 0 : 1500);
+      setRevision(v => v + 1);
+      void read.snapshot.then(value => {
+        if (!session.signal.aborted && live.isCurrent(read)) setSnapshot(value);
+      });
+      void session.client.workProjects().then(list => {
+        if (!session.signal.aborted) setProjects(list.filter(p => p.status !== "done"));
+      }).catch(() => {});
+      void session.client.search("", { limit: 4 }).then(res => {
+        if (!session.signal.aborted) {
+          setRecentNotes(res.hits.map(h => ({ kind: "note", id: h.note.id ?? h.note.path, title: h.note.title })));
+        }
+      }).catch(() => {});
+    },
+    [live, session],
+  );
+
+  useEffect(() => {
+    refresh();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, 15_000);
+    const onResize = () => setVw(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    document.title = t("{0} · Lumio", t("Paper desk"));
+  }, []);
+
+  // Build ordered list of Desks: Free Desk + Active Projects
+  const desks: DeskModel[] = useMemo(() => {
+    const list: DeskModel[] = [];
+    for (const project of projects) {
+      list.push({
+        id: project.id,
+        name: project.title,
+        project,
+        primaryDocs: deskPapers[project.id] ?? [],
+      });
+    }
+    const freeDocs = deskPapers["free"] ?? recentNotes.slice(0, 2);
+    list.push({
+      id: "free",
+      name: "自由书桌",
+      primaryDocs: freeDocs,
+    });
+    return list;
+  }, [projects, deskPapers, recentNotes]);
+
+  const activeDeskIdx = activeDeskId ? Math.max(0, desks.findIndex(d => d.id === activeDeskId)) : 0;
+  const activeDesk = desks[activeDeskIdx] ?? desks[0]!;
+
+  useEffect(() => {
+    savePersistedDesks(hubKey, { version: 1, activeDeskId: activeDesk.id, desks: deskPapers });
+  }, [hubKey, activeDesk.id, deskPapers]);
+
+  // Helper to scroll a desk strip cleanly to a pane index
+  const scrollDeskToIndex = useCallback((deskId: string, roles: readonly PaneRole[], targetIdx: number, smooth = true) => {
+    const strip = stripRefs.current[deskId];
+    if (!strip) return;
+    const widths = computePaneWidths(roles, strip.clientWidth || vw);
+    const targetLeft = computeTargetScrollLeft(widths, targetIdx, strip.clientWidth || vw);
+    strip.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "instant" });
+  }, [vw]);
+
+  // Initial landing: if a desk has 2+ primary docs, scroll past 00 Summary so 00 sits as leftmost 42px spine!
+  useEffect(() => {
+    const desk = activeDesk;
+    if (!desk || initializedScroll.current.has(desk.id)) return;
+    if (desk.primaryDocs.length >= 2) {
+      const roles: PaneRole[] = ["summary", ...desk.primaryDocs.map(() => "primary" as const)];
+      initializedScroll.current.add(desk.id);
+      requestAnimationFrame(() => scrollDeskToIndex(desk.id, roles, 1, false));
+    }
+  }, [activeDesk, scrollDeskToIndex]);
+
+  const updatePaperTitle = useCallback((deskId: string, paper: PaperRef, nextTitle: string) => {
+    setDeskPapers(prev => {
+      const list = prev[deskId];
+      if (!list) return prev;
+      const key = paperKey(paper);
+      if (!list.some(item => paperKey(item) === key && item.title !== nextTitle)) return prev;
+      return { ...prev, [deskId]: list.map(item => (paperKey(item) === key ? { ...item, title: nextTitle } : item)) };
+    });
+  }, []);
+
+  const addPrimary = useCallback((deskId: string, paper: PaperRef) => {
+    const desk = desks.find(d => d.id === deskId);
+    const base = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
+    const res = addPrimaryPaper(base, paper);
+    if (res.full) {
+      setCue(`每张桌子最多放 ${MAX_PRIMARY_DOCS} 篇主文档，请先点某篇纸张右上角的「收离桌面」腾出位置。`);
+      return;
+    }
+    setDeskPapers(prev => ({ ...prev, [deskId]: res.list }));
+    const key = paperKey(paper);
+    setActivePrimaryByDesk(prev => ({ ...prev, [deskId]: key }));
+    const idx = res.list.findIndex(item => paperKey(item) === key);
+    const roles: PaneRole[] = ["summary", ...res.list.map(() => "primary" as const)];
+    setTimeout(() => scrollDeskToIndex(deskId, roles, idx + 1, true), 40);
+  }, [desks, deskPapers, scrollDeskToIndex]);
+
+  const putAwayPrimary = useCallback((deskId: string, paper: PaperRef) => {
+    const key = paperKey(paper);
+    const exitId = `${deskId}:${key}`;
+    setExitingKeys(prev => new Set(prev).add(exitId));
+    setTimeout(() => {
+      setDeskPapers(prev => {
+        const desk = desks.find(d => d.id === deskId);
+        const base = prev[deskId] ?? desk?.primaryDocs ?? [];
+        return { ...prev, [deskId]: base.filter(item => paperKey(item) !== key) };
+      });
+      setRightSheets(prev => (prev[deskId]?.afterPrimaryId === key ? { ...prev, [deskId]: undefined } : prev));
+      setExitingKeys(prev => {
+        const next = new Set(prev);
+        next.delete(exitId);
+        return next;
+      });
+      setCue(`已将《${paper.title ?? paper.id}》收离桌面（文件仍安全保存在知识库中，随时按 ⌘K 拿回）。`);
+    }, ANIM_MS);
+  }, [desks]);
+
+  const openRightSheet = useCallback((deskId: string, afterPrimaryId: string, payload: RightSheetPayload) => {
+    setRightSheets(prev => ({ ...prev, [deskId]: payload }));
+    setActivePrimaryByDesk(prev => ({ ...prev, [deskId]: afterPrimaryId }));
+    // Smoothly align the source primary pane to the left so source + rightSheet sit cleanly side-by-side
+    const desk = desks.find(d => d.id === deskId);
+    if (!desk) return;
+    const docs = desk.primaryDocs;
+    const pIdx = docs.findIndex(d => paperKey(d) === afterPrimaryId);
+    const roles: PaneRole[] = ["summary"];
+    docs.forEach((d, i) => {
+      roles.push("primary");
+      if (i === pIdx || (pIdx < 0 && i === docs.length - 1)) roles.push("reference");
+    });
+    if (docs.length === 0) roles.push("reference");
+    const targetPaneIdx = pIdx >= 0 ? pIdx + 1 : 0;
+    requestAnimationFrame(() => scrollDeskToIndex(deskId, roles, targetPaneIdx, true));
+  }, [desks, scrollDeskToIndex]);
+
+  const closeRightSheet = useCallback((deskId: string) => {
+    const exitId = `${deskId}:ref`;
+    setExitingKeys(prev => new Set(prev).add(exitId));
+    setTimeout(() => {
+      setRightSheets(prev => ({ ...prev, [deskId]: undefined }));
+      setExitingKeys(prev => {
+        const next = new Set(prev);
+        next.delete(exitId);
+        return next;
+      });
+    }, ANIM_MS);
+  }, []);
+
+  const promoteRightSheet = useCallback((deskId: string) => {
+    const sheet = rightSheets[deskId];
+    if (!sheet || sheet.kind !== "ref") return;
+    closeRightSheet(deskId);
+    addPrimary(deskId, sheet.paper);
+  }, [rightSheets, closeRightSheet, addPrimary]);
+
+  // Keyboard shortcuts: ⌘K, Esc (Overview), Option+Up/Down (physical vertical desk slide)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCmdOpen(v => !v);
+        setTrayOpen(false);
+        setSettingsOpen(false);
+        return;
+      }
+      if (event.key === "Escape") {
+        if (cmdOpen) { setCmdOpen(false); return; }
+        if (trayOpen) { setTrayOpen(false); return; }
+        if (settingsOpen) { setSettingsOpen(false); return; }
+        setOverviewOpen(v => !v);
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (event.altKey && event.key === "ArrowDown") {
+        event.preventDefault();
+        const next = desks[(activeDeskIdx + 1) % desks.length];
+        if (next) setActiveDeskId(next.id);
+      }
+      if (event.altKey && event.key === "ArrowUp") {
+        event.preventDefault();
+        const prev = desks[(activeDeskIdx - 1 + desks.length) % desks.length];
+        if (prev) setActiveDeskId(prev.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cmdOpen, trayOpen, settingsOpen, desks, activeDeskIdx]);
+
+  // Real live decisions & unread notices for the Corner Tray
+  const tasks = (snapshot && settled(snapshot.tasks)) || [];
+  const visible = snapshot && visibleDecisions(snapshot, tasks);
+  const decisions: DeskDecision[] = [
+    ...(visible?.approvals ?? []).map(item => ({ type: "proposal", item }) satisfies DeskDecision),
+    ...(visible?.rounds ?? []).map(item => ({
+      type: "round",
+      item,
+      taskTitle: tasks.find(task => task.id === item.task)?.title,
+    }) satisfies DeskDecision),
+    ...(visible?.liveRequests ?? []).map(item => ({
+      type: "live",
+      item,
+      taskTitle: tasks.find(task => task.id === item.task)?.title,
+    }) satisfies DeskDecision),
+  ];
+  const notices = pendingNotices((snapshot && settled(snapshot.notices)) || []);
+  const cornerCount = (snapshot ? needsYouCount(snapshot) : 0) + notices.length;
+
+  // Live focus for the Whisper Bar Assistant
+  const activePrimaryKey = activePrimaryByDesk[activeDesk.id] ?? (activeDesk.primaryDocs[0] ? paperKey(activeDesk.primaryDocs[0]) : undefined);
+  const activePrimaryPaper = activeDesk.primaryDocs.find(d => paperKey(d) === activePrimaryKey) ?? activeDesk.primaryDocs[0];
+  const assistantFocus: ResourceRef | undefined = activePrimaryPaper
+    ? {
+        module: activePrimaryPaper.kind === "note" ? "knowledge" : "work",
+        id: activePrimaryPaper.id,
+        label: activePrimaryPaper.title ?? activePrimaryPaper.id,
+      }
+    : activeDesk.project
+      ? { module: "work", id: activeDesk.project.id, label: activeDesk.project.title }
+      : undefined;
+
+  const setDirtyKey = useCallback((key: string, value: boolean) => {
+    if (value) dirty.add(key); else dirty.delete(key);
+  }, [dirty]);
+
+  function handleOpenNotice(notice: Notice) {
+    void session.client.readNotices(newRequestId("notice"), [notice.id]).then(() => refresh(["notices"])).catch(() => {});
+    const sub = notice.subject;
+    if (sub?.module === "knowledge" && sub.id) {
+      const afterId = activePrimaryKey ?? "summary";
+      openRightSheet(activeDesk.id, afterId, { kind: "ref", paper: { kind: "note", id: sub.id }, sourceTitle: "桌角提醒", afterPrimaryId: afterId });
+    } else if (sub?.module === "work" && sub.id?.startsWith("task_")) {
+      const afterId = activePrimaryKey ?? "summary";
+      openRightSheet(activeDesk.id, afterId, { kind: "ref", paper: { kind: "task", id: sub.id }, sourceTitle: "桌角提醒", afterPrimaryId: afterId });
+    }
+  }
+
+  function handleSignOut() {
+    if (dirty.size && !window.confirm(t("Sign out?"))) return;
+    drafts().clear();
+    signOut();
+  }
+
+  return (
+    <div className="pd-root h-full w-full overflow-hidden">
+      {/* Left Floating Vertical Workspace Dots */}
+      <nav className="pd-float-ws" aria-label="纵向工作桌">
+        {desks.map((desk, idx) => (
+          <button
+            key={desk.id}
+            type="button"
+            data-label={`${String(idx + 1).padStart(2, "0")} · ${desk.name}`}
+            aria-label={desk.name}
+            onClick={() => {
+              setOverviewOpen(false);
+              setActiveDeskId(desk.id);
+            }}
+            className={`pd-ws-dot ${idx === activeDeskIdx ? "active" : ""}`}
+          />
+        ))}
+      </nav>
+
+      {/* Top-Center Floating Translucent HUD Capsule */}
+      <div className="pd-top-center">
+        <button
+          type="button"
+          onClick={() => { setCmdOpen(true); setTrayOpen(false); setSettingsOpen(false); }}
+          className="pd-hud-pill"
+        >
+          ⌘K 拿上桌
+        </button>
+        <span className="pd-hud-sep" />
+        <button
+          type="button"
+          onClick={() => { setOverviewOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
+          className="pd-hud-pill"
+        >
+          {overviewOpen ? "返回桌面 (Esc)" : "鸟瞰 (Esc)"}
+        </button>
+        <span className="pd-hud-sep" />
+        <button
+          type="button"
+          onClick={() => { setTrayOpen(v => !v); setSettingsOpen(false); }}
+          className="pd-hud-pill"
+        >
+          {cornerCount > 0 && (
+            <span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{
+                background: decisions.length > 0 ? "var(--pd-crimson)" : "var(--pd-ochre)",
+                boxShadow: decisions.length > 0 ? "0 0 0 3px var(--pd-crimson-soft)" : "0 0 0 3px var(--pd-ochre-soft)",
+              }}
+            />
+          )}
+          <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : ""}</span>
+        </button>
+        <span className="pd-hud-sep" />
+        <button
+          type="button"
+          aria-label={t("Settings")}
+          onClick={() => { setSettingsOpen(v => !v); setTrayOpen(false); }}
+          className="pd-hud-pill"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Physical Vertical Desk Stack */}
+      <div className={`pd-viewport ${overviewOpen ? "in-overview" : ""}`}>
+        <div
+          className="pd-track"
+          style={{ transform: `translateY(-${activeDeskIdx * 100}%)`, height: "100%" }}
+        >
+          {desks.map((desk, dIdx) => {
+            const rightSheet = rightSheets[desk.id];
+            type SlotEntry =
+              | { kind: "summary"; key: string }
+              | { kind: "primary"; key: string; paper: PaperRef; num: number }
+              | { kind: "reference"; key: string; payload: RightSheetPayload };
+
+            const slots: SlotEntry[] = [{ kind: "summary", key: `${desk.id}:summary` }];
+            let insertedRef = false;
+            desk.primaryDocs.forEach((paper, idx) => {
+              const pKey = paperKey(paper);
+              slots.push({ kind: "primary", key: `${desk.id}:${pKey}`, paper, num: idx + 1 });
+              if (rightSheet && rightSheet.afterPrimaryId === pKey) {
+                slots.push({ kind: "reference", key: `${desk.id}:ref`, payload: rightSheet });
+                insertedRef = true;
+              }
+            });
+            if (rightSheet && !insertedRef) {
+              slots.push({ kind: "reference", key: `${desk.id}:ref`, payload: rightSheet });
+            }
+
+            const roles: PaneRole[] = slots.map(s => s.kind);
+            const widths = computePaneWidths(roles, vw);
+            const total = slots.length;
+
+            return (
+              <section key={desk.id} className="pd-desk-row">
+                <div
+                  className="pd-strip"
+                  ref={el => { stripRefs.current[desk.id] = el; }}
+                >
+                  {slots.map((slot, sIdx) => {
+                    const w = widths[sIdx] ?? 540;
+                    const leftOffset = vw < 860 ? 0 : sIdx * SPINE_WIDTH;
+                    const rightSpines = vw < 860 ? 0 : (total - 1 - sIdx) * SPINE_WIDTH;
+                    const isExiting = exitingKeys.has(slot.key);
+                    const style = {
+                      "--slot-w": `${w}px`,
+                      "--sticky-left": `${leftOffset}px`,
+                      "--sticky-right": `${rightSpines - w + (vw < 860 ? 0 : SPINE_WIDTH)}px`,
+                      "--z": String(sIdx + 1),
+                    } as React.CSSProperties;
+
+                    if (slot.kind === "summary") {
+                      return (
+                        <article key={slot.key} className="pd-pane summary" style={style}>
+                          <button
+                            type="button"
+                            className="pd-spine"
+                            onClick={() => scrollDeskToIndex(desk.id, roles, sIdx, true)}
+                          >
+                            <span className="pd-spine-num">00</span>
+                            <span className="pd-spine-title">{desk.name} · 封面总结</span>
+                            <span className="pd-spine-dot" />
+                          </button>
+                          <div className="pd-pane-content">
+                            <SummarySheet
+                              desk={desk}
+                              deskIndex={dIdx}
+                              tasks={tasks}
+                              session={session}
+                              onFocusPaper={paper => {
+                                const targetIdx = slots.findIndex(s => s.kind === "primary" && paperKey(s.paper) === paperKey(paper));
+                                if (targetIdx >= 0) scrollDeskToIndex(desk.id, roles, targetIdx, true);
+                              }}
+                              onPullPaper={(paper, src) => {
+                                const afterId = activePrimaryByDesk[desk.id] ?? (desk.primaryDocs[0] ? paperKey(desk.primaryDocs[0]) : "summary");
+                                openRightSheet(desk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+                              }}
+                              onOpenCmd={() => setCmdOpen(true)}
+                              onRefresh={() => refresh(["tasks", "notices"])}
+                              onSpeak={setCue}
+                            />
+                          </div>
+                        </article>
+                      );
+                    }
+
+                    if (slot.kind === "reference") {
+                      const payload = slot.payload;
+                      const kindCls = payload.kind === "approval" ? "kind-approval" : payload.kind === "chat" ? "kind-chat" : "";
+                      const spineNum = payload.kind === "approval" ? "审" : payload.kind === "chat" ? "聊" : "参";
+                      const spineTitle =
+                        payload.kind === "approval"
+                          ? "L2 待拍板"
+                          : payload.kind === "chat"
+                            ? "长讨论"
+                            : payload.paper.title ?? payload.paper.id;
+                      return (
+                        <article
+                          key={slot.key}
+                          className={`pd-pane reference ${kindCls} ${isExiting ? "collapsed" : ""}`}
+                          style={style}
+                        >
+                          <button
+                            type="button"
+                            className="pd-spine"
+                            onClick={() => scrollDeskToIndex(desk.id, roles, sIdx, true)}
+                          >
+                            <span className="pd-spine-num">{spineNum}</span>
+                            <span className="pd-spine-title">{spineTitle}</span>
+                            <span className="pd-spine-dot" />
+                          </button>
+                          <RightSheetBody
+                            payload={payload}
+                            session={session}
+                            revision={revision}
+                            conversationId={conversationId}
+                            liveChat={liveChat}
+                            chatVersion={chatVersion}
+                            onPullRef={(paper, src) =>
+                              openRightSheet(desk.id, payload.afterPrimaryId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: payload.afterPrimaryId })
+                            }
+                            onPromote={() => promoteRightSheet(desk.id)}
+                            onClose={() => closeRightSheet(desk.id)}
+                            onRefresh={() => refresh()}
+                            onSpeak={setCue}
+                          />
+                        </article>
+                      );
+                    }
+
+                    const pKey = paperKey(slot.paper);
+                    const isActive = activePrimaryKey === pKey;
+                    return (
+                      <article
+                        key={slot.key}
+                        className={`pd-pane ${isActive ? "active" : ""} ${isExiting ? "collapsed" : ""}`}
+                        style={style}
+                      >
+                        <button
+                          type="button"
+                          className="pd-spine"
+                          onClick={() => {
+                            setActivePrimaryByDesk(prev => ({ ...prev, [desk.id]: pKey }));
+                            scrollDeskToIndex(desk.id, roles, sIdx, true);
+                          }}
+                        >
+                          <span className="pd-spine-num">0{slot.num}</span>
+                          <span className="pd-spine-title">{slot.paper.title ?? slot.paper.id}</span>
+                          <span className="pd-spine-dot" />
+                        </button>
+                        {slot.paper.kind === "note" ? (
+                          <NoteSheet
+                            id={slot.paper.id}
+                            session={session}
+                            revision={revision}
+                            canPutAway
+                            onTitleResolved={title => updatePaperTitle(desk.id, slot.paper, title)}
+                            onPullRef={(paper, src) =>
+                              openRightSheet(desk.id, pKey, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: pKey })
+                            }
+                            onPutAway={() => putAwayPrimary(desk.id, slot.paper)}
+                            onDirty={value => setDirtyKey(`pd:${pKey}`, value)}
+                            onRefresh={() => refresh()}
+                            onSpeak={setCue}
+                          />
+                        ) : (
+                          <TaskSheet
+                            id={slot.paper.id}
+                            session={session}
+                            revision={revision}
+                            canPutAway
+                            onTitleResolved={title => updatePaperTitle(desk.id, slot.paper, title)}
+                            onPullRef={(paper, src) =>
+                              openRightSheet(desk.id, pKey, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: pKey })
+                            }
+                            onPutAway={() => putAwayPrimary(desk.id, slot.paper)}
+                            onRefresh={() => refresh(["tasks", "attention", "notices"])}
+                            onSpeak={setCue}
+                          />
+                        )}
+                      </article>
+                    );
+                  })}
+                  {desk.primaryDocs.length === 0 && !rightSheet && (
+                    <div className="flex-1 min-w-0 h-full flex items-center justify-center p-8 bg-[var(--pd-paper)]">
+                      <div className="max-w-[380px] text-center space-y-4">
+                        <p className="font-[var(--pd-serif)] text-[20px] font-bold text-[var(--pd-ink)]">
+                          {desk.name}
+                        </p>
+                        <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)]">
+                          这张木工台目前空着。按 <kbd className="rounded border border-[var(--pd-edge)] bg-[var(--pd-back)] px-1.5 py-0.5 text-xs">⌘K</kbd> 拿一篇笔记或任务上桌，点击左侧封面待办拉到右侧，或直接在下方对助手开口。
+                        </p>
+                        <div className="flex items-center justify-center gap-2.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setCmdOpen(true)}
+                            className="rounded-xl bg-[var(--pd-ink)] px-4 py-2 text-xs font-medium text-[var(--pd-paper)] hover:opacity-90"
+                          >
+                            ⌘K 拿资料上桌
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Overlays: Overview, ⌘K, Corner Tray, Quick Settings */}
+      <DeskOverview
+        open={overviewOpen}
+        desks={desks}
+        activeDeskIdx={activeDeskIdx}
+        onClose={() => setOverviewOpen(false)}
+        onSelectDesk={(deskIdx, paper) => {
+          const targetDesk = desks[deskIdx];
+          setOverviewOpen(false);
+          if (!targetDesk) return;
+          setActiveDeskId(targetDesk.id);
+          if (paper) {
+            const pIdx = targetDesk.primaryDocs.findIndex(d => paperKey(d) === paperKey(paper));
+            const roles: PaneRole[] = ["summary", ...targetDesk.primaryDocs.map(() => "primary" as const)];
+            setTimeout(() => scrollDeskToIndex(targetDesk.id, roles, pIdx >= 0 ? pIdx + 1 : 0, true), 120);
+          }
+        }}
+      />
+
+      <BringToDeskModal
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        session={session}
+        activeDesk={activeDesk}
+        onAddPrimary={paper => addPrimary(activeDesk.id, paper)}
+        onPullRef={(paper, src) => {
+          const afterId = activePrimaryKey ?? "summary";
+          openRightSheet(activeDesk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+        }}
+        onRefresh={() => refresh()}
+        onSpeak={setCue}
+      />
+
+      <CornerTrayPopover
+        open={trayOpen}
+        onClose={() => setTrayOpen(false)}
+        decisions={decisions}
+        notices={notices}
+        onOpenDecision={decision => {
+          const afterId = activePrimaryKey ?? "summary";
+          openRightSheet(activeDesk.id, afterId, { kind: "approval", decision, afterPrimaryId: afterId });
+        }}
+        onOpenNotice={handleOpenNotice}
+      />
+
+      <DeskQuickSettings
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        name={name}
+        setInterface={setInterface}
+        signOut={handleSignOut}
+        onSpeak={setCue}
+      />
+
+      {/* Bottom Floating Whisper Bar */}
+      <WhisperBar
+        session={session}
+        focus={assistantFocus}
+        cue={cue}
+        onCue={setCue}
+        onClearCue={() => setCue("")}
+        onConversationReady={setConversationId}
+        onLiveChange={setLiveChat}
+        onChatUpdated={() => setChatVersion(v => v + 1)}
+        onExpandChat={() => {
+          const afterId = activePrimaryKey ?? "summary";
+          openRightSheet(activeDesk.id, afterId, { kind: "chat", afterPrimaryId: afterId });
+        }}
+        onPullRef={(paper, src) => {
+          const afterId = activePrimaryKey ?? "summary";
+          openRightSheet(activeDesk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+        }}
+        onRefresh={() => refresh()}
+      />
+    </div>
+  );
+}

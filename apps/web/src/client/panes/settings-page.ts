@@ -137,9 +137,13 @@ export class SettingsPane {
         return { element: page(
           this.group(t("Appearance"), h("div", {}, this.themes(), usageStyle.element, this.setInterface && h("div", { class: "set-row" },
             h("span", { class: "set-label" }, t("Web interface")),
-            h("button", { type: "button", class: "btn", onclick: () => {
-              void this.setInterface?.("react").catch(cause => toast(cause instanceof Error ? cause.message : errorText(cause), "error"));
-            } }, t("React interface"))))),
+            h("span", { class: "set-actions" },
+              h("button", { type: "button", class: "btn", onclick: () => {
+                void this.setInterface?.("react").catch(cause => toast(cause instanceof Error ? cause.message : errorText(cause), "error"));
+              } }, t("React interface")),
+              h("button", { type: "button", class: "btn btn-primary", onclick: () => {
+                void this.setInterface?.("desk").catch(cause => toast(cause instanceof Error ? cause.message : errorText(cause), "error"));
+              } }, t("Paper desk")))))),
           this.group(t("Language"), this.languages())),
           dispose: usageStyle.dispose };
       }
