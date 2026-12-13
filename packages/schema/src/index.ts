@@ -82,7 +82,7 @@ import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest,
 import { KnowledgeGraphArgs, KnowledgeGraph, KnowledgeGraphEdge } from "./knowledge-graph.ts";
 import { Capture, CaptureCommand, CaptureCreate, CaptureCreateResult, CaptureList, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, OriginalFrontmatter } from "./inbox.ts";
 import { CaptureGlanceToolArgs, CaptureGlanceToolResult, Glance, GlanceCreate, GlanceDeleteResult, GlanceContextRetention, GlanceAssistantReply, GlanceBrowserPage, GlancePageReadArgs } from "./glance.ts";
-import { AssistantMain, AssistantMainEnsure, DecisionGateBinding, DecisionGateBindingUpdate, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, FocusSnapshot, Notice, NoticeCommand, NoticeCommandResult, NoticeList, WorkbenchAction, WorkbenchReceipt } from "./workbench.ts";
+import { AssistantMain, AssistantMainEnsure, DecisionGateBinding, DecisionGateBindingUpdate, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, FocusSnapshot, InboxIntentRequest, InboxIntentResult, Notice, NoticeCommand, NoticeCommandResult, NoticeList, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList, WorkbenchAction, WorkbenchReceipt } from "./workbench.ts";
 import { SpeechClientMessage, SpeechServerMessage, SpeechVocabulary, SpeechVocabularyUpdate, SpeechBinding, SpeechBindingUpdate } from "./speech.ts";
 
 export const CONTRACTS = {
@@ -315,6 +315,11 @@ export const CONTRACTS = {
   "workbench-receipt": WorkbenchReceipt,
   "desk-state": DeskState,
   "desk-state-update": DeskStateUpdate,
+  "paper-annotation": PaperAnnotation,
+  "paper-annotation-create": PaperAnnotationCreate,
+  "paper-annotation-list": PaperAnnotationList,
+  "inbox-intent-request": InboxIntentRequest,
+  "inbox-intent-result": InboxIntentResult,
   notice: Notice,
   "notice-list": NoticeList,
   "notice-command": NoticeCommand,

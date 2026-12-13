@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, ExternalLink } from "lucide-react";
+import type { PaperAnnotation, TextQuoteAnchor } from "@lumio/schema";
+import { Check, Copy, ExternalLink, MessageSquarePlus, Sparkles, X } from "lucide-react";
 import { errorText, isConflict, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { t } from "../i18n.ts";
@@ -54,6 +55,12 @@ export function NoteSheet({
 
   const doc = useResource(editable ? `pd:doc:${noteId}` : undefined, revision, () => client.knowledgeDocument(noteId!), editable);
   const imageHosting = useResource(editable ? "pd:img-origins" : undefined, revision, () => client.imageHostingSettings(), editable);
+  const annotationsRes = useResource(
+    noteId && !isReference ? `pd:ann:${noteId}` : undefined,
+    revision,
+    () => client.deskAnnotations(noteId!),
+    Boolean(noteId && !isReference),
+  );
 
   const [flipped, setFlipped] = useState(false);
   const [editingBody, setEditingBody] = useState(false);
@@ -62,6 +69,16 @@ export function NoteSheet({
   const [saveState, setSaveState] = useState<"" | "saving" | "saved" | "error">("");
   const [saveError, setSaveError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [pendingAnchor, setPendingAnchor] = useState<TextQuoteAnchor>();
+  const [annBody, setAnnBody] = useState("");
+  const [annSaving, setAnnSaving] = useState(false);
+  const [localAnns, setLocalAnns] = useState<PaperAnnotation[]>();
+
+  useEffect(() => {
+    if (annotationsRes.data) setLocalAnns(annotationsRes.data.annotations);
+  }, [annotationsRes.data]);
+
+  const annotations = localAnns ?? annotationsRes.data?.annotations ?? [];
 
   const currentRev = useRef<string | undefined>(undefined);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -137,8 +154,57 @@ export function NoteSheet({
   const incomingNotes = links.data?.incoming ?? [];
   const incomingTasks = links.data?.work_incoming ?? [];
   const outgoingNotes = links.data?.outgoing ?? [];
-  const hasMargins = !isReference && (incomingNotes.length > 0 || incomingTasks.length > 0 || outgoingNotes.length > 0);
+  const hasMargins =
+    !isReference &&
+    (annotations.length > 0 ||
+      Boolean(pendingAnchor) ||
+      incomingNotes.length > 0 ||
+      incomingTasks.length > 0 ||
+      outgoingNotes.length > 0);
   const sourceUrl = typeof display?.frontmatter.url === "string" ? safeExternalUrl(display.frontmatter.url) : undefined;
+
+  function captureSelection() {
+    if (isReference || !noteId) return;
+    const sel = window.getSelection();
+    const exact = sel?.toString().trim() ?? "";
+    if (exact.length < 2 || exact.length > 800) return;
+    const fullText = display?.body ?? "";
+    const idx = fullText.indexOf(exact);
+    const prefix = idx > 0 ? fullText.slice(Math.max(0, idx - 48), idx) : undefined;
+    const suffix = idx >= 0 ? fullText.slice(idx + exact.length, idx + exact.length + 48) : undefined;
+    setPendingAnchor({ exact, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}) });
+  }
+
+  async function saveAnnotation() {
+    if (!noteId || !pendingAnchor || !annBody.trim() || annSaving) return;
+    setAnnSaving(true);
+    try {
+      const created = await client.createDeskAnnotation({
+        doc_id: noteId,
+        author: "human",
+        kind: "note",
+        anchor: pendingAnchor,
+        body: annBody.trim(),
+      });
+      setLocalAnns(prev => [...(prev ?? annotations), created]);
+      setPendingAnchor(undefined);
+      setAnnBody("");
+      onSpeak("已添加段落批注（覆盖层保存，不污染原文）。");
+    } catch (cause) {
+      setSaveError(errorText(cause));
+    } finally {
+      setAnnSaving(false);
+    }
+  }
+
+  async function removeAnnotation(annId: string) {
+    try {
+      await client.deleteDeskAnnotation(annId);
+      setLocalAnns(prev => (prev ?? annotations).filter(item => item.id !== annId));
+    } catch (cause) {
+      setSaveError(errorText(cause));
+    }
+  }
 
   return (
     <div className="pd-pane-content">
@@ -289,6 +355,8 @@ export function NoteSheet({
                     <div
                       className="pd-markdown"
                       onDoubleClick={() => { if (editable) setEditingBody(true); }}
+                      onMouseUp={captureSelection}
+                      onTouchEnd={captureSelection}
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body) }}
                       onClick={event => {
                         const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
@@ -310,9 +378,102 @@ export function NoteSheet({
                   )}
                 </div>
 
-                {/* Stable Word-style Right Margin Column (Backlinks, Tasks, Related Notes) */}
+                {/* Stable Word-style Right Margin Column (Overlay Annotations, Backlinks, Tasks) */}
                 {hasMargins && (
                   <aside className="space-y-2.5 pt-1" aria-label="关联批注">
+                    {pendingAnchor && (
+                      <div className="rounded-xl border border-[var(--pd-accent)]/45 bg-[var(--pd-paper)] p-2.5 space-y-2 shadow-sm">
+                        <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--pd-accent)]">
+                          <span className="inline-flex items-center gap-1">
+                            <MessageSquarePlus className="h-3 w-3" />
+                            批注选中片段
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => { setPendingAnchor(undefined); setAnnBody(""); }}
+                            className="text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <div className="rounded bg-[var(--pd-back)] px-2 py-1 text-[11px] text-[var(--pd-ink-2)] line-clamp-2">
+                          「{pendingAnchor.exact}」
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={annBody}
+                          onChange={e => setAnnBody(e.target.value)}
+                          placeholder="写下批注或想法…"
+                          className="w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2 text-xs text-[var(--pd-ink)] focus:bg-[var(--pd-paper)]"
+                        />
+                        <button
+                          type="button"
+                          disabled={annSaving || !annBody.trim()}
+                          onClick={() => void saveAnnotation()}
+                          className="w-full rounded-lg bg-[var(--pd-ink)] py-1 text-[11.5px] font-medium text-[var(--pd-paper)] disabled:opacity-40"
+                        >
+                          {annSaving ? "保存中…" : "保存批注"}
+                        </button>
+                      </div>
+                    )}
+
+                    {annotations.map(ann => (
+                      <div
+                        key={ann.id}
+                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                              ann.author === "ai"
+                                ? "bg-[var(--pd-accent-soft)] text-[var(--pd-accent)]"
+                                : "bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)]"
+                            }`}
+                          >
+                            {ann.author === "ai" && <Sparkles className="h-2.5 w-2.5" />}
+                            {ann.author === "ai" ? "AI 边注" : "批注"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void removeAnnotation(ann.id)}
+                            aria-label="移除批注"
+                            className="text-[var(--pd-ink-3)] hover:text-[var(--pd-crimson)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-[var(--pd-ink-3)] line-clamp-2 border-l-2 border-[var(--pd-edge-strong)] pl-1.5">
+                          {ann.anchor.exact}
+                        </div>
+                        {ann.title && (
+                          <div className="text-[12px] font-semibold text-[var(--pd-ink)] leading-snug">
+                            {ann.title}
+                          </div>
+                        )}
+                        <div className="text-[12px] text-[var(--pd-ink-2)] leading-relaxed">
+                          {ann.body}
+                        </div>
+                        {ann.target_ref && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPullRef(
+                                {
+                                  kind: ann.target_ref!.module === "knowledge" ? "note" : "task",
+                                  id: ann.target_ref!.id,
+                                  title: ann.target_ref!.label,
+                                },
+                                currentTitle,
+                              )
+                            }
+                            className="inline-flex items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)] hover:opacity-90"
+                          >
+                            拉出对照 →
+                          </button>
+                        )}
+                      </div>
+                    ))}
+
                     {incomingTasks.map(link => (
                       <div
                         key={link.task.id}

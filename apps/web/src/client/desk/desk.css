@@ -458,15 +458,14 @@
 /* ── Floating HUD & Overlays ── */
 .pd-float-ws {
   position: fixed;
-  left: 8px;
+  left: 10px;
   bottom: max(20px, env(safe-area-inset-bottom));
   z-index: 40;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding: 10px 6px;
-  min-width: 34px;
+  gap: 8px;
+  padding: 9px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--pd-paper) 84%, transparent);
   backdrop-filter: blur(12px);
@@ -475,53 +474,90 @@
   touch-action: none;
   user-select: none;
   cursor: ns-resize;
-  transition: border-color 0.18s, box-shadow 0.18s;
+  transition: padding 0.18s var(--pd-ease), gap 0.18s var(--pd-ease), border-color 0.15s, box-shadow 0.15s;
+}
+/* Large invisible static touch zone for easy thumb/finger press without visual bulk */
+.pd-float-ws::before {
+  content: "";
+  position: absolute;
+  inset: -16px -14px;
 }
 .pd-float-ws.scrubbing {
+  padding: 13px 10px;
+  gap: 11px;
   border-color: var(--pd-accent);
   box-shadow: 0 8px 24px rgba(30, 28, 25, 0.16);
 }
 .pd-ws-hit {
   position: relative;
-  width: 28px;
-  min-height: 22px;
+  width: 10px;
+  height: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: inherit;
 }
+.pd-ws-hit.active {
+  height: 24px;
+}
+.pd-float-ws.scrubbing .pd-ws-hit {
+  width: 14px;
+  height: 14px;
+}
+.pd-float-ws.scrubbing .pd-ws-hit.active {
+  height: 28px;
+}
 .pd-ws-dot {
   display: block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: var(--pd-edge-strong);
-  transition: all 0.24s var(--pd-ease);
+  transition: height 0.18s var(--pd-ease), width 0.18s var(--pd-ease), background 0.14s;
+}
+.pd-float-ws.scrubbing .pd-ws-dot {
+  width: 9px;
+  height: 9px;
 }
 .pd-ws-hit:hover .pd-ws-dot { background: var(--pd-ink-2); }
-.pd-ws-hit.active .pd-ws-dot { height: 24px; background: var(--pd-ink); }
+.pd-ws-hit.active .pd-ws-dot { height: 22px; background: var(--pd-ink); }
+.pd-float-ws.scrubbing .pd-ws-hit.active .pd-ws-dot { height: 26px; background: var(--pd-accent); }
+/* Desktop hover tooltip only when NOT scrubbing */
 .pd-ws-hit::after {
   content: attr(data-label);
   position: absolute;
-  left: 36px;
+  left: 22px;
   top: 50%;
   transform: translateY(-50%) translateX(-4px);
   white-space: nowrap;
-  padding: 5px 10px;
-  border-radius: 8px;
+  padding: 4px 9px;
+  border-radius: 7px;
   background: var(--pd-ink);
   color: var(--pd-paper);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11.5px;
   opacity: 0;
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(30, 28, 25, 0.18);
-  transition: all 0.16s var(--pd-ease);
+  transition: opacity 0.12s, transform 0.12s;
 }
-.pd-ws-hit:hover::after,
-.pd-float-ws.scrubbing .pd-ws-hit.active::after {
+.pd-float-ws:not(.scrubbing) .pd-ws-hit:hover::after {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
+}
+/* Instant zero-lag single tag rendered only while actively scrubbing */
+.pd-ws-scrub-tag {
+  position: fixed;
+  left: 52px;
+  transform: translateY(-50%);
+  z-index: 46;
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: var(--pd-ink);
+  color: var(--pd-paper);
+  font-size: 12.5px;
+  font-weight: 500;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(30, 28, 25, 0.22);
 }
 
 .pd-top-center {

@@ -15,15 +15,17 @@ const descriptions = {
   show: "Open a workbench panel with visible objects, a project's dependency graph, or search cards returned by a tool this turn. For a workbench supporting passages, compare up to four source passages using the exact revision returned by knowledge.note.show, one-based line and line count.",
   clear: "Close the workbench panel and clear highlights.",
   desk_place: "Place a visible note, task, or project home onto the user's Paper Desk (slot='reference' pulls it beside the current paper; slot='primary' places and persists it onto the desk so it stays open across devices). Prefer giving a concise conversational reply while placing full material on the desk.",
+  desk_annotate: "Attach a dynamic AI margin annotation anchored to a text quote on a visible document (never modifies the Markdown file). Can optionally link to a related note or task via target_ref.",
 } satisfies Record<WorkbenchAction["action"], string>;
 
-const [navigate, highlight, show, clear, desk_place] = WorkbenchAction.options;
+const [navigate, highlight, show, clear, desk_place, desk_annotate] = WorkbenchAction.options;
 const toolArgs = {
   navigate: navigate.omit({ action: true }),
   highlight: highlight.omit({ action: true }),
   show: show.omit({ action: true }),
   clear: clear.omit({ action: true }),
   desk_place: desk_place.omit({ action: true }),
+  desk_annotate: desk_annotate.omit({ action: true }),
 };
 
 export const workbenchToolSpecs = WorkbenchAction.options.map(action => {
@@ -93,6 +95,15 @@ function actionRefs(action: WorkbenchAction): ResourceRef[] {
     case "desk_place":
       action.target = idOnly(action.target);
       return [action.target];
+    case "desk_annotate": {
+      action.doc = idOnly(action.doc);
+      const refs: ResourceRef[] = [action.doc];
+      if (action.target_ref) {
+        action.target_ref = idOnly(action.target_ref);
+        refs.push(action.target_ref);
+      }
+      return refs;
+    }
   }
 }
 
@@ -164,6 +175,17 @@ export class WorkbenchTools {
     if (action.action === "desk_place" && action.slot === "primary" && this.deskStore) {
       const paper = resourceToPaper(action.target);
       if (paper) this.deskStore.placePrimary(owner, action.desk, paper);
+    }
+    if (action.action === "desk_annotate" && this.deskStore) {
+      this.deskStore.createAnnotation(owner, {
+        doc_id: action.doc.id,
+        author: "ai",
+        kind: action.kind,
+        anchor: action.anchor,
+        ...(action.title ? { title: action.title } : {}),
+        body: action.body,
+        ...(action.target_ref ? { target_ref: action.target_ref } : {}),
+      });
     }
     const event = AssistantEvent.parse({ type: "ui", turn, tool, action });
     if (!context.receipts) {

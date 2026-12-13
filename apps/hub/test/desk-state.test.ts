@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { DeskState } from "@lumio/schema";
+import { DeskState, PaperAnnotation, WorkbenchAction } from "@lumio/schema";
 import { DeskStore } from "../src/desk-store.ts";
+import { routeInboxIntent } from "../src/inbox-intent.ts";
 
 function setupDb() {
   const db = new Database(":memory:");
@@ -49,4 +50,81 @@ test("DeskStore persists per-owner desk state and enforces the 4-paper cap on pl
   expect(capped.desks.free?.map(p => p.id)).toEqual(["n2", "n3", "n4", "t5"]);
 
   db.close();
+});
+
+test("DeskStore persists TextQuote overlay annotations per owner and document", () => {
+  const db = setupDb();
+  const store = new DeskStore(db);
+  const alice = "act_01J00000000000000000000001";
+  const bob = "act_01J00000000000000000000002";
+
+  const created = store.createAnnotation(alice, {
+    doc_id: "pap_01J00000000000000000000001",
+    author: "human",
+    kind: "citation",
+    anchor: { exact: "attention is all you need", prefix: "paper shows ", suffix: " for seq2seq" },
+    body: "可与实验二结论对照",
+    target_ref: { module: "knowledge", id: "pap_01J00000000000000000000002", label: "实验二" },
+  });
+  expect(PaperAnnotation.parse(created).id.startsWith("ann_")).toBe(true);
+  expect(store.listAnnotations(alice, "pap_01J00000000000000000000001")).toHaveLength(1);
+  expect(store.listAnnotations(bob, "pap_01J00000000000000000000001")).toHaveLength(0);
+
+  // Bob cannot delete Alice's annotation
+  expect(store.deleteAnnotation(bob, created.id)).toBe(false);
+  expect(store.deleteAnnotation(alice, created.id)).toBe(true);
+  expect(store.listAnnotations(alice, "pap_01J00000000000000000000001")).toHaveLength(0);
+
+  const action = WorkbenchAction.parse({
+    action: "desk_annotate",
+    doc: { module: "knowledge", id: "pap_01J00000000000000000000001" },
+    kind: "conflict",
+    anchor: { exact: "baseline accuracy 72%" },
+    body: "与上一轮实验日志不一致",
+  });
+  expect(action.action).toBe("desk_annotate");
+
+  db.close();
+});
+
+test("routeInboxIntent classifies task/reference/idea and supports pluggable custom evaluator", async () => {
+  const projects = [
+    {
+      schema_version: 2 as const,
+      id: "prj_01J00000000000000000000001",
+      type: "project" as const,
+      title: "论文写作",
+      status: "active" as const,
+      goal: "完成 ACL 2026 投稿",
+      description: "",
+      tags: ["acl"],
+      revision: 1,
+      created: "2026-12-01T00:00:00.000Z",
+      updated: "2026-12-01T00:00:00.000Z",
+      created_by: "act_01J00000000000000000000001",
+      updated_by: "act_01J00000000000000000000001",
+    },
+  ];
+
+  const taskRoute = await routeInboxIntent({ text: "下周开会需要准备论文写作 1 分钟发言稿" }, projects);
+  expect(taskRoute.intent).toBe("task");
+  expect(taskRoute.suggested_desk).toBe("prj_01J00000000000000000000001");
+
+  const refRoute = await routeInboxIntent({ text: "https://arxiv.org/abs/2401.00001" }, projects);
+  expect(refRoute.intent).toBe("reference");
+
+  const customRoute = await routeInboxIntent(
+    { text: "随便一句" },
+    projects,
+    async () => ({
+      intent: "idea",
+      confidence: 0.95,
+      suggested_title: "自训模型分类",
+      suggested_desk: "free",
+      reason: "自定义判别模型判定为灵感",
+      evaluator: "model",
+    }),
+  );
+  expect(customRoute.evaluator).toBe("model");
+  expect(customRoute.intent).toBe("idea");
 });

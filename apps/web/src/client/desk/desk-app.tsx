@@ -74,6 +74,7 @@ export function PaperDeskApp({
   const [liveChat, setLiveChat] = useState<{ question: string; text: string }>();
   const [chatVersion, setChatVersion] = useState(0);
   const [scrubbingWs, setScrubbingWs] = useState(false);
+  const [scrubY, setScrubY] = useState<number>();
   const [draggingSpineKey, setDraggingSpineKey] = useState<string>();
 
   const stripRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -390,7 +391,9 @@ export function PaperDeskApp({
     if (!nav || desks.length === 0) return;
     const rect = nav.getBoundingClientRect();
     if (rect.height <= 0) return;
-    const ratio = Math.max(0, Math.min(0.9999, (clientY - rect.top) / rect.height));
+    const clampedY = Math.max(rect.top, Math.min(rect.bottom, clientY));
+    setScrubY(clampedY);
+    const ratio = Math.max(0, Math.min(0.9999, (clampedY - rect.top) / rect.height));
     const idx = Math.min(desks.length - 1, Math.max(0, Math.floor(ratio * desks.length)));
     const target = desks[idx];
     if (target) {
@@ -401,7 +404,7 @@ export function PaperDeskApp({
 
   return (
     <div className="pd-root h-full w-full overflow-hidden">
-      {/* Left Floating Vertical Workspace Switcher (tap or press-and-drag vertically) */}
+      {/* Left Floating Vertical Workspace Switcher (compact at rest with large touch halo, expands while pressed) */}
       <nav
         ref={wsNavRef}
         className={`pd-float-ws ${scrubbingWs ? "scrubbing" : ""}`}
@@ -420,8 +423,12 @@ export function PaperDeskApp({
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
           setScrubbingWs(false);
+          setScrubY(undefined);
         }}
-        onPointerCancel={() => setScrubbingWs(false)}
+        onPointerCancel={() => {
+          setScrubbingWs(false);
+          setScrubY(undefined);
+        }}
       >
         {desks.map((desk, idx) => (
           <button
@@ -439,6 +446,11 @@ export function PaperDeskApp({
           </button>
         ))}
       </nav>
+      {scrubbingWs && scrubY !== undefined && (
+        <div className="pd-ws-scrub-tag" style={{ top: `${scrubY}px` }}>
+          {String(activeDeskIdx + 1).padStart(2, "0")} · {activeDesk.name}
+        </div>
+      )}
 
       {/* Top-Center Floating Translucent HUD Capsule */}
       <div className="pd-top-center">
@@ -822,6 +834,7 @@ export function PaperDeskApp({
         open={trayOpen}
         onClose={() => setTrayOpen(false)}
         session={session}
+        activeDeskId={activeDesk.id}
         decisions={decisions}
         notices={notices}
         jobs={jobs}
@@ -837,6 +850,9 @@ export function PaperDeskApp({
         onPullRef={(paper, src) => {
           const afterId = activePrimaryKey ?? "summary";
           openRightSheet(activeDesk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+        }}
+        onSelectDesk={deskId => {
+          if (desks.some(d => d.id === deskId)) setActiveDeskId(deskId);
         }}
         onRefresh={() => refresh()}
         onSpeak={setCue}
