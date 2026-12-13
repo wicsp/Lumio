@@ -17,6 +17,7 @@ export const ID_PREFIXES = {
   job: "job",
   proposal: "prop",
   actor: "act",
+  annotation: "ann",
   routine: "rtn",
   // ADR 0025（R0-1）：Work / Assistant / 存储新增的前缀
   work_comment: "wmsg",

@@ -1,5 +1,6 @@
 import type { Language } from "@lumio/platform";
-import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate } from "@lumio/schema";
+import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate, PaperAnnotationCreate, InboxIntentRequest } from "@lumio/schema";
+import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
 import { AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
@@ -119,6 +120,10 @@ export const V2_ROUTES = [
   { operation: "assistant.main", method: "POST", pattern: /^\/v2\/assistant\/main$/, path: "/v2/assistant/main" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk$/, path: "/v2/desk" },
   { operation: "desk.write", method: "PUT", pattern: /^\/v2\/desk$/, path: "/v2/desk" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/annotations$/, path: "/v2/desk/annotations" },
+  { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/annotations$/, path: "/v2/desk/annotations" },
+  { operation: "desk.write", method: "DELETE", pattern: /^\/v2\/desk\/annotations\/([^/]+)$/, path: "/v2/desk/annotations/<id>" },
+  { operation: "desk.read", method: "POST", pattern: /^\/v2\/desk\/inbox-route$/, path: "/v2/desk/inbox-route" },
   { operation: "assistant.chat", method: "POST", pattern: /^\/v2\/assistant\/chat$/, path: "/v2/assistant/chat" },
 ] as const;
 export type V2Route = (typeof V2_ROUTES)[number];
@@ -499,10 +504,32 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     }
     if (route.operation === "desk.read") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      if (route.path === "/v2/desk/annotations") {
+        const docId = url.searchParams.get("doc")?.trim();
+        if (!docId) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        return Response.json({ annotations: modules.deskStore.listAnnotations(identity.actor.id, docId) }, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (route.path === "/v2/desk/inbox-route") {
+        const parsed = InboxIntentRequest.safeParse(await json(request));
+        if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        const projects = modules.work.projects();
+        const routed = await routeInboxIntent(parsed.data, projects);
+        return Response.json(routed, { headers: { "Cache-Control": "no-store" } });
+      }
       return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "desk.write") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      if (route.path === "/v2/desk/annotations") {
+        const parsed = PaperAnnotationCreate.safeParse(await json(request));
+        if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        const created = modules.deskStore.createAnnotation(identity.actor.id, parsed.data);
+        return Response.json(created, { status: 201, headers: { "Cache-Control": "no-store" } });
+      }
+      if (route.path === "/v2/desk/annotations/<id>" && id) {
+        const deleted = modules.deskStore.deleteAnnotation(identity.actor.id, id);
+        return Response.json({ deleted }, { headers: { "Cache-Control": "no-store" } });
+      }
       const parsed = DeskStateUpdate.safeParse(await json(request));
       if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
       const saved = modules.deskStore.put(identity.actor.id, parsed.data);

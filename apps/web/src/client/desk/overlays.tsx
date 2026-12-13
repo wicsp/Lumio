@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Capture, Job, Notice, WorkTask } from "@lumio/schema";
-import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sun } from "lucide-react";
+import type { Capture, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
+import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sparkles, Sun } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { captureInput } from "../capture-input.ts";
 import { newRequestId, taskCreateCommand } from "../commands.ts";
@@ -246,6 +246,7 @@ export function CornerTrayPopover({
   open,
   onClose,
   session,
+  activeDeskId,
   decisions,
   notices,
   jobs,
@@ -253,12 +254,14 @@ export function CornerTrayPopover({
   onOpenNotice,
   onOpenJob,
   onPullRef,
+  onSelectDesk,
   onRefresh,
   onSpeak,
 }: {
   open: boolean;
   onClose(): void;
   session: Session;
+  activeDeskId?: string;
   decisions: readonly DeskDecision[];
   notices: readonly Notice[];
   jobs: readonly Job[];
@@ -266,6 +269,7 @@ export function CornerTrayPopover({
   onOpenNotice(notice: Notice): void;
   onOpenJob(jobId: string, title?: string): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onSelectDesk?(deskId: string): void;
   onRefresh(): void;
   onSpeak(text: string): void;
 }) {
@@ -275,6 +279,8 @@ export function CornerTrayPopover({
   const [dropText, setDropText] = useState("");
   const [dropping, setDropping] = useState(false);
   const [dropError, setDropError] = useState("");
+  const [routedIntent, setRoutedIntent] = useState<{ rawText: string; captureNoteId?: string; result: InboxIntentResult }>();
+  const [applyingIntent, setApplyingIntent] = useState(false);
 
   useEffect(() => {
     if (!open || tab !== "inbox") return;
@@ -294,20 +300,85 @@ export function CornerTrayPopover({
 
   async function submitDrop(event: FormEvent) {
     event.preventDefault();
-    const req = captureInput(dropText, "web");
+    const raw = dropText.trim();
+    const req = captureInput(raw, "web");
     if (!req || dropping) return;
     setDropping(true);
     setDropError("");
+    setRoutedIntent(undefined);
     try {
-      const res = await session.client.capture(req);
+      const [capRes, routeRes] = await Promise.allSettled([
+        session.client.capture(req),
+        session.client.routeInboxIntent({
+          text: raw,
+          ...(req.url ? { url: req.url } : {}),
+          ...(activeDeskId ? { current_desk: activeDeskId } : {}),
+        }),
+      ]);
       setDropText("");
-      setCaptures(prev => [res.capture, ...prev.filter(item => item.id !== res.capture.id)]);
+      let captureNoteId: string | undefined;
+      if (capRes.status === "fulfilled") {
+        captureNoteId = capRes.value.capture.entity?.id ?? capRes.value.capture.ai_note;
+        setCaptures(prev => [capRes.value.capture, ...prev.filter(item => item.id !== capRes.value.capture.id)]);
+      } else {
+        setDropError(errorText(capRes.reason));
+      }
+      if (routeRes.status === "fulfilled") {
+        setRoutedIntent({ rawText: raw, captureNoteId, result: routeRes.value });
+      }
       onRefresh();
-      onSpeak("已投入收件托盘，后台整理中。");
     } catch (cause) {
       setDropError(errorText(cause));
     } finally {
       setDropping(false);
+    }
+  }
+
+  async function applyRoutedIntent() {
+    if (!routedIntent || applyingIntent) return;
+    setApplyingIntent(true);
+    setDropError("");
+    const { rawText, captureNoteId, result } = routedIntent;
+    try {
+      if (result.suggested_desk && result.suggested_desk !== activeDeskId) {
+        onSelectDesk?.(result.suggested_desk);
+      }
+      if (result.intent === "task") {
+        const created = await session.client.workCommand(
+          taskCreateCommand({
+            title: result.suggested_title,
+            description: rawText,
+            project: result.suggested_desk && result.suggested_desk !== "free" ? result.suggested_desk : undefined,
+          }),
+        );
+        setRoutedIntent(undefined);
+        onClose();
+        onRefresh();
+        if (created.kind === "task") {
+          onPullRef({ kind: "task", id: created.task.id, title: created.task.title }, "意图路由");
+          onSpeak(`已按意图转为任务《${created.task.title}》并拉到右侧。`);
+        }
+      } else if (result.intent === "reference" && captureNoteId) {
+        setRoutedIntent(undefined);
+        onClose();
+        onPullRef({ kind: "note", id: captureNoteId, title: result.suggested_title }, "意图路由");
+        onSpeak(`已将参考资料《${result.suggested_title}》拉到右侧。`);
+      } else {
+        const created = await session.client.createNote({
+          request_id: newRequestId("note"),
+          note: { kind: "idea", title: result.suggested_title, tags: [] },
+          body: rawText,
+        });
+        setRoutedIntent(undefined);
+        onClose();
+        onRefresh();
+        onPullRef({ kind: "note", id: created.id, title: created.metadata.title }, "意图路由");
+        onSpeak(`已整理为笔记《${created.metadata.title}》并拉到右侧。`);
+      }
+    } catch (cause) {
+      setDropError(errorText(cause));
+    } finally {
+      setApplyingIntent(false);
     }
   }
 
@@ -428,6 +499,42 @@ export function CornerTrayPopover({
               <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-2.5 py-1.5 text-xs text-[var(--pd-crimson)]">
                 {dropError}
               </p>
+            )}
+            {routedIntent && (
+              <div className="rounded-xl border border-[var(--pd-accent)]/40 bg-[var(--pd-chat)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--pd-accent)]">
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles className="h-3 w-3" />
+                    意图识别：{routedIntent.result.intent === "task" ? "待办任务" : routedIntent.result.intent === "reference" ? "参考资料" : routedIntent.result.intent === "idea" ? "想法灵感" : "知识笔记"}
+                  </span>
+                  {routedIntent.result.suggested_desk_name && (
+                    <span className="text-[var(--pd-ink-2)]">→ {routedIntent.result.suggested_desk_name}</span>
+                  )}
+                </div>
+                <div className="text-xs font-medium text-[var(--pd-ink)] truncate">
+                  {routedIntent.result.suggested_title}
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-[var(--pd-ink-2)]">
+                  {routedIntent.result.reason}
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={applyingIntent}
+                    onClick={() => void applyRoutedIntent()}
+                    className="rounded-lg bg-[var(--pd-ink)] px-3 py-1 text-[11.5px] font-medium text-[var(--pd-paper)] disabled:opacity-45"
+                  >
+                    {applyingIntent ? "处理中…" : "一键采纳"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRoutedIntent(undefined)}
+                    className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)]"
+                  >
+                    留在收件箱
+                  </button>
+                </div>
+              </div>
             )}
             {loadingInbox && captures.length === 0 && (
               <p className="py-3 text-center text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>

@@ -131,6 +131,15 @@ export function WhisperBar({
                 outcome: "presented",
               }).catch(() => {});
             }
+          } else if (ev.action.action === "desk_annotate") {
+            onRefresh();
+            onCue(ev.action.title ? `已在文档旁添加边注「${ev.action.title}」。` : "已在文档旁添加一条 AI 边注。");
+            void client.recordPresentation(conversation, {
+              tool: ev.tool,
+              turn: ev.turn,
+              client: newRequestId("display"),
+              outcome: "presented",
+            }).catch(() => {});
           } else if (ev.action.action === "show" && ev.action.panel.kind === "refs") {
             const first = ev.action.panel.refs[0];
             if (first && (first.module === "knowledge" || (first.module === "work" && first.id.startsWith("task_")))) {

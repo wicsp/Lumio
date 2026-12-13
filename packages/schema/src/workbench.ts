@@ -70,7 +70,7 @@ export const FocusSnapshot = z
 // ───────────────────────── 展示动作（ADR 0060 第 2 节） ─────────────────────────
 
 /** 内置助手的展示工具名。不登记进 `CAPABILITIES`。 */
-export const WORKBENCH_TOOLS = ["ui.navigate", "ui.highlight", "ui.show", "ui.clear", "ui.desk_place"] as const;
+export const WORKBENCH_TOOLS = ["ui.navigate", "ui.highlight", "ui.show", "ui.clear", "ui.desk_place", "ui.desk_annotate"] as const;
 export const WorkbenchToolName = z.enum(WORKBENCH_TOOLS);
 
 export const WorkbenchPresentation = z.enum(["presented", "deferred", "stale"]);
@@ -108,6 +108,74 @@ export const WorkbenchPanel = z.discriminatedUnion("kind", [
  * 一个展示动作；也是对应工具的参数（去掉 `action`）。
  * 动作只带分区与 ID，内容由浏览器以人的凭据读取；Hub 校验在先，浏览器不再判断权限。
  */
+export const TextQuoteAnchor = z.strictObject({
+  exact: z.string().min(1).max(1000).describe("锚定的原文片段，支持词、句、单段或跨多段"),
+  prefix: z.string().max(120).optional(),
+  suffix: z.string().max(120).optional(),
+  heading: z.string().max(200).optional(),
+  page: z.number().int().positive().optional(),
+});
+export type TextQuoteAnchor = z.infer<typeof TextQuoteAnchor>;
+
+export const PaperAnnotationAuthor = z.enum(["human", "ai"]);
+export type PaperAnnotationAuthor = z.infer<typeof PaperAnnotationAuthor>;
+
+export const PaperAnnotationKind = z.enum(["note", "citation", "conflict", "method", "idea"]);
+export type PaperAnnotationKind = z.infer<typeof PaperAnnotationKind>;
+
+export const PaperAnnotation = z.strictObject({
+  id: idOf("ann"),
+  owner: idOf("act"),
+  doc_id: z.string().min(1).max(200),
+  author: PaperAnnotationAuthor,
+  kind: PaperAnnotationKind,
+  anchor: TextQuoteAnchor,
+  title: z.string().min(1).max(120).optional(),
+  body: z.string().min(1).max(2000),
+  target_ref: ResourceRef.optional(),
+  created: Timestamp,
+  updated: Timestamp,
+});
+export type PaperAnnotation = z.infer<typeof PaperAnnotation>;
+
+export const PaperAnnotationCreate = z.strictObject({
+  doc_id: z.string().min(1).max(200),
+  author: PaperAnnotationAuthor.default("human"),
+  kind: PaperAnnotationKind.default("note"),
+  anchor: TextQuoteAnchor,
+  title: z.string().min(1).max(120).optional(),
+  body: z.string().min(1).max(2000),
+  target_ref: ResourceRef.optional(),
+});
+export type PaperAnnotationCreate = z.infer<typeof PaperAnnotationCreate>;
+
+export const PaperAnnotationList = z.strictObject({
+  annotations: z.array(PaperAnnotation),
+});
+export type PaperAnnotationList = z.infer<typeof PaperAnnotationList>;
+
+export const InboxIntentKind = z.enum(["task", "note", "reference", "idea"]);
+export type InboxIntentKind = z.infer<typeof InboxIntentKind>;
+
+export const InboxIntentRequest = z.strictObject({
+  text: z.string().min(1).max(4000),
+  url: z.string().max(2048).optional(),
+  capture_id: idOf("cap").optional(),
+  current_desk: z.string().min(1).max(120).optional(),
+});
+export type InboxIntentRequest = z.infer<typeof InboxIntentRequest>;
+
+export const InboxIntentResult = z.strictObject({
+  intent: InboxIntentKind,
+  confidence: z.number().min(0).max(1),
+  suggested_title: z.string().min(1).max(200),
+  suggested_desk: z.string().min(1).max(120).optional(),
+  suggested_desk_name: z.string().min(1).max(200).optional(),
+  reason: z.string().min(1).max(400),
+  evaluator: z.enum(["heuristic", "model"]),
+});
+export type InboxIntentResult = z.infer<typeof InboxIntentResult>;
+
 export const WorkbenchAction = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("navigate"), section: WorkbenchSection, target: ResourceRef.optional() }),
   z.strictObject({ action: z.literal("highlight"), refs: z.array(ResourceRef).min(1).max(WORKBENCH_LIMITS.max_refs), note: Note.optional() }),
@@ -119,6 +187,15 @@ export const WorkbenchAction = z.discriminatedUnion("action", [
     slot: z.enum(["primary", "reference"]).default("reference").describe("primary 摆为主纸，reference 拉到右侧临时参考"),
     target: ResourceRef,
     note: Note.optional(),
+  }),
+  z.strictObject({
+    action: z.literal("desk_annotate"),
+    doc: ResourceRef.describe("要添加边注的目标文档"),
+    kind: PaperAnnotationKind.default("idea"),
+    anchor: TextQuoteAnchor,
+    title: z.string().min(1).max(120).optional(),
+    body: z.string().min(1).max(2000),
+    target_ref: ResourceRef.optional().describe("可选：点击边注后拉到右侧的关联资料"),
   }),
 ]);
 

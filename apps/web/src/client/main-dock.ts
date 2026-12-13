@@ -438,7 +438,7 @@ export class MainDock {
       return this.element.hidden ? "deferred" : result;
     }
     if (action.action === "clear") { this.renderer.close(); return "presented"; }
-    if (action.action === "desk_place") return "deferred";
+    if (action.action === "desk_place" || action.action === "desk_annotate") return "deferred";
     const current = this.host.focus();
     if (action.action === "navigate" && current.section === action.section && current.id === action.target?.id) return "presented";
     const moved = action.action === "navigate" && origin && (current.section !== origin.page.section || current.id !== origin.page.id);

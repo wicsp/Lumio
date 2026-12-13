@@ -5,7 +5,7 @@ import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/sche
 import { Collection, CollectionSubmit } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
-import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs } from "@lumio/schema";
+import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
@@ -322,6 +322,11 @@ export function createClient(options: { url: string; token?: string; language?: 
     /** 纸面书桌状态（ADR 0103）：跨设备同步每张桌子摊开的主纸与当前书桌。 */
     deskState() { return request("/v2/desk", {}, DeskState); },
     saveDeskState(input: DeskStateUpdate) { return request("/v2/desk", {}, DeskState, validate(DeskStateUpdate, input), "PUT"); },
+    /** 文本引用锚点覆盖层批注与收件箱意图路由（ADR 0104）。 */
+    deskAnnotations(docId: string) { return request("/v2/desk/annotations", { doc: docId }, PaperAnnotationList); },
+    createDeskAnnotation(input: PaperAnnotationCreate) { return request("/v2/desk/annotations", {}, PaperAnnotation, validate(PaperAnnotationCreate, input)); },
+    deleteDeskAnnotation(id: string) { return request(`/v2/desk/annotations/${validate(idOf("ann"), id)}`, {}, { parse: (v: unknown) => v as { deleted: boolean } }, undefined, "DELETE"); },
+    routeInboxIntent(input: InboxIntentRequest) { return request("/v2/desk/inbox-route", {}, InboxIntentResult, validate(InboxIntentRequest, input)); },
     assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input), undefined, undefined, { "X-Lumio-Personal-Receipts": "1" }); },
     conversations() { return request("/v2/assistant/conversations", {}, AssistantConversation.array()); },
     recordPresentation(id: string, receipt: WorkbenchReceipt) {
