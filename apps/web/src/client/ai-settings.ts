@@ -19,6 +19,7 @@ type Kind = AIConnection["kind"];
 export const CONNECTION_KINDS: ReadonlyArray<readonly [Kind, string]> = [
   ["codex-account", "Codex account"], ["deepseek", "DeepSeek API"], ["doubao", "Doubao API"], ["openai-compatible", "Compatible API"],
   ["typesafe-jev", "TypeSafe Jev"], ["claude-code-subscription", "Claude Code subscription"], ["dashscope", "Alibaba Cloud Model Studio (speech)"],
+  ["antigravity-subscription", "Antigravity subscription"],
 ];
 const BASE_URL: Partial<Record<Kind, string>> = { deepseek: "https://api.deepseek.com/v1", doubao: "https://ark.cn-beijing.volces.com/api/v3" };
 const DEEPSEEK_EFFORTS = ["low", "high", "max"];
@@ -26,7 +27,7 @@ const DEEPSEEK_EFFORTS = ["low", "high", "max"];
 export const kindLabel = (kind: Kind) => t(CONNECTION_KINDS.find(([value]) => value === kind)?.[1] ?? kind);
 
 export function profileConnections(connections: readonly AIConnection[]): AIConnection[] {
-  return connections.filter(connection => connection.kind !== "typesafe-jev" && connection.kind !== "claude-code-subscription" && connection.kind !== "dashscope");
+  return connections.filter(connection => connection.kind !== "typesafe-jev" && connection.kind !== "claude-code-subscription" && connection.kind !== "antigravity-subscription" && connection.kind !== "dashscope");
 }
 
 /** Profile 一行的副标题：引擎 · 模型 · 思考强度。 */
@@ -40,6 +41,7 @@ const authLabel = (view: NativeConnectionView): string =>
 
 /** 连接一行的副标题：服务、位置与连接级授权或密钥状态。 */
 export function connectionSummary(connection: AIConnection, view?: NativeConnectionView, hasLegacyChat = false, usage?: AIQuotaView): string {
+  if (connection.kind === "antigravity-subscription") return [kindLabel(connection.kind), connection.host].join(" · ");
   if (connection.kind === "claude-code-subscription") {
     const source = usage ? t(usage.settings.claude_mode === "background" ? "Background refresh" : "Session sampling") : undefined;
     return [kindLabel(connection.kind), connection.host, source].filter(Boolean).join(" · ");
@@ -151,9 +153,9 @@ export class AISettings {
     const ordered = [...this.config.connections].sort((a, b) => Number(!!this.usage.get(b.id)?.attention) - Number(!!this.usage.get(a.id)?.attention));
     clear(this.connectionRows, ...(ordered.length ? ordered.map(connection => {
       const usage = this.usage.get(connection.id);
-      const row = this.item(["codex-account", "claude-code-subscription"].includes(connection.kind) ? "device" : "globe", connection.name,
+      const row = this.item(["codex-account", "claude-code-subscription", "antigravity-subscription"].includes(connection.kind) ? "device" : "globe", connection.name,
         connectionSummary(connection, this.auth.get(connection.id), this.legacyChatUses(connection), usage), () => this.editConnection(connection));
-      const details = usage && (usage.aliyun_billing_configured !== undefined || ["deepseek", "codex-account", "claude-code-subscription"].includes(connection.kind))
+      const details = usage && (usage.aliyun_billing_configured !== undefined || ["deepseek", "codex-account", "claude-code-subscription", "antigravity-subscription"].includes(connection.kind))
         ? usageDetails(connection, usage, this.client, this.updateUsage) : undefined;
       if (details && expanded.has(connection.id)) details.setAttribute("open", "");
       return h("div", { class: "ai-connection-row" }, row, details);
@@ -228,6 +230,7 @@ export class AISettings {
     const key = h("input", { type: "password", autocomplete: "new-password", spellcheck: "false" });
     const speechHint = h("p", { class: "field-hint" }, t("For voice input only (Beijing region). Audio and your vocabulary are sent to Alibaba Cloud."));
     const api = h("div", { class: "form-stack" }, this.field(t("API address"), base), this.field(t("API key"), key, t("Stored only on the Hub, never shown again, and never sent to agents.")), speechHint);
+    const isSubscription = () => kind.value === "claude-code-subscription" || kind.value === "antigravity-subscription";
     const authSection = h("section", { class: "codex-auth", "aria-label": t("Codex sign-in") });
     const native = h("div", { class: "form-stack" },
       (this.runtimes.length || old && old.host !== "hub") ? this.field(t("Runtime"), host) : h("p", { class: "notice" }, t("No runtimes yet. Run lumio runtime add <name> to pair a machine.")),
@@ -235,11 +238,11 @@ export class AISettings {
     let editableAddress = base.value;
     const sync = () => {
       const codex = kind.value === "codex-account";
-      const claude = kind.value === "claude-code-subscription";
+      const subscription = isSubscription();
       const jev = kind.value === "typesafe-jev";
       const speech = kind.value === "dashscope";
       speechHint.hidden = !speech;
-      api.hidden = codex || claude; native.hidden = !(codex || claude);
+      api.hidden = codex || subscription; native.hidden = !(codex || subscription);
       authSection.hidden = !codex;
       if (jev || speech) {
         if (!base.readOnly) editableAddress = base.value;
@@ -251,7 +254,7 @@ export class AISettings {
       base.readOnly = jev || speech;
       const preset = BASE_URL[kind.value as Kind];
       if (!old && preset && (!base.value || Object.values(BASE_URL).includes(base.value))) base.value = preset;
-      base.required = !(codex || claude);
+      base.required = !(codex || subscription);
       key.required = (jev || speech) && !old?.api_key_set;
       key.placeholder = old?.api_key_set ? t("Saved. Leave blank to keep it.")
         : jev ? t("Enter your TypeSafe API key") : speech ? t("Enter your Model Studio API key") : t("Leave blank if the service needs no key");
@@ -269,10 +272,10 @@ export class AISettings {
     let busy = false;
 
     const isCodex = () => kind.value === "codex-account";
-    const isClaude = () => kind.value === "claude-code-subscription";
+
     const updateFooter = () => {
       save.textContent = t(isCodex() ? "Finish" : "Save");
-      save.disabled = busy || (isCodex() && !old && view?.state !== "ready") || (isClaude() && !host.value);
+      save.disabled = busy || (isCodex() && !old && view?.state !== "ready") || (isSubscription() && !host.value);
     };
     const button = (label: string, run: () => void, primary = false) =>
       h("button", { type: "button", class: `btn btn-small${primary ? " btn-primary" : ""}`, onclick: run }, t(label));
@@ -361,7 +364,7 @@ export class AISettings {
       try {
         const updatedName = name.value.trim();
         if (!isCodex() || (connection && connection.name !== updatedName)) {
-          const runtime = isCodex() || isClaude();
+          const runtime = isCodex() || isSubscription();
           connection = await this.client.saveAIConnection({ name: updatedName, kind: kind.value as Kind, host: runtime ? host.value : "hub",
             ...(runtime ? {} : { base_url: base.value.trim(), ...(key.value ? { api_key: key.value } : {}) }) }, connection?.id);
         }

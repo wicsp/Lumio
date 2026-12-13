@@ -20,7 +20,7 @@ export function contains(root: string, path: string) {
 
 export async function interactiveEngine(engine: AgentRun["engine"], version: string, env: NodeJS.ProcessEnv, account = false): Promise<JobEngineConfig | undefined> {
   const configuredRoots = env.LUMIO_INTERACTIVE_JOB_ROOTS;
-  if (process.platform !== "darwin" || (account ? engine !== "codex" : !configuredRoots)) return;
+  if (engine === "antigravity" || process.platform !== "darwin" || (account ? engine !== "codex" : !configuredRoots)) return;
   const expected = engine === "pi" ? { version: PI_ACTIVITY_VERSION, command: "pi", key: "LUMIO_JOB_PI_API_KEY" } : options[engine];
   if (version !== expected.version) return;
   const executable = Bun.which(expected.command, { PATH: env.PATH ?? "" });
@@ -59,7 +59,7 @@ export async function interactiveEngine(engine: AgentRun["engine"], version: str
 }
 
 const privateHomeDirectories = [
-  ".ssh", ".gnupg", ".aws", ".kube", ".codex", ".claude", ".pi",
+  ".ssh", ".gnupg", ".aws", ".kube", ".codex", ".claude", ".pi", ".gemini",
   ".config/lumio", ".config/lumio-runtime", ".config/gcloud", ".local/share/lumio", ".local/share/lumio-runtime",
   "Library/Keychains", "Library/LaunchAgents",
 ];

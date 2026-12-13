@@ -114,6 +114,18 @@ export class JobOutput {
     }
   }
   row(data: Wire) {
+    if (this.engine === "antigravity") {
+      if (data.event === "init") this.emit({ type: "engine", activity: "started" });
+      if (data.event !== "result") return;
+      this.sessionId = undefined;
+      const result = data.result;
+      this.report = result?.status === "SUCCESS" && typeof result.response === "string" ? result.response.trim() || undefined : undefined;
+      if (this.report) {
+        this.session(result.conversation_id);
+        this.emit({ type: "engine", activity: "responded" });
+      } else this.emit({ type: "error", category: "engine" });
+      return;
+    }
     if (this.engine === "pi") { this.pi(data); return; }
     if (this.engine === "codex") {
       const item = data.item;

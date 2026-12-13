@@ -8,6 +8,8 @@ export interface StoredAIQuota {
   generation?: string;
   binding?: string;
   claudeAccount?: string;
+  antigravityAccount?: string;
+  antigravityIssue?: import("@lumio/schema").AntigravityIssue;
   claudeIssue?: ClaudeQuotaIssue;
   snapshot?: AIQuotaSnapshot;
   status?: AIQuotaStatus;

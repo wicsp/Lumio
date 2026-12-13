@@ -11,7 +11,7 @@ import { errorText, type Client } from "./api.ts";
 import { clear, failure, h, icon } from "./dom.ts";
 import { t } from "./i18n.ts";
 import { formatTime } from "./commands.ts";
-import { amount, usageSummary, windowRow } from "./ai-usage.ts";
+import { amount, creditsLabel, usageSummary, windowRow } from "./ai-usage.ts";
 import { sidebarUsageStyle } from "./browser-preferences.ts";
 import { renderUsageArc, type UsageArc } from "./usage-arc.ts";
 
@@ -78,6 +78,11 @@ export function usageGlance(connection: AIConnection, usage: AIQuotaView, now = 
   if (!("windows" in snapshot)) return undefined;
   const windows = snapshot.windows.filter(window => window.used_percent !== undefined)
     .sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity));
+  if (!windows.length && snapshot.source === "antigravity") {
+    const count = snapshot.windows.find(window => window.remaining_count !== undefined)?.remaining_count;
+    const value = snapshot.credits_remaining !== undefined ? creditsLabel(snapshot.credits_remaining) : t("{0} calls left", count);
+    return { ...base, level: usage.attention ? "low" : "ok", bars: [], resets: [], value };
+  }
   if (!windows.length) return { ...base, level: "issue", bars: [], resets: [], value: "—" };
   const shown = windows.slice(0, 2);
   const bars = shown.map(remainingOf);
@@ -266,7 +271,7 @@ export class UsageIndicator {
       body.push(...[...snapshot.windows].sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity)).map(windowRow));
     }
     const actions = h("div", { class: "button-row" });
-    const canRefresh = (isClaude && view.settings.claude_mode === "background") || (!isClaude && view.status !== "unsupported");
+    const canRefresh = connection.kind === "antigravity-subscription" ? view.antigravity_bound : (isClaude && view.settings.claude_mode === "background") || (!isClaude && view.status !== "unsupported");
     if (canRefresh) {
       const refresh = h("button", { type: "button", class: "btn btn-small" }, icon("refresh"), t("Refresh usage"));
       refresh.onclick = async () => {

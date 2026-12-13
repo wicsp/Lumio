@@ -12,8 +12,8 @@ export async function doctor(options: DiagnosticOptions & {
   outbox?: (path: string) => Promise<number>;
 } = {}): Promise<Check[]> {
   const io = diagnosticIO(options), checks: Check[] = [];
-  const check = async (name: string, fix: string, action: () => Promise<void>) => {
-    try { await action(); checks.push({ name, ok: true }); }
+  const check = async (name: string, fix: string, action: () => Promise<void | "skip">) => {
+    try { if (await action() !== "skip") checks.push({ name, ok: true }); }
     catch { checks.push({ name, ok: false, problem: msg("doctor.check_failed"), fix }); }
   };
   const path = join(io.home, ".config/lumio-runtime/runtime.env");
@@ -41,6 +41,7 @@ export async function doctor(options: DiagnosticOptions & {
   });
   for (const adapter of Object.values(ADAPTERS)) await check(`agent ${adapter.engine}${msg("(${0})", "runtime.env PATH")}`, msg("doctor.install_and_add_its_path_to_path_in_runtime_env_supported", adapter.command, adapter.minimumVersion), async () => {
     const executable = (options.which ?? ((command, path) => Bun.which(command, { PATH: path })))(adapter.command, saved.PATH ?? "");
+    if (!executable && adapter.engine === "antigravity") return "skip";
     if (!executable) throw new Error();
     const result = await io.run([executable, "--version"], { ...io.env, ...saved });
     const version = parseVersion(result.stdout.trim() || result.stderr.trim());

@@ -17,13 +17,13 @@ const INSTALL: Record<AgentKind, string> = { codex: "lumio skill install --for c
 type RuntimeEngine = RuntimeInfo["registration"]["engines"][number];
 
 // Versions tested for live interaction, as documented in docs/design/execution.md.
-const testedInteractionVersions: Record<RuntimeEngine["name"], string> = {
+const testedInteractionVersions: Partial<Record<RuntimeEngine["name"], string>> = {
   codex: "0.166.0", "claude-code": "2.1.322", pi: "1.5.0",
 };
 
 export function agentVersionNotice(engine: RuntimeEngine, runtime: string): string | undefined {
   const tested = testedInteractionVersions[engine.name];
-  if (engine.version === tested) return;
+  if (!tested || engine.version === tested) return;
   return t("{0} on {1} reports {2}. Live interaction was tested with {3} and may be unavailable with this version.",
     engine.name, runtime, engine.version, tested);
 }

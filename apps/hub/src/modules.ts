@@ -338,6 +338,9 @@ export class BusinessModules {
     const options: Pick<AgentRun, "permissions" | "hooks"> = permissions
       ? stageDispatchOptions({ ...permissions, hooks: agentStage?.hooks }, runtime, engine) : {};
     const mode = interaction ?? agentStage?.interaction;
+    if (engine.name === "antigravity" && (mode || account?.connection || options.permissions?.git || (options.permissions?.access ?? "write") !== "write")) {
+      throw new PlanDispatchUnavailable({ key: "target.antigravity_unsupported", args: [] });
+    }
     const intent: AgentRun = { kind: "agent", engine: engine.name, prompt: input, ...(mode ? { interaction: mode } : {}), ...options };
     const binding = authorizeJobAccount(this.store, runtime, intent, account);
     if (mode && !checkJobInteraction(this.store, runtime.actor, intent, now, Boolean(binding))) {
@@ -399,7 +402,7 @@ export class BusinessModules {
       if (!unchanged) throw new PlanDispatchUnavailable({ key: "work.helper_resume_changed", args: [] });
     }
     let session: AgentRun["session"];
-    if (previous?.spec.run.kind === "agent" && Boolean(previous.spec.worktree) === Boolean(worktree) && sameJobAccount(this.store, previous, binding) && previous.spec.run.engine === engine.name && previous.spec.run.interaction === mode && previous.spec.runtime === runtime.actor && previous.result?.session_id) {
+    if (previous?.spec.run.kind === "agent" && (engine.name !== "antigravity" || previous.spec.workdir === workdir) && Boolean(previous.spec.worktree) === Boolean(worktree) && sameJobAccount(this.store, previous, binding) && previous.spec.run.engine === engine.name && previous.spec.run.interaction === mode && previous.spec.runtime === runtime.actor && previous.result?.session_id) {
       session = { id: previous.result.session_id, resume: true };
     } else if (engine.name === "pi" || engine.name === "claude-code") session = { id: randomUUID(), resume: false };
     const prefix = stage?.kind === "agent" ? `Lumio stage ID: ${stage.id}\n` : "";

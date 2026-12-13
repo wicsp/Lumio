@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AIQuotaSnapshot, ClaudeQuotaAccount, ClaudeBackgroundResult } from "./ai-usage.ts";
+import { AntigravityResult, AIQuotaSnapshot, ClaudeQuotaAccount, ClaudeBackgroundResult } from "./ai-usage.ts";
 import { idOf, Timestamp, Revision, RequestId, RuntimeName } from "./common.ts";
 /** ADR 0041/0042: shared model configuration; credentials never appear in a view. */
 export const TYPESAFE_JEV_BASE_URL = "https://api.typesafe.ai/v1";
@@ -7,7 +7,7 @@ export const TYPESAFE_JEV_BASE_URL = "https://api.typesafe.ai/v1";
 export const DASHSCOPE_BASE_URLS = { beijing: "https://dashscope.aliyuncs.com", singapore: "https://dashscope-intl.aliyuncs.com" } as const;
 /** ADR 0055：只能绑定语音用途的连接类型。 */
 export const SPEECH_CONNECTION_KINDS = ["dashscope"] as const;
-export const AIConnectionKind = z.enum(["codex-account", "openai-compatible", "deepseek", "doubao", "typesafe-jev", "claude-code-subscription", "dashscope"]);
+export const AIConnectionKind = z.enum(["codex-account", "openai-compatible", "deepseek", "doubao", "typesafe-jev", "claude-code-subscription", "antigravity-subscription", "dashscope"]);
 export const AIConnection = z.strictObject({ id: idOf("aic"), owner: idOf("act"), name: z.string().trim().min(1).max(100), kind: AIConnectionKind,
     host: z.union([z.literal("hub"), RuntimeName]), base_url: z.string().url().optional(), api_key_set: z.boolean(), revision: Revision, created: Timestamp, updated: Timestamp });
 export function supportsAliyunBilling(connection: Pick<AIConnection, "kind" | "host" | "base_url">): boolean {
@@ -26,7 +26,15 @@ export const AIConnectionInput = z.strictObject({ name: z.string().trim().min(1)
     .refine(v => !(v.api_key && v.clear_api_key), "Conflicting credential changes")
     .refine(v => v.kind !== "typesafe-jev" || v.base_url === TYPESAFE_JEV_BASE_URL, { path: ["base_url"], message: "Use the official TypeSafe API address" })
     .refine(v => v.kind !== "dashscope" || (Object.values(DASHSCOPE_BASE_URLS) as string[]).includes(v.base_url ?? ""), { path: ["base_url"], message: "Use an official DashScope region address" })
-    .refine(v => (v.kind === "codex-account" || v.kind === "claude-code-subscription") ? v.host !== "hub" && !v.api_key && !v.base_url && (v.kind !== "claude-code-subscription" || !v.clear_api_key) : !!v.base_url && v.host === "hub", "Unsupported connection location")
+    .refine(value => {
+      if (value.kind === "antigravity-subscription") {
+        return value.host !== "hub" && !value.base_url && !value.api_key && value.clear_api_key === undefined;
+      }
+      if (value.kind === "codex-account" || value.kind === "claude-code-subscription") {
+        return value.host !== "hub" && !value.api_key && !value.base_url && (value.kind === "codex-account" || !value.clear_api_key);
+      }
+      return !!value.base_url && value.host === "hub";
+    }, "Unsupported connection location")
     .refine(v => !v.base_url || (() => { const u = new URL(v.base_url); return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash; })(), "Invalid API address");
 export const AIProfile = z.strictObject({ id: idOf("aip"), owner: idOf("act"), name: z.string().trim().min(1).max(100), connection: idOf("aic"), engine: z.enum(["lumio", "codex", "speech", "embedding"]).describe("speech 只能用于语音用途（ADR 0055）；embedding 只能用于 knowledge.embedding（ADR 0057）"), model: z.string().trim().min(1).max(200), thinking: z.enum(["default", "off", "on"]).default("default"), effort: z.string().min(1).max(32).optional(), revision: Revision, created: Timestamp, updated: Timestamp });
 export const AIProfileInput = AIProfile.omit({ id: true, owner: true, revision: true, created: true, updated: true });
@@ -82,6 +90,8 @@ export const CodexQuotaResult = z.union([
 ]);
 export type CodexQuotaResult = z.infer<typeof CodexQuotaResult>;
 export const NativeRuntimeCommand = z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
+        generation: z.string().uuid(), account: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
     z.strictObject({ type: z.literal("claude_usage"), command: z.string().uuid(), connection: idOf("aic"),
         generation: z.string().uuid(), account: ClaudeQuotaAccount.optional() }),
     z.strictObject({ type: z.literal("connection_usage"), command: z.string().uuid(), connection: idOf("aic"), owner: idOf("act") }),
@@ -92,7 +102,9 @@ export const NativeRuntimeCommand = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("ack"), session: idOf("ais"), sequence: z.number().int().nonnegative() })
 ]);
 export const NativeRuntimeMessage = z.discriminatedUnion("type", [
-    z.strictObject({ type: z.literal("hello"), protocol: z.literal(1), instance: z.string(), version: z.string(), isolation: z.enum(["macos-seatbelt", "unsupported"]), connection_auth: z.literal(true).optional(), connection_usage: z.literal(true).optional(), claude_usage: z.literal(true).optional() }),
+    z.strictObject({ type: z.literal("hello"), protocol: z.literal(1), instance: z.string(), version: z.string(), isolation: z.enum(["macos-seatbelt", "unsupported"]), connection_auth: z.literal(true).optional(), connection_usage: z.literal(true).optional(), antigravity_usage: z.literal(true).optional(), claude_usage: z.literal(true).optional() }),
+    z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
+        generation: z.string().uuid(), result: AntigravityResult }),
     z.strictObject({ type: z.literal("claude_usage"), command: z.string().uuid(), connection: idOf("aic"),
         generation: z.string().uuid(), result: ClaudeBackgroundResult }),
     z.strictObject({ type: z.literal("connection_usage"), command: z.string().uuid(), connection: idOf("aic"), result: CodexQuotaResult }),

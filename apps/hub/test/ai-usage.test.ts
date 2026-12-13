@@ -271,6 +271,64 @@ test("Claude samples are owner- and Runtime-bound, reject old generations, and n
   } finally { await f.close(); }
 });
 
+test("Antigravity verifies quota replies, binds accounts and deduplicates independent alerts", async () => {
+  const fixtureHub = await fixture();
+  try {
+    const runtime = fixtureHub.actor("fixture-mac", "runtime");
+    const native = fixtureHub.hub.modules.native;
+    const connection = await fixtureHub.connection({ name: "Synthetic Antigravity", kind: "antigravity-subscription", host: "fixture-mac" });
+    const request = (action: string, body?: unknown) => fixtureHub.request(path(connection.id, action), body ? "PUT" : "POST", body).then(parseView);
+    const read = async () => AIQuotaViews.parse(await (await fixtureHub.request("/v2/ai/usage")).json())[0]!;
+    const account = "a".repeat(64);
+    let observed = account;
+    let timeout = false;
+    const requests: Extract<NativeRuntimeCommand, { type: "antigravity_usage" }>[] = [];
+    const socket = {
+      id: "fixture-socket", data: { runtime: runtime.id }, close() {}, terminate() {},
+      send(line: string) {
+        const command = NativeRuntimeCommand.parse(JSON.parse(line));
+        if (command.type !== "antigravity_usage") return;
+        requests.push(command);
+        const result = timeout ? { status: "failed", issue: "timeout" } : { status: "ready", account: observed,
+          credits_remaining: "0", windows: [{ id: "group:5h", used_percent: 91 }, { id: "group:week", remaining_count: 2 }] };
+        const reply = NativeRuntimeMessage.parse({ type: command.type, command: command.command, connection: command.connection, generation: command.generation, result });
+        queueMicrotask(() => native.channelMessage(socket, JSON.stringify(reply)));
+      },
+    };
+    native.channelOpen(socket);
+    native.channelMessage(socket, JSON.stringify({ type: "hello", protocol: 1, instance: "fixture",
+      version: "fixture", isolation: "macos-seatbelt", antigravity_usage: true }));
+    expect((await request("refresh")).status).toBe("waiting");
+    expect(requests).toHaveLength(0);
+    expect((await request("bind")).antigravity_bound).toBe(true);
+    await request("settings", { monitor: true, thresholds: { remaining_percent: 10, balance: "1" } });
+    fixtureHub.advance(15_000);
+    native.usage.tick();
+    await native.usage.stop();
+    expect((await read()).snapshot).toMatchObject({ source: "antigravity", credits_remaining: "0" });
+    expect(fixtureHub.notices()).toHaveLength(2);
+    fixtureHub.advance(16_000);
+    native.usage.tick();
+    expect(requests).toHaveLength(1);
+    const refreshed = await request("refresh");
+    expect(refreshed.attention).toBe(true);
+    expect(fixtureHub.notices()).toHaveLength(2);
+    expect(requests[1]?.account).toBe(account);
+    timeout = true;
+    fixtureHub.advance(1000);
+    expect(await request("refresh")).toMatchObject({ status: "error", snapshot: refreshed.snapshot, attention: false });
+    timeout = false;
+    observed = "b".repeat(64);
+    expect(await request("refresh")).toMatchObject({ status: "credentials", antigravity_issue: "account_changed", antigravity_bound: false });
+    expect((await read()).snapshot).toBeUndefined();
+    await request("bind");
+    expect((await request("refresh")).status).toBe("ready");
+    expect(requests.at(-1)?.generation).not.toEqual(requests[0]?.generation);
+    expect(requests.at(-1)?.account).toBeUndefined();
+    expect((await fixtureHub.request(path(connection.id, "bind"), "POST", undefined, fixtureHub.outsider.token)).status).toBe(404);
+  } finally { await fixtureHub.close(); }
+});
+
 test("Claude background quota refreshes every fifteen minutes without a browser and rejects account changes", async () => {
   const f = await fixture();
   try {

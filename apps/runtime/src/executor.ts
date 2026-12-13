@@ -220,6 +220,16 @@ export class Executor {
       if (!versionSupported(adapter, detected.version)) {
         await fail(msg("executor.engine_version_too_old", run.engine, detected.version, adapter.minimumVersion)); return;
       }
+      if (run.engine === "antigravity") {
+        if (account || run.interaction || (run.permissions?.access ?? "write") !== "write" || run.permissions?.git) {
+          await fail(msg("executor.agy_permissions")); return;
+        }
+        try {
+          const check = Bun.spawn([executable, "login", "--status"], { env: jobEnv(this.env), cwd: this.config.stateDir,
+            stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 10_000, killSignal: "SIGKILL" });
+          if (await check.exited !== 0) { await fail(msg("executor.agy_login")); return; }
+        } catch { await fail(msg("executor.agy_login")); return; }
+      }
       if (run.interaction && activity?.supported()) interactive = await interactiveEngine(run.engine, detected.version, this.env, Boolean(account));
       if (run.interaction && (!interactive || run.permissions?.access === "full")) { await fail(msg("executor.interactive_unavailable")); return; }
       if (spec.worktree) {
@@ -415,7 +425,8 @@ export class Executor {
       let result: { unknown?: boolean; interrupted?: boolean; exit_code?: number; signal?: string; error?: string } = {};
       try { result = JSON.parse(await readFile(completion, "utf8")); } catch { result.error = msg("executor.program_did_not_provide_exit_status"); }
       await rm(completion, { force: true });
-      const engineError = parser?.piFailure === "connection" ? msg("executor.pi_connection_failed")
+      const antigravity = agent?.adapter.engine === "antigravity";
+      const engineError = antigravity && !parser?.report ? msg("executor.agy_result") : parser?.piFailure === "connection" ? msg("executor.pi_connection_failed")
         : parser?.piFailure === "model" ? msg("executor.pi_model_failed") : undefined;
       const ok = !placeholder.reason && !result.unknown && !outputError && !engineError && result.exit_code === 0;
       const stopped = result.unknown || placeholder.forced ? "unknown" : placeholder.reason === "cancelled" ? "cancelled" : undefined;
@@ -431,9 +442,9 @@ export class Executor {
       let lastMessage: string | undefined;
       try { lastMessage = await readFile(agent.lastMessageFile, "utf8"); } catch { /* 只有 codex 写这个文件 */ }
       await rm(agent.lastMessageFile, { force: true });
-      const parsed = agent.adapter.parse(stdoutAll, lastMessage === undefined ? undefined : redact(lastMessage), run as Extract<typeof run, { kind: "agent" }>);
-      const finalReport = parser?.report === undefined ? parsed.report ?? report : redact(parser.report);
-      const sessionId = parser?.sessionId ?? parsed.sessionId;
+      const parsed = antigravity ? {} : agent.adapter.parse(stdoutAll, lastMessage === undefined ? undefined : redact(lastMessage), run as Extract<typeof run, { kind: "agent" }>);
+      const finalReport = antigravity && !ok ? "" : parser?.report === undefined ? parsed.report ?? report : redact(parser.report);
+      const sessionId = antigravity && !ok ? undefined : parser?.sessionId ?? parsed.sessionId;
       const after = gitState(workdir, this.env);
       const workspaceIssue = ok && managedWorkspace && after?.branch !== managedWorkspace.branch
         ? after ? workspaceBranchMessage(managedWorkspace.branch, after.branch) : msg("executor.project_worktree_unverified")
