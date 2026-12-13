@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { WorkTask } from "@lumio/schema";
 import { Plus } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
@@ -34,6 +34,10 @@ export function SummarySheet({
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [creatingTask, setCreatingTask] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    setGoalDraft(desk.project?.goal ?? "");
+  }, [desk.project?.id, desk.project?.goal]);
 
   const deskTasks = desk.project
     ? tasks.filter(task => task.project === desk.project!.id && task.outcome === "open")
@@ -90,7 +94,7 @@ export function SummarySheet({
       <div className="text-[11.5px] tracking-wide text-[var(--pd-ink-3)] mb-2">
         00 · 封面 Note
       </div>
-      <h1 className="font-[var(--pd-serif)] text-[20px] font-bold leading-snug text-[var(--pd-ink)] mb-2">
+      <h1 className="pd-serif text-[21px] font-bold leading-snug text-[var(--pd-ink)] mb-1.5">
         {deskNum} · {desk.name}
       </h1>
 
@@ -101,7 +105,7 @@ export function SummarySheet({
           onChange={e => setGoalDraft(e.target.value)}
           onBlur={() => void saveGoal()}
           placeholder="写下这张桌子的目标或当前重点…"
-          className="w-full resize-none rounded-md px-1.5 py-1 -mx-1.5 text-[13px] leading-relaxed text-[var(--pd-ink-2)] hover:bg-[var(--pd-paper)] focus:bg-[var(--pd-paper)] focus:outline-none mb-5"
+          className="pd-goal-input"
         />
       ) : (
         <p className="text-[13px] leading-relaxed text-[var(--pd-ink-3)] mb-5">
@@ -144,7 +148,7 @@ export function SummarySheet({
                 key={paperKey(doc)}
                 type="button"
                 onClick={() => onFocusPaper(doc)}
-                className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-2 text-left text-[13px] hover:border-[var(--pd-edge-strong)] transition-colors"
+                className="pd-sum-item"
               >
                 <span className="truncate font-medium text-[var(--pd-ink)]">
                   0{idx + 1} · {doc.title ?? doc.id}
@@ -192,7 +196,7 @@ export function SummarySheet({
                   key={task.id}
                   type="button"
                   onClick={() => onPullPaper({ kind: "task", id: task.id, title: task.title }, `${desk.name} · 封面`)}
-                  className="w-full flex items-start justify-between gap-2 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-2 text-left hover:border-[var(--pd-edge-strong)] transition-colors"
+                  className="pd-sum-item items-start"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px] font-medium text-[var(--pd-ink)]">{task.title}</div>

@@ -310,11 +310,11 @@ export function TaskSheet({
       ) : (
         <div className="pd-back space-y-4">
           <div className="text-[11.5px] text-[var(--pd-ink-3)]">纸张背面 · 任务元信息</div>
-          <h2 className="font-[var(--pd-serif)] text-[20px] font-bold text-[var(--pd-ink)]">{task?.title ?? id}</h2>
+          <h2 className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">{task?.title ?? id}</h2>
           {task && (
             <dl className="grid grid-cols-[90px_1fr] gap-y-2 gap-x-4 text-[13px]">
               <dt className="text-[var(--pd-ink-3)]">任务 ID</dt>
-              <dd className="m-0 font-[var(--pd-mono)] text-xs">{task.id}</dd>
+              <dd className="m-0 pd-mono text-xs">{task.id}</dd>
               <dt className="text-[var(--pd-ink-3)]">结局</dt>
               <dd className="m-0">{task.outcome}</dd>
               <dt className="text-[var(--pd-ink-3)]">版本</dt>

@@ -579,7 +579,7 @@ export function PaperDeskApp({
                   {desk.primaryDocs.length === 0 && !rightSheet && (
                     <div className="flex-1 min-w-0 h-full flex items-center justify-center p-8 bg-[var(--pd-paper)]">
                       <div className="max-w-[380px] text-center space-y-4">
-                        <p className="font-[var(--pd-serif)] text-[20px] font-bold text-[var(--pd-ink)]">
+                        <p className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">
                           {desk.name}
                         </p>
                         <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)]">

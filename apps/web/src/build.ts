@@ -52,7 +52,18 @@ export async function buildAssets(): Promise<WebAssets> {
   }
   const deskCssOutput = deskCssResult.outputs.find((output) => output.path.endsWith(".css"));
   const deskCss = deskCssOutput ? await deskCssOutput.text() : "";
-  const css = classicCss.replace("./geist.woff2", font.name) + "\n" + reactCss + "\n" + deskCss;
+  // Put classic & react CSS in an explicit lower-priority cascade layer so unlayered
+  // Classic element rules (input/textarea borders, focus rings, headings) never override
+  // Tailwind v4 @layer base / @layer utilities inside Paper Desk (.pd-root), while keeping
+  // Classic and React styling 100% identical.
+  const css =
+    "@layer classic, theme, base, components, utilities;\n" +
+    "@layer classic {\n" +
+    classicCss.replace("./geist.woff2", font.name) +
+    "\n" +
+    reactCss +
+    "\n}\n" +
+    deskCss;
   const chunks: Record<string, string> = {};
   for (const output of result.outputs) {
     if (output.kind === "chunk") chunks[basename(output.path)] = await output.text();
