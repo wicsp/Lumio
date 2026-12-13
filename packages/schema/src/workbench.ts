@@ -70,7 +70,7 @@ export const FocusSnapshot = z
 // ───────────────────────── 展示动作（ADR 0060 第 2 节） ─────────────────────────
 
 /** 内置助手的展示工具名。不登记进 `CAPABILITIES`。 */
-export const WORKBENCH_TOOLS = ["ui.navigate", "ui.highlight", "ui.show", "ui.clear"] as const;
+export const WORKBENCH_TOOLS = ["ui.navigate", "ui.highlight", "ui.show", "ui.clear", "ui.desk_place"] as const;
 export const WorkbenchToolName = z.enum(WORKBENCH_TOOLS);
 
 export const WorkbenchPresentation = z.enum(["presented", "deferred", "stale"]);
@@ -113,7 +113,40 @@ export const WorkbenchAction = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("highlight"), refs: z.array(ResourceRef).min(1).max(WORKBENCH_LIMITS.max_refs), note: Note.optional() }),
   z.strictObject({ action: z.literal("show"), panel: WorkbenchPanel }),
   z.strictObject({ action: z.literal("clear") }),
+  z.strictObject({
+    action: z.literal("desk_place"),
+    desk: z.string().min(1).max(120).optional().describe("目标书桌 ID（项目 ID 或 free）；缺省为当前书桌"),
+    slot: z.enum(["primary", "reference"]).default("reference").describe("primary 摆为主纸，reference 拉到右侧临时参考"),
+    target: ResourceRef,
+    note: Note.optional(),
+  }),
 ]);
+
+// ───────────────────────── 纸面书桌状态（ADR 0103） ─────────────────────────
+
+export const DESK_MAX_PRIMARY_PAPERS = 4;
+export const DeskPaperKind = z.enum(["home", "note", "task"]);
+export type DeskPaperKind = z.infer<typeof DeskPaperKind>;
+
+export const DeskPaperRef = z.strictObject({
+  kind: DeskPaperKind,
+  id: z.string().min(1).max(200),
+  title: z.string().min(1).max(200).optional(),
+});
+export type DeskPaperRef = z.infer<typeof DeskPaperRef>;
+
+export const DeskStateUpdate = z.strictObject({
+  active_desk: z.string().min(1).max(120).optional(),
+  desks: z.record(z.string().min(1).max(120), z.array(DeskPaperRef).max(DESK_MAX_PRIMARY_PAPERS)),
+});
+export type DeskStateUpdate = z.infer<typeof DeskStateUpdate>;
+
+export const DeskState = z.strictObject({
+  active_desk: z.string().min(1).max(120).optional(),
+  desks: z.record(z.string().min(1).max(120), z.array(DeskPaperRef).max(DESK_MAX_PRIMARY_PAPERS)),
+  updated: Timestamp.optional(),
+});
+export type DeskState = z.infer<typeof DeskState>;
 
 // ───────────────────────── 提醒（ADR 0059 第 4 节、0061 第 3 节） ─────────────────────────
 

@@ -1,9 +1,10 @@
 import {
   AssistantEvent, ID_PREFIXES, MODULE_ID_PREFIXES, WorkbenchAction, WorkbenchSearchResult, toolName,
-  type ResourceRef, type WorkbenchPresentation, type WorkbenchReceipt, type WorkbenchSection,
+  type DeskPaperRef, type ResourceRef, type WorkbenchPresentation, type WorkbenchReceipt, type WorkbenchSection,
 } from "@lumio/schema";
 import type { SqliteAssistantStore } from "@lumio/storage";
 import type { AssistantMainConversations } from "./assistant-main.ts";
+import type { DeskStore } from "./desk-store.ts";
 import { HubError } from "./errors.ts";
 import type { Resources } from "./resources.ts";
 import type { Identity } from "./store.ts";
@@ -13,14 +14,16 @@ const descriptions = {
   highlight: "Highlight visible objects on the user's current page.",
   show: "Open a workbench panel with visible objects, a project's dependency graph, or search cards returned by a tool this turn. For a workbench supporting passages, compare up to four source passages using the exact revision returned by knowledge.note.show, one-based line and line count.",
   clear: "Close the workbench panel and clear highlights.",
+  desk_place: "Place a visible note, task, or project home onto the user's Paper Desk (slot='reference' pulls it beside the current paper; slot='primary' places and persists it onto the desk so it stays open across devices). Prefer giving a concise conversational reply while placing full material on the desk.",
 } satisfies Record<WorkbenchAction["action"], string>;
 
-const [navigate, highlight, show, clear] = WorkbenchAction.options;
+const [navigate, highlight, show, clear, desk_place] = WorkbenchAction.options;
 const toolArgs = {
   navigate: navigate.omit({ action: true }),
   highlight: highlight.omit({ action: true }),
   show: show.omit({ action: true }),
   clear: clear.omit({ action: true }),
+  desk_place: desk_place.omit({ action: true }),
 };
 
 export const workbenchToolSpecs = WorkbenchAction.options.map(action => {
@@ -87,7 +90,17 @@ function actionRefs(action: WorkbenchAction): ResourceRef[] {
       return [];
     case "clear":
       return [];
+    case "desk_place":
+      action.target = idOnly(action.target);
+      return [action.target];
   }
+}
+
+function resourceToPaper(ref: ResourceRef): DeskPaperRef | undefined {
+  if (ref.module === "knowledge") return { kind: "note", id: ref.id };
+  if (ref.module === "work" && ref.id.startsWith(`${ID_PREFIXES.task}_`)) return { kind: "task", id: ref.id };
+  if (ref.module === "work" && ref.id.startsWith(`${ID_PREFIXES.project}_`)) return { kind: "home", id: ref.id };
+  return undefined;
 }
 
 export function workbenchSearchCards(value: unknown): WorkbenchSearchResult[] {
@@ -113,7 +126,7 @@ export class WorkbenchTools {
   }
 
   constructor(private readonly main: AssistantMainConversations, private readonly assistant: SqliteAssistantStore,
-    private readonly resources: Resources) {}
+    private readonly resources: Resources, private readonly deskStore?: DeskStore) {}
 
   async execute(name: string, args: Record<string, unknown>, context: ActionContext): Promise<{ requested: true; outcome?: WorkbenchPresentation } | { displayed: true }> {
     const spec = workbenchToolSpecs.find(spec => spec.name === name);
@@ -148,6 +161,10 @@ export class WorkbenchTools {
       }
     }
     if (!available()) throw unavailable();
+    if (action.action === "desk_place" && action.slot === "primary" && this.deskStore) {
+      const paper = resourceToPaper(action.target);
+      if (paper) this.deskStore.placePrimary(owner, action.desk, paper);
+    }
     const event = AssistantEvent.parse({ type: "ui", turn, tool, action });
     if (!context.receipts) {
       try { emit(event); } catch { throw unavailable(); }

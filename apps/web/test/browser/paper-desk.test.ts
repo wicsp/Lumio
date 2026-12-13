@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DeskState, DeskStateUpdate, WorkbenchAction } from "@lumio/schema";
 import { buildAssets } from "../../src/build.ts";
 import { webInterface } from "../../src/client/browser-preferences.ts";
 import {
@@ -6,6 +7,7 @@ import {
   computePaneWidths,
   computeTargetScrollLeft,
   MAX_PRIMARY_DOCS,
+  reorderPrimaryPapers,
   SPINE_WIDTH,
 } from "../../src/client/desk/state.ts";
 
@@ -64,4 +66,32 @@ test("primary paper list supports project home papers alongside notes and tasks"
   const dup = addPrimaryPaper(first.list, { kind: "home", id: "prj_1" });
   expect(dup.added).toBe(false);
   expect(dup.list).toHaveLength(1);
+});
+
+test("reorderPrimaryPapers moves papers smoothly and ignores out-of-bounds indices", () => {
+  const papers = [
+    { kind: "home" as const, id: "prj_1" },
+    { kind: "note" as const, id: "n1" },
+    { kind: "task" as const, id: "t1" },
+  ];
+  expect(reorderPrimaryPapers(papers, 0, 2).map(p => p.id)).toEqual(["n1", "t1", "prj_1"]);
+  expect(reorderPrimaryPapers(papers, 2, 0).map(p => p.id)).toEqual(["t1", "prj_1", "n1"]);
+  expect(reorderPrimaryPapers(papers, -1, 1).map(p => p.id)).toEqual(["prj_1", "n1", "t1"]);
+});
+
+test("DeskState and ui.desk_place contracts validate cleanly with @lumio/schema", () => {
+  const update = DeskStateUpdate.parse({
+    active_desk: "free",
+    desks: { free: [{ kind: "note", id: "pap_01J00000000000000000000000", title: "Paper" }] },
+  });
+  const state = DeskState.parse({ ...update, updated: "2026-12-13T12:00:00.000Z" });
+  expect(state.desks.free).toHaveLength(1);
+
+  const action = WorkbenchAction.parse({
+    action: "desk_place",
+    slot: "primary",
+    target: { module: "knowledge", id: "pap_01J00000000000000000000000" },
+    note: "放在桌面上方便对照",
+  });
+  expect(action.action).toBe("desk_place");
 });

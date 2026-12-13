@@ -1,5 +1,5 @@
 import type { Language } from "@lumio/platform";
-import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec } from "@lumio/schema";
+import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate } from "@lumio/schema";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
 import { AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
@@ -117,6 +117,8 @@ export const V2_ROUTES = [
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations$/, path: "/v2/assistant/conversations" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/assistant/conversations/<id>" },
   { operation: "assistant.main", method: "POST", pattern: /^\/v2\/assistant\/main$/, path: "/v2/assistant/main" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk$/, path: "/v2/desk" },
+  { operation: "desk.write", method: "PUT", pattern: /^\/v2\/desk$/, path: "/v2/desk" },
   { operation: "assistant.chat", method: "POST", pattern: /^\/v2\/assistant\/chat$/, path: "/v2/assistant/chat" },
 ] as const;
 export type V2Route = (typeof V2_ROUTES)[number];
@@ -494,6 +496,17 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
       }
       return Response.json(modules.assistant.messagePage(id!, identity.actor.id, query.data), { headers: { "Cache-Control": "no-store" } });
+    }
+    if (route.operation === "desk.read") {
+      if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "Cache-Control": "no-store" } });
+    }
+    if (route.operation === "desk.write") {
+      if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      const parsed = DeskStateUpdate.safeParse(await json(request));
+      if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+      const saved = modules.deskStore.put(identity.actor.id, parsed.data);
+      return Response.json(saved, { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "assistant.read") return Response.json(id ? modules.assistant.detail(id, identity.actor.id) : modules.assistant.conversations(identity.actor.id));
     if (route.operation === "assistant.main") {

@@ -225,6 +225,13 @@
   transition: background 0.18s;
 }
 .pd-pane:only-child .pd-spine { display: none; }
+.pd-pane:not(.summary):not(.reference) .pd-spine { cursor: grab; touch-action: none; }
+.pd-pane.dragging-spine .pd-spine {
+  cursor: grabbing;
+  background: var(--pd-accent-soft);
+  border-right-color: var(--pd-accent);
+}
+.pd-pane.dragging-spine .pd-spine-title { color: var(--pd-accent); font-weight: 600; }
 .pd-spine:hover { background: var(--pd-paper); }
 .pd-spine-num { font-family: var(--pd-mono); font-size: 10.5px; color: var(--pd-ink-3); }
 .pd-pane.reference .pd-spine-num { color: var(--pd-ochre); font-weight: 600; }
@@ -451,47 +458,71 @@
 /* ── Floating HUD & Overlays ── */
 .pd-float-ws {
   position: fixed;
-  left: 10px;
-  bottom: 20px;
+  left: 8px;
+  bottom: max(20px, env(safe-area-inset-bottom));
   z-index: 40;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 9px 6px;
+  gap: 2px;
+  padding: 10px 6px;
+  min-width: 34px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--pd-paper) 82%, transparent);
+  background: color-mix(in srgb, var(--pd-paper) 84%, transparent);
   backdrop-filter: blur(12px);
   border: 1px solid var(--pd-edge);
   box-shadow: 0 4px 16px rgba(30, 28, 25, 0.08);
+  touch-action: none;
+  user-select: none;
+  cursor: ns-resize;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+.pd-float-ws.scrubbing {
+  border-color: var(--pd-accent);
+  box-shadow: 0 8px 24px rgba(30, 28, 25, 0.16);
+}
+.pd-ws-hit {
+  position: relative;
+  width: 28px;
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: inherit;
 }
 .pd-ws-dot {
-  position: relative;
+  display: block;
   width: 8px;
   height: 8px;
   border-radius: 999px;
   background: var(--pd-edge-strong);
-  transition: all 0.28s var(--pd-ease);
+  transition: all 0.24s var(--pd-ease);
 }
-.pd-ws-dot:hover { background: var(--pd-ink-2); }
-.pd-ws-dot.active { height: 24px; background: var(--pd-ink); }
-.pd-ws-dot::after {
+.pd-ws-hit:hover .pd-ws-dot { background: var(--pd-ink-2); }
+.pd-ws-hit.active .pd-ws-dot { height: 24px; background: var(--pd-ink); }
+.pd-ws-hit::after {
   content: attr(data-label);
   position: absolute;
-  left: 18px;
+  left: 36px;
   top: 50%;
   transform: translateY(-50%) translateX(-4px);
   white-space: nowrap;
-  padding: 4px 9px;
-  border-radius: 7px;
+  padding: 5px 10px;
+  border-radius: 8px;
   background: var(--pd-ink);
   color: var(--pd-paper);
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   opacity: 0;
   pointer-events: none;
+  box-shadow: 0 4px 12px rgba(30, 28, 25, 0.18);
   transition: all 0.16s var(--pd-ease);
 }
-.pd-ws-dot:hover::after { opacity: 1; transform: translateY(-50%) translateX(0); }
+.pd-ws-hit:hover::after,
+.pd-float-ws.scrubbing .pd-ws-hit.active::after {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
 
 .pd-top-center {
   position: fixed;
