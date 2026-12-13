@@ -5,7 +5,6 @@
 import { fileURLToPath } from "node:url";
 import { basename } from "node:path";
 import { createHash } from "node:crypto";
-import tailwind from "bun-plugin-tailwind";
 
 export interface WebAssets {
   js: string;
@@ -35,6 +34,10 @@ export async function buildAssets(): Promise<WebAssets> {
     name: `geist-${createHash("sha256").update(fontBytes).digest("hex").slice(0, 16)}.woff2`,
     base64: fontBytes.toString("base64"),
   };
+  // Lazy dynamic import so `bun build --compile` does not bundle the build-time-only
+  // Tailwind Oxide native addon into the compiled `lumio` executable (which uses pre-embedded assets).
+  const tailwindModuleName = "bun-plugin-tailwind";
+  const { default: tailwind } = (await import(tailwindModuleName)) as { default: Bun.BunPlugin };
   const [classicCss, reactCss, deskCssResult] = await Promise.all([
     Bun.file(new URL("./client/styles.css", import.meta.url)).text(),
     Bun.file(new URL("./client/react/workbench.css", import.meta.url)).text(),
