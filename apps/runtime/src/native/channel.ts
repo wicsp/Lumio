@@ -6,6 +6,7 @@ import { NativeLocalStore } from "./store.ts";
 import { NativeManager } from "./manager.ts";
 import { ConnectionAuth } from "./connection-auth.ts";
 import { queryClaudeQuota } from "./claude-quota.ts";
+import { queryAntigravityQuota } from "./antigravity-quota.ts";
 /** Two authenticated HTTP legs; durable events and commands retain independent semantics. */
 export async function runNativeChannel(
   config: RuntimeConfig,
@@ -17,6 +18,7 @@ export async function runNativeChannel(
   await mkdir(config.stateDir, { recursive: true, mode: 0o700 });
   const store = new NativeLocalStore(config.stateDir);
   const claudeQuotaConnection = idOf("aic").safeParse(env.LUMIO_CLAUDE_QUOTA_CONNECTION).data;
+  const antigravityConnection = idOf("aic").safeParse(env.LUMIO_ANTIGRAVITY_QUOTA_CONNECTION).data;
   let channel: string | undefined;
   let flushing = false,
     pendingFlush = false;
@@ -77,6 +79,7 @@ export async function runNativeChannel(
         if (!channel) throw new Error("Native handshake unavailable");
         const connectionAuth = response.headers.get("x-lumio-native-connection-auth") === "1";
         const connectionUsage = response.headers.get("x-lumio-native-connection-usage") === "1" && connectionAuth;
+        const antigravityUsage = process.platform === "darwin" && !!antigravityConnection && response.headers.get("x-lumio-native-antigravity-usage") === "1";
         const claudeUsage = response.headers.get("x-lumio-native-claude-usage") === "1" &&
           process.platform === "darwin" && !!claudeQuotaConnection;
         await post(
@@ -89,6 +92,7 @@ export async function runNativeChannel(
             ...(connectionAuth ? { connection_auth: true } : {}),
             ...(connectionUsage ? { connection_usage: true } : {}),
             ...(claudeUsage ? { claude_usage: true } : {}),
+            ...(antigravityUsage ? { antigravity_usage: true } : {}),
           }),
         );
         flush();
@@ -108,6 +112,17 @@ export async function runNativeChannel(
               if (!line.trim()) continue;
               const c = NativeRuntimeCommand.parse(JSON.parse(line));
               if (c.type === "turn" && updates?.switching()) throw new Error("Runtime is restarting");
+              if (c.type === "antigravity_usage") {
+                if (!antigravityUsage) throw new Error("Antigravity usage was not negotiated");
+                const query = c.connection === antigravityConnection
+                  ? queryAntigravityQuota(config.stateDir, env, AbortSignal.any([signal, current.signal]), c.account)
+                  : Promise.resolve({ status: "failed", issue: "unsupported" } as const);
+                void query.then(result => {
+                  if (current.signal.aborted || signal.aborted || controller !== current) return;
+                  return post(NativeRuntimeMessage.parse({ type: c.type, command: c.command, connection: c.connection, generation: c.generation, result }));
+                }).catch(() => current.abort());
+                continue;
+              }
               if (c.type === "claude_usage") {
                 if (!claudeUsage) throw new Error("Claude usage was not negotiated");
                 if (c.connection !== claudeQuotaConnection) {

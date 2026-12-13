@@ -35,6 +35,10 @@ export async function handleJobs(request: Request, operation: "job.submit" | "jo
       const input = SubmitJob.safeParse(body);
       if (!input.success) return Response.json(jobs.submit(body, now));
       const { run, connection } = input.data;
+      if (run.kind === "agent" && run.engine === "antigravity" &&
+          (run.interaction || connection || run.permissions?.git || (run.permissions?.access ?? "write") !== "write")) {
+        throw new HubError("INVALID", { key: "target.antigravity_unsupported", args: [] });
+      }
       if (connection && (run.kind !== "agent" || !run.interaction || identity.actor.role !== "human")) {
         throw new HubError("INVALID", { key: "jobs.account_unavailable", args: [] });
       }

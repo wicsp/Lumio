@@ -11,7 +11,7 @@ const publicKey = generateKeyPairSync("ed25519").publicKey.export({ type: "spki"
 const signingKey = { public_key: publicKey.toString("base64url"), fingerprint: signingKeyFingerprint(createHash("sha256").update(publicKey).digest("hex")) };
 function fixture() {
   const files: Record<string, string> = { "/synthetic/.config/lumio-runtime/runtime.env": 'LUMIO_HUB_URL="http://synthetic"\nLUMIO_TOKEN="synthetic-secret"\nLUMIO_RUNTIME_NAME="server"\nPATH="/saved/bin"\nLUMIO_RUNTIME_SUDO_COMMAND="/usr/bin/sudo -n /helper"' };
-  const fail = new Set<string>(), versions: Record<string, string> = { codex: "codex-cli 0.163.0", claude: "2.0.0 (Claude Code)", pi: "1.4.0" };
+  const fail = new Set<string>(), versions: Record<string, string> = { codex: "codex-cli 0.163.0", claude: "2.0.0 (Claude Code)", pi: "1.4.0", agy: "1.5.30" };
   const commands: string[][] = [];
   const options = { home: "/synthetic", env: { USER: "synthetic", PATH: "/wrong/shell/path" }, uid: 501, platform: "linux",
     read: async (p: string) => { if (fail.has("read") || !files[p]) throw new Error("synthetic-secret"); return files[p]!; },
@@ -34,6 +34,8 @@ test("runtime doctor checks saved PATH, read-only queue, service, linger, authen
   const f = fixture(); let checks = await doctor(f.options);
   expect(checks.every((c) => c.ok)).toBe(true); expect(checks.find((c) => c.name === "结果队列")!.problem).toContain("3");
   expect(f.commands).toContainEqual(["sudo", "-n", "-l"]);
+  expect(f.commands).toContainEqual(["/saved/bin/agy", "--version"]);
+  expect(checks.find(check => check.name === "antigravity 1.5.30")?.ok).toBe(true);
   expect(JSON.stringify(checks)).not.toContain("synthetic-secret");
   f.options.platform = "darwin";
   f.files["/synthetic/.config/lumio-runtime/runtime.env"] = f.files["/synthetic/.config/lumio-runtime/runtime.env"]!.replace('/helper"', '/helper --sudo-helper"');

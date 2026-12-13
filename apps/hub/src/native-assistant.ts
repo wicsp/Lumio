@@ -11,7 +11,7 @@ import {
   type NativeConnectionView,
   type AIConnection,
   type CodexQuotaResult,
-  type ClaudeBackgroundResult,
+  type ClaudeBackgroundResult, type AntigravityResult,
   CAPABILITIES,
   toolName,
   AssistantConversation,
@@ -80,6 +80,7 @@ export class NativeAssistant {
       connectionAuth?: boolean;
       connectionUsage?: boolean;
       claudeUsage?: boolean;
+      antigravityUsage?: boolean;
     }
   >();
   private active = new Map<string, Active>();
@@ -91,6 +92,10 @@ export class NativeAssistant {
     connection: string;
     runtime: string;
     finish: (result: CodexQuotaResult | { status: "offline" }) => void;
+  }>();
+  private antigravityPending = new Map<string, {
+    connection: string; runtime: string; generation: string;
+    finish: (result: AntigravityResult | { status: "offline" }) => void;
   }>();
   private claudePending = new Map<string, {
     connection: string; runtime: string; generation: string;
@@ -110,6 +115,24 @@ export class NativeAssistant {
         return !link?.ready ? "offline" : link.connectionUsage ? "ready" : "unsupported";
       },
       read: (connection, runtime) => this.readQuota(connection, runtime),
+      antigravityState: runtime => {
+        const link = this.sockets.get(runtime);
+        return !link?.ready ? "offline" : link.antigravityUsage ? "ready" : "unsupported";
+      },
+      readAntigravity: (connection, runtime, generation, account) => {
+        const command = randomUUID();
+        return new Promise(resolve => {
+          const finish = (result: AntigravityResult | { status: "offline" }) => {
+            clearTimeout(timer);
+            this.antigravityPending.delete(command);
+            resolve(result);
+          };
+          const timer = setTimeout(() => finish({ status: "failed", issue: "timeout" }), 36_000);
+          this.antigravityPending.set(command, { connection: connection.id, runtime, generation, finish });
+          try { this.send(runtime, { type: "antigravity_usage", command, connection: connection.id, generation, account }); }
+          catch { finish({ status: "offline" }); }
+        });
+      },
       claudeState: runtime => {
         const link = this.sockets.get(runtime);
         return !link?.ready ? "offline" : link.claudeUsage ? "ready" : "unsupported";
@@ -296,7 +319,7 @@ export class NativeAssistant {
     });
     return new Response(stream, {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Lumio-Native-Channel": id,
-        "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1" },
+        "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
     });
   }
   channelOpen(ws: Socket) {
@@ -310,6 +333,7 @@ export class NativeAssistant {
     for (const pending of this.authPending.values()) if (pending.runtime === ws.data.runtime) pending.finish(offline());
     for (const pending of this.usagePending.values()) if (pending.runtime === ws.data.runtime) pending.finish({ status: "offline" });
     for (const pending of this.claudePending.values()) if (pending.runtime === ws.data.runtime) pending.finish({ status: "offline" });
+    for (const pending of this.antigravityPending.values()) if (pending.runtime === ws.data.runtime) pending.finish({ status: "offline" });
     for (const [connection, current] of this.authViews) if (current.runtime === ws.data.runtime) this.authViews.delete(connection);
     for (const s of this.ai.sessions().filter((s) => s.runtime === ws.data.runtime && s.view.state !== "closed")) {
       const active = this.active.get(s.id);
@@ -354,6 +378,7 @@ export class NativeAssistant {
       link.connectionAuth = m.connection_auth;
       link.connectionUsage = m.connection_auth && m.connection_usage;
       link.claudeUsage = m.claude_usage;
+      link.antigravityUsage = m.antigravity_usage;
       for (const s of this.ai
         .sessions()
         .filter((s) => s.runtime === ws.data.runtime && s.view.state !== "closed" && !s.quarantined)) {
@@ -361,6 +386,12 @@ export class NativeAssistant {
           if (!s.connection_auth) this.open(s);
         } catch {}
       }
+      return;
+    }
+    if (m.type === "antigravity_usage") {
+      const pending = this.antigravityPending.get(m.command);
+      if (link.antigravityUsage && pending?.runtime === ws.data.runtime && pending.connection === m.connection && pending.generation === m.generation)
+        pending.finish(m.result);
       return;
     }
     if (m.type === "claude_usage") {
@@ -1008,6 +1039,7 @@ export class NativeAssistant {
     for (const c of links) c.ws.terminate();
     for (const pending of this.usagePending.values()) pending.finish({ status: "offline" });
     for (const pending of this.claudePending.values()) pending.finish({ status: "offline" });
+    for (const pending of this.antigravityPending.values()) pending.finish({ status: "offline" });
     await this.usage.stop();
     for (const [id] of this.active) this.complete(id, "unknown", "", "native.unknown");
     await Bun.sleep(0);

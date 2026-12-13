@@ -157,6 +157,9 @@ export function createClient(options: { url: string; token?: string; language?: 
     saveAIUsageSettings(id: string, settings: AIQuotaSettings) {
       return request(`/v2/ai/connections/${validate(idOf("aic"), id)}/usage/settings`, {}, AIQuotaView, validate(AIQuotaSettings, settings), "PUT");
     },
+    bindAntigravityUsage(id: string) {
+      return request(`/v2/ai/connections/${validate(idOf("aic"), id)}/usage/bind`, {}, AIQuotaView, undefined, "POST");
+    },
     bindClaudeUsage(id: string) {
       return request(`/v2/ai/connections/${validate(idOf("aic"), id)}/usage/bind`, {}, AIQuotaView, undefined, "POST");
     },

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { AIConnection, AIQuotaView } from "@lumio/schema";
+import { usageSummary } from "../../src/client/ai-usage.ts";
 import { balanceBar, timeLeftOf, usageGlance } from "../../src/client/usage-indicator.ts";
 
 const at = "2026-11-10T12:00:00+08:00";
-const connection = (kind: "codex-account" | "claude-code-subscription" | "deepseek", name: string, id: string) => AIConnection.parse({
+const connection = (kind: "codex-account" | "claude-code-subscription" | "antigravity-subscription" | "deepseek", name: string, id: string) => AIConnection.parse({
   id, owner: "act_01JABCDEFGHJKMNPQRSTVWXYZ0", name, kind, host: kind === "deepseek" ? "hub" : "macsp",
   ...(kind === "deepseek" ? { base_url: "https://api.deepseek.com" } : {}), api_key_set: kind === "deepseek", revision: 1, created: at, updated: at,
 });
@@ -19,6 +20,19 @@ const windows = (five: number, week: number) => [
 ];
 
 describe("sidebar usage indicator", () => {
+  test("Antigravity keeps credits and alert status in the summary and model windows in the details", () => {
+    const usage = view("aic_01JABCDEFGHJKMNPQRSTVWXY04", { attention: true, snapshot: {
+      source: "antigravity", sampled_at: at, credits_remaining: "20", windows: windows(37, 97),
+    } });
+    expect(usageSummary(usage)).toBe("20 AI credits · Needs attention");
+  });
+  test("Antigravity displays real zero credits and count-only quotas without a percentage estimate", () => {
+    const subscription = connection("antigravity-subscription", "Antigravity", "aic_01JABCDEFGHJKMNPQRSTVWXY04");
+    const snapshot = { source: "antigravity", sampled_at: at, windows: [{ id: "group:week", remaining_count: 0 }] } as const;
+    expect(usageGlance(subscription, view(subscription.id, { snapshot: { ...snapshot, windows: [...snapshot.windows] } }))?.value).toBe("0 calls left");
+    expect(usageGlance(subscription, view(subscription.id, { attention: true, snapshot: { ...snapshot, windows: [], credits_remaining: "0" } })))
+      .toMatchObject({ level: "low", value: "0 AI credits", bars: [] });
+  });
   test("subscriptions show the smallest remaining share, bars from short to long windows", () => {
     const glance = usageGlance(claude, view(claude.id, { snapshot: { source: "claude-code", sampled_at: at, windows: windows(66.4, 39) } }));
     expect(glance).toMatchObject({ name: "Claude", level: "ok", remaining: 34, bars: [34, 61], value: "34%",

@@ -125,7 +125,7 @@ export const Base = z.looseObject({
   derived_from: optional(z.array(DerivedFrom)).describe("来源：Lumio ID 或 URL（ADR 0051）；不计入链接图"),
 });
 
-export const AGENTS = ["claude-code", "codex", "pi"] as const;
+export const AGENTS = ["claude-code", "codex", "pi", "antigravity"] as const;
 
 /** 执行器名称（设备名），如 server、mac。 */
 export const GitWorktreeBase = z.string().min(1).refine(value => !value.startsWith("-") && !/\s/.test(value));

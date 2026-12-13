@@ -1,8 +1,9 @@
 import { codexGitOptions } from "./stage.ts";
+import { JobOutput } from "./job-output.ts";
 import type { AgentRun, RuntimeRegistration } from "@lumio/schema";
 
 /**
- * 三个现成 agent 的非交互适配器（ADR 0019 第 7 节、P2-3）。
+ * 现成 agent 的非交互适配器（ADR 0019 第 7 节、P2-3）。
  *
  * 每个适配器只做翻译：把一轮 AgentRun 变成 argv，执行后从输出里取出最后的汇报与会话编号。
  * 它们不经过 shell，stdin 一律是 /dev/null（由 worker 保证）。
@@ -103,7 +104,23 @@ const pi: Adapter = {
   },
 };
 
-export const ADAPTERS: Record<EngineName, Adapter> = { codex, "claude-code": claude, pi };
+const antigravity: Adapter = {
+  engine: "antigravity", command: "agy", sandbox: "none",
+  minimumVersion: "1.5.30",
+  argv(run, ctx) {
+    const prompt = ctx.skillText ? ctx.skillText + "\n\n" + run.prompt : run.prompt;
+    return ["--disable-slash-commands", "--sandbox", "--output-format", "stream-json",
+      ...(run.model ? ["--model", run.model] : []),
+      ...(run.session?.resume ? ["--conversation", run.session.id] : []), "--print", prompt];
+  },
+  parse(stdout) {
+    const output = new JobOutput("antigravity", "");
+    output.push(Buffer.from(stdout), true);
+    return { report: output.report, sessionId: output.sessionId };
+  },
+};
+
+export const ADAPTERS: Record<EngineName, Adapter> = { codex, "claude-code": claude, pi, antigravity };
 
 /** 比较 x.y.z（忽略预发布与构建后缀里的数字以外部分）。 */
 export function compareVersions(a: string, b: string): number {

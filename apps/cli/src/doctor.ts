@@ -8,7 +8,7 @@ import { diagnosticIO, environment, httpURL, localAddress, serviceCommand, type 
 import { version } from "./version.ts";
 
 // Mirrors the runtime adapters without an app-to-app import. A parity test guards changes.
-export const minimumAgentVersions = { codex: "0.160.0", "claude-code": "2.0.0", pi: "1.4.0" } as const;
+export const minimumAgentVersions = { codex: "0.160.0", "claude-code": "2.0.0", pi: "1.4.0", antigravity: "1.5.30" } as const;
 export function supported(engine: keyof typeof minimumAgentVersions, value: string): boolean {
   const parts = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(value);
   if (!parts) return false;

@@ -25,7 +25,26 @@ export const AliyunBalanceSnapshot = z.strictObject({
   source: z.literal("aliyun-billing"), sampled_at: Timestamp, currency: z.enum(["CNY", "USD", "JPY"]),
   cash_balance: AIDecimal, available_amount: AIDecimal,
 });
+const AntigravityWindow = AIQuotaWindow.extend({
+  remaining_count: z.number().int().nonnegative().optional(),
+}).refine(window => (window.used_percent === undefined) !== (window.remaining_count === undefined));
+const antigravityReadings = {
+  windows: z.array(AntigravityWindow).max(64)
+    .refine(rows => new Set(rows.map(row => row.id)).size === rows.length && rows.every(row => row.id !== "credits")),
+  credits_remaining: Threshold.optional(),
+};
+const hasReading = (value: { windows: unknown[]; credits_remaining?: string }) =>
+  value.windows.length > 0 || value.credits_remaining !== undefined;
+export const AntigravityIssue = z.enum(["login_required", "account_unverified", "account_changed",
+  "unsupported", "rate_limited", "timeout", "parse_error"]);
+export type AntigravityIssue = z.infer<typeof AntigravityIssue>;
+export const AntigravityResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("ready"), account: z.string().regex(/^[a-f0-9]{64}$/), ...antigravityReadings }).refine(hasReading),
+  z.strictObject({ status: z.literal("failed"), issue: AntigravityIssue }),
+]);
+export type AntigravityResult = z.infer<typeof AntigravityResult>;
 export const AIQuotaSnapshot = z.discriminatedUnion("source", [
+  z.strictObject({ source: z.literal("antigravity"), sampled_at: Timestamp, ...antigravityReadings }).refine(hasReading),
   z.strictObject({
     source: z.literal("deepseek"), sampled_at: Timestamp, available: z.boolean(),
     balances: z.array(z.strictObject({
@@ -70,6 +89,8 @@ export const AIQuotaView = z.strictObject({
   aliyun_billing_configured: z.boolean().optional(),
   claude_binding: ClaudeQuotaBinding.optional(),
   claude_issue: ClaudeQuotaIssue.optional(),
+  antigravity_issue: AntigravityIssue.optional(),
+  antigravity_bound: z.boolean().optional(),
 });
 export const AIQuotaViews = z.array(AIQuotaView);
 

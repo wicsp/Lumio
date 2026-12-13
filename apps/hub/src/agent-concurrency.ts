@@ -1,5 +1,5 @@
 import {
-  AgentConcurrencyUpdate, AgentConcurrencyView, PiConcurrencyBackend,
+  AGENTS, AgentConcurrencyUpdate, AgentConcurrencyView, PiConcurrencyBackend,
   type AgentConcurrencyTarget, type Job, type NativeSession, type RuntimeInfo,
 } from "@lumio/schema";
 import { HubError } from "./errors.ts";
@@ -14,9 +14,9 @@ interface Store {
 }
 
 type Target = AgentConcurrencyTarget;
-type Engine = "codex" | "claude-code" | "pi";
+type Engine = typeof AGENTS[number];
 type Account = { engine: Engine; route: string };
-const defaults: Record<Engine, number> = { codex: 4, "claude-code": 2, pi: 1 };
+const defaults: Record<Engine, number> = { codex: 4, "claude-code": 2, pi: 1, antigravity: 1 };
 const fallback = (engine: Engine): Account => ({ engine, route: "default:" + engine });
 const device = (engine: Engine, actor: string, backend?: string): Account =>
   ({ engine, route: `runtime:${actor}:${engine}` + (backend ? ":" + backend : "") });
@@ -118,7 +118,7 @@ export class AgentConcurrency {
 
   private targets(owner: string): [Target, string, Account][] {
     const rows: [Target, string, Account][] = [];
-    for (const engine of ["codex", "claude-code", "pi"] as const) rows.push([{ kind: "default", engine }, engine, fallback(engine)]);
+    for (const engine of AGENTS) rows.push([{ kind: "default", engine }, engine, fallback(engine)]);
     for (const runtime of this.store.runtimes(new Date())) {
       for (const engine of runtime.registration.engines) {
         const route = device(engine.name, runtime.actor), name = `${engine.name}@${runtime.registration.name}`;

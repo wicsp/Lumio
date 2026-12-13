@@ -1,0 +1,18 @@
+{
+  "status": "SUCCESS",
+  "num_turns": 0,
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        {
+          "name": "Synthetic group",
+          "buckets": [
+            { "id": "test-5h", "window": "5h", "remaining_fraction": 0.25, "reset_time": "2026-12-14T10:00:00Z" },
+            { "id": "test-week", "window": "weekly", "remaining_amount": 0 }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -52,6 +52,12 @@ describe("AI settings summaries", () => {
     expect(connectionSummary(codex, signedOut, true)).toBe("Codex account · laptop · Only existing chats are signed in");
     expect(connectionSummary(codex, { state: "ready", models: [] }, true)).toBe("Codex account · laptop · Signed in");
   });
+  test("Antigravity is a device subscription, not a profile credential", () => {
+    const subscription = AIConnection.parse({ ...codex, kind: "antigravity-subscription" });
+    expect(CONNECTION_KINDS).toContainEqual(["antigravity-subscription", "Antigravity subscription"]);
+    expect(connectionSummary(subscription)).toBe("Antigravity subscription · laptop");
+    expect(profileConnections([subscription])).toEqual([]);
+  });
   test("Claude connection rows show the configured quota source", () => {
     const claude = AIConnection.parse({ ...codex, kind: "claude-code-subscription", name: "Laptop Claude" });
     const background = AIQuotaView.parse({ connection: claude.id, status: "credentials", claude_issue: "login_required",

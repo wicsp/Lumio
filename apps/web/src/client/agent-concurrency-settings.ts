@@ -6,7 +6,7 @@ import { clear, failure, h, icon, toast } from "./dom.ts";
 import { t } from "./i18n.ts";
 
 type Rows = Awaited<ReturnType<Client["agentConcurrency"]>>;
-const agentNames = { codex: "Codex", "claude-code": "Claude Code", pi: "Pi" };
+const agentNames = { codex: "Codex", "claude-code": "Claude Code", pi: "Pi", antigravity: "Antigravity" };
 const loading = () => h("p", { class: "set-empty" }, t("Loading…"));
 
 export class AgentConcurrencySettings {

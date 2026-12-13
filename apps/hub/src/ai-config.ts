@@ -131,7 +131,7 @@ export class AIConfigurationService {
     if (old && this.knowledgeProfileInUse?.(old.id, input.engine)) throw new HubError("CONFLICT", { key: "ai.profile_in_use", args: [] });
     if (!connection || connection.owner !== owner) throw failure("connection_missing", "NOT_FOUND");
     if (connection.kind === "typesafe-jev") throw failure("jev_chat_unsupported");
-    if (connection.kind === "claude-code-subscription") throw failure("engine_mismatch");
+    if (connection.kind === "claude-code-subscription" || connection.kind === "antigravity-subscription") throw failure("engine_mismatch");
     if ((input.engine === "codex") !== (connection.kind === "codex-account")) throw failure("engine_mismatch");
     if (input.engine === "speech" && connection.kind !== "dashscope" ||
         connection.kind === "dashscope" && input.engine !== "speech" && input.engine !== "embedding") throw failure("engine_mismatch"); // ADR 0055：语音 Profile 只用于语音用途

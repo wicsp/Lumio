@@ -53,10 +53,14 @@ test("agent detection runs only --version; excludes missing, unparseable, failed
     await executable("codex", 'console.log("codex-cli 0.42.0")');
     await executable("claude", 'console.log("2.0.1 (Claude Code)")');
     await executable("pi", 'console.log("0.50.1")');
+    await executable("agy", 'console.log("1.5.29")');
     const engines = await detectEngines({ PATH: temp });
     expect(engines).toEqual([{ name: "codex", version: "0.42.0", sandbox: "os" },
       { name: "claude-code", version: "2.0.1", sandbox: "none" }, { name: "pi", version: "0.50.1", sandbox: "none" }]);
     RuntimeRegistration.parse({ ...readConfig(env).registration, engines });
+    await executable("agy", 'console.log("agy 1.5.30")');
+    expect(await detectEngines({ PATH: temp })).toEqual([...engines, { name: "antigravity", version: "1.5.30", sandbox: "none" }]);
+    await executable("agy", 'process.exit(1)');
     await executable("codex", 'console.log("unparseable")');
     await executable("claude", 'console.log("2.0.1"); process.exit(1)');
     await executable("pi", 'setInterval(() => {}, 1000)');

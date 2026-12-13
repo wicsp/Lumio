@@ -20,6 +20,8 @@
 
 ## Job 协议与执行边界（ADR 0019、0020、0025、0068）
 
+> [ADR 0103](../adr/0103-antigravity-agent-and-usage.md)：Runtime 在 PATH 检测到 `agy` 1.5.30 或更高版本后登记 `antigravity`（隔离级别 `none`）。只接普通非交互轮次，不接受管 Git、交互或自定义读写权限。续跑只用原轮次返回的会话 ID。先升级 Hub，再升级 Runtime。
+
 - Hub 通过协议 2 管理 Job。Runtime 向 `/v1/runtime/register` 登记能力与版本，经 `/v1/runtime/sync` 主动轮询，先持久化 Job 再向 `/v1/runtime/ack` 确认。
 - 每个 Job 只执行一次。断线时保留已确认的队列与待交付结果，Hub 按被指派的 Runtime 和 lease 接受 `/v1/runtime/results` 并去重。执行进程中断时标为 `unknown`，重新执行由人发起新一轮。
 - 已编译的 Runtime 把该实例的程序目录放在 agent 的 PATH 前面；agent 使用同版本 `lumio`，凭据限当前 Job。
@@ -72,3 +74,4 @@
 - 每个 Session 独占进程和托管目录，按需恢复原线程；支持连接授权的 Runtime 复用连接登录。当前只允许已验证 macOS/Codex 0.166.0，隔离不满足拒绝运行。一次仅一轮，审批绑定进程实例，停止时监督整个已观察进程范围。
 - Job/Routine 后续沿用 Connection/Profile/用途绑定；本次不升级 Job 协议或把旧摘要执行改成交互会话。
 - **连接额度上报（ADR 0052、0054）**：Codex 复用连接级认证通道，在双方协商支持后按需查询账户额度。Claude Code 状态栏在本机仅保存规范化读数，Runtime 取得指定给自己的绑定后上报，不需要开启 Codex 原生会话。macOS Runtime 管理者将 `LUMIO_CLAUDE_QUOTA_CONNECTION` 设为允许查询的连接 ID 后，设备可为该连接在外层 Seatbelt 之外调用签名和版本已验证的原版 Claude Code。短时伪终端在专用登录环境用 Claude 的受限模式调用内置 `/usage`，禁用项目扩展，验证订阅身份并按连接和代次回传规范化读数。专用环境由用户用官方 CLI 登录。上报只包含规范化读数、绑定信息和失败类别。
+- **Antigravity 订阅（ADR 0103）**：在 AI 设置中为指定设备新增订阅连接。macOS Runtime 启用 `LUMIO_NATIVE_SESSIONS=1`，并设置 `LUMIO_ANTIGRAVITY_QUOTA_CONNECTION=<连接 ID>` 后，由所有者绑定账号。支持手动刷新和每 15 分钟监控。配额来自 `agy usage --json`；仅在身份可核实、环境隔离且版本受支持时读取积分面板。缺失不计作零，换号后重新绑定。

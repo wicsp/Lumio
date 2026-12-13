@@ -76,6 +76,47 @@ afterEach(async () => {
   await rm(temp, { recursive: true, force: true });
 });
 
+test("Antigravity dispatch uses the registered CLI and resumes only its returned conversation", async () => {
+  const executable = join(temp, "agy");
+  await writeFile(executable, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("1.5.30");
+else if (args.join(" ") === "login --status") process.exit(0);
+else {
+  if (!args.includes("--sandbox") || !args.includes("--disable-slash-commands") || !args.includes("--print")
+      || args.includes("--dangerously-skip-permissions") || args.includes("--continue")) process.exit(3);
+  const resume = args.indexOf("--conversation");
+  const response = resume === -1 ? "first" : args[resume + 1];
+  console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response, conversation_id: "fixture-session" } }));
+}`, { mode: 0o700 });
+  await startRuntime();
+  const work = (op: string, args: object) => request("/v2/work/commands", human,
+    WorkCommandRequest.parse({ request_id: randomUUID(), operation: { op, args } }));
+  const created = WorkCommandResult.parse(await (await work("work.task.create", { title: "Synthetic Antigravity", workdir: temp })).json());
+  if (created.kind !== "task") throw new Error("Expected a task");
+  const args = { task: created.task.id, to: "antigravity@server" };
+  expect(WorkCommandResult.parse(await (await work("work.task.dispatch", { ...args, interaction: "interactive" })).json()).kind).toBe("task");
+  for (const report of ["first", "fixture-session"]) {
+    const dispatched = WorkCommandResult.parse(await (await work("work.task.dispatch", args)).json());
+    if (dispatched.kind !== "job") throw new Error("Expected a job");
+    const id = dispatched.job.spec.id;
+    await eventually(async () => !!(await get(id)).result);
+    expect((await get(id)).result).toMatchObject({ status: "done", report, session_id: "fixture-session",
+      engine: { name: "antigravity", sandbox: "none" } });
+  }
+  const run = { kind: "agent", engine: "antigravity", prompt: "fixture" };
+  const execute = async (script: string) => {
+    await writeFile(executable, `#!${process.execPath}\n${script}`);
+    const job = await submit("quiet", undefined, 0, { run, workdir: temp });
+    await eventually(async () => !!(await get(job.spec.id)).result);
+    return (await get(job.spec.id)).result;
+  };
+  expect((await execute('if (process.argv[2] === "login") process.exit(1)'))?.error).toContain("agy login");
+  expect(await execute('console.log("{}")')).toMatchObject({ status: "failed", report: "" });
+  expect(await execute('if (process.argv[2] !== "login") { console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:"wrong"}})); process.exit(2); }'))
+    .toMatchObject({ status: "failed", report: "" });
+}, 30000);
+
 test("job API validates inputs, authorizes all endpoints, tracks ownership/lease, deduplicates results and audits identities", async () => {
   RuntimeRegistered.parse(await (await request("/v1/runtime/register", runtime, registration)).json());
   const job = await submit();

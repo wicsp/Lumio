@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   AIQuotaSettings, AIQuotaSnapshot, AIQuotaView, AliyunBillingUpdate, ClaudeQuotaBindings, ClaudeQuotaSample, supportsAliyunBilling,
-  type AIConnection, type AIQuotaStatus, type ClaudeBackgroundResult, type CodexQuotaResult, type NativeAccountBinding,
+  type AntigravityResult, type AIConnection, type AIQuotaStatus, type ClaudeBackgroundResult, type CodexQuotaResult, type NativeAccountBinding,
   type NotificationEvent,
 } from "@lumio/schema";
 import type { SqliteAIStore, StoredAIQuota } from "@lumio/storage";
@@ -64,6 +64,8 @@ function lowItems(snapshot: AIQuotaSnapshot, settings: AIQuotaSettings, now: num
     const threshold = settings.thresholds.balance;
     if (balance && threshold !== undefined && decimalUnits(balance.total) < decimalUnits(threshold)) low.set(balance.currency, "");
   } else if ("windows" in snapshot) {
+    if (snapshot.source === "antigravity" && snapshot.credits_remaining !== undefined && settings.thresholds.balance !== undefined &&
+        decimalUnits(snapshot.credits_remaining) < decimalUnits(settings.thresholds.balance)) low.set("credits", "");
     const threshold = settings.thresholds.remaining_percent;
     for (const window of snapshot.windows) {
       if (window.resets_at && Date.parse(window.resets_at) <= now) continue;
@@ -89,6 +91,9 @@ export class AIUsage {
     private readonly runtimeQuota: {
       state(runtime: string): "offline" | "unsupported" | "ready";
       read(connection: AIConnection, runtime: string): Promise<CodexQuotaResult | { status: "offline" }>;
+      antigravityState(runtime: string): "offline" | "unsupported" | "ready";
+      readAntigravity(connection: AIConnection, runtime: string, generation: string, account?: string):
+        Promise<AntigravityResult | { status: "offline" }>;
       claudeState(runtime: string): "offline" | "unsupported" | "ready";
       readClaude(connection: AIConnection, runtime: string, generation: string, account?: string):
         Promise<ClaudeBackgroundResult | { status: "offline" }>;
@@ -120,6 +125,12 @@ export class AIUsage {
       if (!runtime?.online) return "offline";
       const state = this.runtimeQuota.state(runtime.actor);
       if (state !== "ready") return state;
+    } else if (connection.kind === "antigravity-subscription") {
+      if (!stored.generation) return stored.status === "credentials" ? "credentials" : "waiting";
+      const runtime = this.runtime(connection);
+      if (!runtime?.online || stored.binding !== runtime.actor) return "offline";
+      const state = this.runtimeQuota.antigravityState(runtime.actor);
+      if (state !== "ready") return state;
     } else if (connection.kind === "claude-code-subscription") {
       if (!stored.generation) return "waiting";
       const runtime = this.runtime(connection);
@@ -146,7 +157,7 @@ export class AIUsage {
   view(connection: AIConnection): AIQuotaView {
     const stored = this.store.quota(connection.id);
     const runtime = connection.host === "hub" ? undefined : this.runtime(connection);
-    const matching = connection.kind === "claude-code-subscription" ? stored.binding === runtime?.actor
+    const matching = connection.kind === "claude-code-subscription" || connection.kind === "antigravity-subscription" ? stored.binding === runtime?.actor
       : connection.kind === "codex-account" ? !stored.binding || (runtime && JSON.parse(stored.binding)[0] === runtime.actor) : true;
     const snapshot = matching ? stored.snapshot : undefined;
     const aliyunConfigured = supportsAliyunBilling(connection) ? !!this.store.aliyunBillingGeneration(connection.id) : undefined;
@@ -157,7 +168,9 @@ export class AIUsage {
       attention: !!snapshot && status === "ready" && ((snapshot.source === "deepseek" && !snapshot.available) ||
         lowItems(snapshot, stored.settings, this.now().getTime()).size > 0),
       claude_issue: matching ? stored.claudeIssue : undefined,
-      claude_binding: matching && stored.generation ? { connection: connection.id, generation: stored.generation } : undefined,
+      antigravity_bound: connection.kind === "antigravity-subscription" ? matching && !!stored.generation : undefined,
+      antigravity_issue: matching ? stored.antigravityIssue : undefined,
+      claude_binding: connection.kind === "claude-code-subscription" && matching && stored.generation ? { connection: connection.id, generation: stored.generation } : undefined,
     });
   }
 
@@ -172,6 +185,7 @@ export class AIUsage {
     const observed = snapshot.source === "deepseek" ? snapshot.balances.map(balance => balance.currency) :
       "windows" in snapshot ? snapshot.windows.filter(window => window.used_percent !== undefined &&
         (!window.resets_at || Date.parse(window.resets_at) > now)).map(window => window.id) : [];
+    if (snapshot.source === "antigravity" && snapshot.credits_remaining !== undefined) observed.push("credits");
     const fresh = now - Date.parse(snapshot.sampled_at) <= (snapshot.source === "claude-code" && !snapshot.collection ? CLAUDE_FRESH : 2 * POLL);
     for (const id of fresh ? observed : []) {
       const marker = low.get(id);
@@ -203,6 +217,32 @@ export class AIUsage {
 
   suspendCodex(id: string): void {
     this.authEpoch.set(id, randomUUID());
+  }
+
+  private async collectAntigravity(connection: AIConnection): Promise<void> {
+    const stored = this.store.quota(connection.id);
+    const runtime = this.runtime(connection);
+    if (!stored.generation || !runtime?.online || stored.binding !== runtime.actor ||
+        this.runtimeQuota.antigravityState(runtime.actor) !== "ready") return;
+    const result = await this.runtimeQuota.readAntigravity(connection, runtime.actor, stored.generation, stored.antigravityAccount);
+    if (this.signal.aborted || result.status === "offline") return;
+    this.store.db.transaction(() => {
+      const active = this.store.connection(connection.id);
+      if (!active || active.owner !== connection.owner || active.kind !== connection.kind || this.runtime(active)?.actor !== runtime.actor) return;
+      const current = this.store.quota(connection.id);
+      if (current.generation !== stored.generation || current.binding !== runtime.actor) return;
+      if (result.status === "ready" && (!current.antigravityAccount || result.account === current.antigravityAccount)) {
+        this.success(active, { ...current, antigravityAccount: result.account, antigravityIssue: undefined },
+          { source: "antigravity", sampled_at: this.now().toISOString(), windows: result.windows, credits_remaining: result.credits_remaining });
+        return;
+      }
+      const issue = result.status === "failed" ? result.issue : "account_changed";
+      if (["account_changed", "account_unverified", "login_required"].includes(issue)) {
+        this.store.putQuota(connection.id, { settings: current.settings, binding: runtime.actor, antigravityIssue: issue, status: "credentials" });
+      } else {
+        this.failed(active, { ...current, antigravityIssue: issue }, issue === "unsupported" ? "unsupported" : "error");
+      }
+    }).immediate();
   }
 
   private async collectClaude(connection: AIConnection): Promise<void> {
@@ -262,6 +302,7 @@ export class AIUsage {
 
   private async collect(connection: AIConnection) {
     if (this.signal.aborted) return;
+    if (connection.kind === "antigravity-subscription") return this.collectAntigravity(connection);
     if (connection.kind === "claude-code-subscription") return this.collectClaude(connection);
     const runtime = connection.kind === "codex-account" ? this.runtime(connection) : undefined;
     const epoch = this.authEpoch.get(connection.id);
@@ -305,7 +346,8 @@ export class AIUsage {
 
   private refresh(connection: AIConnection): Promise<void> {
     const generation = supportsAliyunBilling(connection) ? this.store.aliyunBillingGeneration(connection.id) : undefined;
-    const key = generation ? `${connection.id}:${generation}` : connection.id;
+    const binding = connection.kind === "antigravity-subscription" ? this.store.quota(connection.id).generation : generation;
+    const key = binding ? `${connection.id}:${binding}` : connection.id;
     const pending = this.inflight.get(key);
     if (pending) return pending;
     const next = (generation ? this.collectAliyun(connection, generation) : this.collect(connection)).finally(() => this.inflight.delete(key));
@@ -319,6 +361,7 @@ export class AIUsage {
     this.nextTick = now + 15_000;
     for (const connection of this.store.quotaConnections()) {
       const quota = this.store.quota(connection.id);
+      if (connection.kind === "antigravity-subscription" && !quota.generation) continue;
       if (!quota.settings.monitor || (quota.next ?? 0) > now || supportsAliyunBilling(connection) ||
           (connection.kind === "claude-code-subscription" && (quota.settings.claude_mode !== "background" || quota.claudeIssue === "account_changed"))) continue;
       void this.refresh(connection).catch(() => {});
@@ -343,12 +386,12 @@ export class AIUsage {
       const active = this.owned(owner, connection.id);
       if (!update.success || !supportsAliyunBilling(active)) throw error("INVALID");
       this.store.setAliyunBilling(active.id, "clear" in update.data ? undefined : { ...update.data, generation: randomUUID() });
-    } else if (action === "refresh" && request.method === "POST" && (supportsAliyunBilling(connection) || ["deepseek", "codex-account"].includes(connection.kind) ||
+    } else if (action === "refresh" && request.method === "POST" && (supportsAliyunBilling(connection) || ["deepseek", "codex-account", "antigravity-subscription"].includes(connection.kind) ||
         (connection.kind === "claude-code-subscription" && this.store.quota(connection.id).settings.claude_mode === "background"))) {
       await this.refresh(connection);
     } else if (action === "settings" && request.method === "PUT") {
       const settings = AIQuotaSettings.safeParse(await limitedJson(request.body).catch(() => null));
-      if (!settings.success || !["deepseek", "codex-account", "claude-code-subscription"].includes(connection.kind))
+      if (!settings.success || !["deepseek", "codex-account", "claude-code-subscription", "antigravity-subscription"].includes(connection.kind))
         throw error("INVALID");
       this.owned(owner, connection.id);
       const stored = this.store.quota(connection.id);
@@ -369,7 +412,7 @@ export class AIUsage {
         thresholds.remaining_percent !== updated.remaining_percent;
       this.store.putQuota(connection.id, { ...stored, settings: updatedSettings,
         ...(changed ? { alerted: undefined, next: undefined, failures: undefined } : {}) });
-    } else if (action === "bind" && request.method === "POST" && connection.kind === "claude-code-subscription") {
+    } else if (action === "bind" && request.method === "POST" && ["claude-code-subscription", "antigravity-subscription"].includes(connection.kind)) {
       const runtime = this.runtime(connection);
       if (!runtime) throw error("CONFLICT", "native.runtime_offline");
       const { settings } = this.store.quota(connection.id);
