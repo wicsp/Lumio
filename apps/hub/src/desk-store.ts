@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { newId } from "@lumio/foundation";
 import {
   DESK_MAX_PRIMARY_PAPERS,
+  DeskBrief,
   DeskState,
   DeskStateUpdate,
   PaperAnnotation,
@@ -36,6 +37,16 @@ export class DeskStore {
         updated TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS paper_annotations_owner_doc ON paper_annotations(owner, doc_id, created);
+      CREATE TABLE IF NOT EXISTS desk_brief (
+        owner TEXT NOT NULL REFERENCES actors(id),
+        desk_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        recent_changes TEXT NOT NULL,
+        suggested_next TEXT NOT NULL,
+        evaluator TEXT NOT NULL,
+        updated TEXT NOT NULL,
+        PRIMARY KEY (owner, desk_id)
+      );
     `);
     if (!this.db.query<{ name: string }, []>("PRAGMA table_info(desk_state)").all().some(col => col.name === "revision")) {
       this.db.exec("ALTER TABLE desk_state ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
@@ -197,5 +208,34 @@ export class DeskStore {
       .query("DELETE FROM paper_annotations WHERE id = ? AND owner = ?")
       .run(id, owner);
     return res.changes > 0;
+  }
+
+  getBrief(owner: string, deskId: string): DeskBrief | undefined {
+    const row = this.db
+      .query<
+        { desk_id: string; summary: string; recent_changes: string; suggested_next: string; evaluator: string; updated: string },
+        [string, string]
+      >("SELECT desk_id, summary, recent_changes, suggested_next, evaluator, updated FROM desk_brief WHERE owner = ? AND desk_id = ?")
+      .get(owner, deskId);
+    if (!row) return undefined;
+    const parsed = DeskBrief.safeParse(row);
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  putBrief(owner: string, brief: DeskBrief): DeskBrief {
+    const valid = DeskBrief.parse(brief);
+    this.db
+      .query(
+        `INSERT INTO desk_brief (owner, desk_id, summary, recent_changes, suggested_next, evaluator, updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner, desk_id) DO UPDATE SET
+           summary = excluded.summary,
+           recent_changes = excluded.recent_changes,
+           suggested_next = excluded.suggested_next,
+           evaluator = excluded.evaluator,
+           updated = excluded.updated`,
+      )
+      .run(owner, valid.desk_id, valid.summary, valid.recent_changes, valid.suggested_next, valid.evaluator, valid.updated);
+    return valid;
   }
 }

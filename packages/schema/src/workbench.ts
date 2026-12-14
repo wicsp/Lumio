@@ -227,6 +227,73 @@ export const DeskState = z.strictObject({
 });
 export type DeskState = z.infer<typeof DeskState>;
 
+// ───────────────────────── L2 桌面工作记忆与上下文透视（ADR 0105） ─────────────────────────
+
+export const DeskBrief = z.strictObject({
+  desk_id: z.string().min(1).max(120),
+  summary: z.string().min(1).max(600),
+  recent_changes: z.string().max(600),
+  suggested_next: z.string().max(400),
+  evaluator: z.enum(["model", "heuristic"]),
+  updated: Timestamp,
+});
+export type DeskBrief = z.infer<typeof DeskBrief>;
+
+export const DeskBriefRefreshRequest = z.strictObject({
+  desk: z.string().min(1).max(120),
+});
+export type DeskBriefRefreshRequest = z.infer<typeof DeskBriefRefreshRequest>;
+
+export const ContextCacheZone = z.enum(["stable_prefix", "append_history", "dynamic_tail"]);
+export type ContextCacheZone = z.infer<typeof ContextCacheZone>;
+
+export const ContextBlockSource = z.enum([
+  "tools",
+  "system",
+  "memory",
+  "l0_desk",
+  "l2_brief",
+  "focus",
+  "history",
+  "tool_result",
+  "user",
+]);
+export type ContextBlockSource = z.infer<typeof ContextBlockSource>;
+
+export const ContextInspectorBlock = z.strictObject({
+  id: z.string().min(1).max(80),
+  label: z.string().min(1).max(120),
+  source: ContextBlockSource,
+  cache_zone: ContextCacheZone,
+  tokens: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+  content: z.string(),
+});
+export type ContextInspectorBlock = z.infer<typeof ContextInspectorBlock>;
+
+export const ContextInspectorEntry = z.strictObject({
+  turn: z.string().min(1).max(64),
+  step: z.number().int().nonnegative(),
+  created: Timestamp,
+  model: z.string().optional(),
+  user_preview: z.string().max(200),
+  total_tokens: z.number().int().nonnegative(),
+  tools_tokens: z.number().int().nonnegative(),
+  stable_prefix_tokens: z.number().int().nonnegative(),
+  matched_prefix_tokens: z.number().int().nonnegative(),
+  estimated_cache_hit_rate: z.number().min(0).max(1),
+  prefix_hash: z.string().min(1).max(32),
+  prefix_matched: z.boolean(),
+  blocks: z.array(ContextInspectorBlock),
+});
+export type ContextInspectorEntry = z.infer<typeof ContextInspectorEntry>;
+
+export const ContextInspectorResponse = z.strictObject({
+  conversation: z.string().optional(),
+  entries: z.array(ContextInspectorEntry),
+});
+export type ContextInspectorResponse = z.infer<typeof ContextInspectorResponse>;
+
 // ───────────────────────── 提醒（ADR 0059 第 4 节、0061 第 3 节） ─────────────────────────
 
 /** 哪类事件产生的提醒。 */

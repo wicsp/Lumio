@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { DeskState, PaperAnnotation, WorkbenchAction } from "@lumio/schema";
+import { ContextInspectorResponse, DeskBrief, DeskState, PaperAnnotation, WorkbenchAction } from "@lumio/schema";
+import { inspectConversationContext } from "../src/context-inspector.ts";
+import { buildHeuristicBrief } from "../src/desk-brief.ts";
 import { DeskStore } from "../src/desk-store.ts";
 import { routeInboxIntent } from "../src/inbox-intent.ts";
 
@@ -138,4 +140,77 @@ test("routeInboxIntent classifies task/reference/idea and supports pluggable cus
   );
   expect(customRoute.evaluator).toBe("model");
   expect(customRoute.intent).toBe("idea");
+});
+
+test("DeskBrief caches L2 working memory and ContextInspector measures stable prefix cache hits", () => {
+  const db = setupDb();
+  const store = new DeskStore(db);
+  const alice = "act_01J00000000000000000000001";
+
+  const brief = buildHeuristicBrief("free", {
+    tasks: [],
+    jobs: [],
+    papers: [{ kind: "note", id: "pap_1", title: "Attention Paper" }],
+  });
+  expect(DeskBrief.parse(store.putBrief(alice, brief)).desk_id).toBe("free");
+  expect(store.getBrief(alice, "free")?.summary).toContain("Attention Paper");
+
+  // Seed two consecutive turns sharing the same static system prefix + tools
+  db.exec(`
+    CREATE TABLE assistant_conversations (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE assistant_turns (id TEXT PRIMARY KEY, conversation TEXT NOT NULL);
+    CREATE TABLE assistant_contexts (turn TEXT NOT NULL, step INTEGER NOT NULL, request TEXT NOT NULL, created TEXT NOT NULL, tool_actor TEXT, PRIMARY KEY (turn, step));
+  `);
+  const convId = "conv_01J00000000000000000000001";
+  db.query("INSERT INTO assistant_conversations VALUES (?, ?)").run(convId, JSON.stringify({ id: convId, owner: alice }));
+  db.query("INSERT INTO assistant_turns VALUES (?, ?)").run("turn_01J00000000000000000000001", convId);
+  db.query("INSERT INTO assistant_turns VALUES (?, ?)").run("turn_01J00000000000000000000002", convId);
+
+  const staticPrefix = "You are the Lumio assistant.\n\nRuntime capabilities (authoritative for this request):\n{}";
+  const req1 = {
+    model: "deepseek-chat",
+    tools: [{ name: "knowledge__note__show", description: "Read note", input_schema: {} }],
+    messages: [
+      {
+        role: "system",
+        content: `${staticPrefix}\n${JSON.stringify({
+          current_time_utc: "2026-12-14T10:00:00.000Z",
+          desk_index: { active_desk: "free", papers: [{ slot: "primary_1", kind: "note", id: "pap_1", title: "Attention Paper" }] },
+          desk_brief: brief,
+          focus: { primary: { module: "knowledge", id: "pap_1" } },
+        })}`,
+      },
+      { role: "user", content: "What is scaled dot-product attention?" },
+    ],
+  };
+  const req2 = {
+    ...req1,
+    messages: [
+      {
+        role: "system",
+        content: `${staticPrefix}\n${JSON.stringify({
+          current_time_utc: "2026-12-14T10:01:00.000Z",
+          desk_index: { active_desk: "free", papers: [{ slot: "primary_1", kind: "note", id: "pap_1", title: "Attention Paper" }] },
+          desk_brief: brief,
+          focus: { primary: { module: "knowledge", id: "pap_1" } },
+        })}`,
+      },
+      { role: "user", content: "What is scaled dot-product attention?" },
+      { role: "assistant", content: "It scales dot products by 1/sqrt(d_k)." },
+      { role: "user", content: "Compare it with additive attention." },
+    ],
+  };
+  db.query("INSERT INTO assistant_contexts VALUES (?, 0, ?, ?, NULL)").run("turn_01J00000000000000000000001", JSON.stringify(req1), "2026-12-14T10:00:00.000Z");
+  db.query("INSERT INTO assistant_contexts VALUES (?, 0, ?, ?, NULL)").run("turn_01J00000000000000000000002", JSON.stringify(req2), "2026-12-14T10:01:00.000Z");
+
+  const inspected = ContextInspectorResponse.parse(inspectConversationContext(db, alice, convId, 10));
+  expect(inspected.entries).toHaveLength(2);
+  // Latest entry (turn 2) matches turn 1's static prefix hash and achieves positive cache hit rate!
+  const latest = inspected.entries[0]!;
+  expect(latest.prefix_matched).toBe(true);
+  expect(latest.estimated_cache_hit_rate).toBeGreaterThan(0.2);
+  expect(latest.blocks.some(b => b.source === "l0_desk")).toBe(true);
+  expect(latest.blocks.some(b => b.source === "l2_brief")).toBe(true);
+
+  db.close();
 });

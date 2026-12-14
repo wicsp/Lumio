@@ -9,6 +9,7 @@ import { t } from "../i18n.ts";
 import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-data.ts";
 import { onTheme, resolvedTheme } from "../theme.ts";
 import { needsYouCount, pendingNotices, visibleDecisions } from "../workbench-data.ts";
+import { ContextInspectorModal } from "./context-inspector-modal.tsx";
 import { HomeSheet } from "./home-sheet.tsx";
 import type { SnappedSelection, ViewportExcerpt } from "./fuzzy-selection.ts";
 import { NoteSheet } from "./note-sheet.tsx";
@@ -69,6 +70,7 @@ export function PaperDeskApp({
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cue, setCue] = useState("");
   const [conversationId, setConversationId] = useState<string>();
@@ -330,6 +332,7 @@ export function PaperDeskApp({
       if (event.key === "Escape") {
         if (cmdOpen) { setCmdOpen(false); return; }
         if (trayOpen) { setTrayOpen(false); return; }
+        if (inspectorOpen) { setInspectorOpen(false); return; }
         if (settingsOpen) { setSettingsOpen(false); return; }
         setOverviewOpen(v => !v);
         return;
@@ -562,6 +565,15 @@ export function PaperDeskApp({
             />
           )}
           <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span>
+        </button>
+        <span className="pd-hud-sep" />
+        <button
+          type="button"
+          onClick={() => { setInspectorOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
+          className="pd-hud-pill"
+          title="查看每轮 AI 上下文来源、Token 构成与前缀缓存命中率"
+        >
+          上下文
         </button>
         <span className="pd-hud-sep" />
         <button
@@ -935,6 +947,13 @@ export function PaperDeskApp({
         }}
         onRefresh={() => refresh()}
         onSpeak={setCue}
+      />
+
+      <ContextInspectorModal
+        open={inspectorOpen}
+        onClose={() => setInspectorOpen(false)}
+        session={session}
+        conversationId={conversationId}
       />
 
       <DeskQuickSettings

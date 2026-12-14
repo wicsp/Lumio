@@ -5,7 +5,7 @@ import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/sche
 import { Collection, CollectionSubmit } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
-import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
+import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
@@ -327,6 +327,12 @@ export function createClient(options: { url: string; token?: string; language?: 
     createDeskAnnotation(input: PaperAnnotationCreate) { return request("/v2/desk/annotations", {}, PaperAnnotation, validate(PaperAnnotationCreate, input)); },
     deleteDeskAnnotation(id: string) { return request(`/v2/desk/annotations/${validate(idOf("ann"), id)}`, {}, { parse: (v: unknown) => v as { deleted: boolean } }, undefined, "DELETE"); },
     routeInboxIntent(input: InboxIntentRequest) { return request("/v2/desk/inbox-route", {}, InboxIntentResult, validate(InboxIntentRequest, input)); },
+    /** L2 桌面工作记忆与开发期上下文透视（ADR 0105）。 */
+    deskBrief(desk: string) { return request("/v2/desk/brief", { desk }, DeskBrief); },
+    refreshDeskBrief(desk: string) { return request("/v2/desk/brief/refresh", {}, DeskBrief, validate(DeskBriefRefreshRequest, { desk })); },
+    deskContextInspector(conversation?: string, limit = 12) {
+      return request("/v2/desk/context-inspector", { ...(conversation ? { conversation } : {}), limit: String(limit) }, ContextInspectorResponse);
+    },
     assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input), undefined, undefined, { "X-Lumio-Personal-Receipts": "1" }); },
     conversations() { return request("/v2/assistant/conversations", {}, AssistantConversation.array()); },
     recordPresentation(id: string, receipt: WorkbenchReceipt) {

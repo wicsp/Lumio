@@ -1,5 +1,7 @@
 import type { Language } from "@lumio/platform";
-import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate, PaperAnnotationCreate, InboxIntentRequest } from "@lumio/schema";
+import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate, PaperAnnotationCreate, InboxIntentRequest, DeskBriefRefreshRequest } from "@lumio/schema";
+import { inspectConversationContext } from "./context-inspector.ts";
+import { buildHeuristicBrief, generateDeskBrief } from "./desk-brief.ts";
 import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
@@ -124,6 +126,9 @@ export const V2_ROUTES = [
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/annotations$/, path: "/v2/desk/annotations" },
   { operation: "desk.write", method: "DELETE", pattern: /^\/v2\/desk\/annotations\/([^/]+)$/, path: "/v2/desk/annotations/<id>" },
   { operation: "desk.read", method: "POST", pattern: /^\/v2\/desk\/inbox-route$/, path: "/v2/desk/inbox-route" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/brief$/, path: "/v2/desk/brief" },
+  { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/brief\/refresh$/, path: "/v2/desk/brief/refresh" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/context-inspector$/, path: "/v2/desk/context-inspector" },
   { operation: "assistant.chat", method: "POST", pattern: /^\/v2\/assistant\/chat$/, path: "/v2/assistant/chat" },
 ] as const;
 export type V2Route = (typeof V2_ROUTES)[number];
@@ -516,10 +521,47 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const routed = await routeInboxIntent(parsed.data, projects);
         return Response.json(routed, { headers: { "Cache-Control": "no-store" } });
       }
+      if (route.path === "/v2/desk/brief") {
+        const deskId = url.searchParams.get("desk")?.trim() || "free";
+        const cached = modules.deskStore.getBrief(identity.actor.id, deskId);
+        if (cached) return Response.json(cached, { headers: { "Cache-Control": "no-store" } });
+        const projects = modules.work.projects();
+        const project = deskId !== "free" ? projects.find(p => p.id === deskId) : undefined;
+        const state = modules.deskStore.get(identity.actor.id);
+        const heuristic = buildHeuristicBrief(deskId, {
+          project,
+          tasks: modules.work.tasks(),
+          jobs: store.executionStore.list(),
+          papers: state.desks[deskId] ?? [],
+        });
+        return Response.json(modules.deskStore.putBrief(identity.actor.id, heuristic), { headers: { "Cache-Control": "no-store" } });
+      }
+      if (route.path === "/v2/desk/context-inspector") {
+        const convParam = url.searchParams.get("conversation")?.trim();
+        const limit = Number(url.searchParams.get("limit") ?? 12);
+        const mainConv = convParam || modules.assistantMain.mainConversation(identity.actor.id);
+        const inspected = inspectConversationContext(store.db, identity.actor.id, mainConv, Number.isFinite(limit) ? limit : 12);
+        return Response.json(inspected, { headers: { "Cache-Control": "no-store" } });
+      }
       return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "desk.write") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      if (route.path === "/v2/desk/brief/refresh") {
+        const parsed = DeskBriefRefreshRequest.safeParse(await json(request));
+        if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        const deskId = parsed.data.desk;
+        const projects = modules.work.projects();
+        const project = deskId !== "free" ? projects.find(p => p.id === deskId) : undefined;
+        const state = modules.deskStore.get(identity.actor.id);
+        const refreshed = await generateDeskBrief(
+          identity.actor.id,
+          deskId,
+          { project, tasks: modules.work.tasks(), jobs: store.executionStore.list(), papers: state.desks[deskId] ?? [] },
+          { db: store.db, ai: modules.ai },
+        );
+        return Response.json(modules.deskStore.putBrief(identity.actor.id, refreshed), { headers: { "Cache-Control": "no-store" } });
+      }
       if (route.path === "/v2/desk/annotations") {
         const parsed = PaperAnnotationCreate.safeParse(await json(request));
         if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
