@@ -55,7 +55,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 ## 2. 工程基础
 
 - **一个代码仓库**，数据（vault）不放在仓库里（ADR 0001）。
-- **全部 TypeScript，运行在 Bun 上**；开发、测试、CI、发布与人类的 Nix 环境统一使用 `package.json` 的 `packageManager` 指定的 Bun 1.4.4（ADR 0002，AGENTS.md；2026-11-08 人类批准 Bun 1.4 升级）。唯一例外是 macOS 捕获小助手 `apps/desktop`，用 Swift，只做采集与 HTTP 调用（ADR 0066）。
+- **全部 TypeScript，运行在 Bun 上**；开发、测试、CI、发布与人类的 Nix 环境统一使用 `package.json` 的 `packageManager` 指定的 Bun 1.4.4（ADR 0002）。唯一例外是 macOS 捕获小助手 `apps/desktop`，用 Swift，只做采集与 HTTP 调用（ADR 0066）。
 - CLI、Hub 与 Runtime 编译成**一个程序** `lumio`，以子命令区分 `lumio hub …`、`lumio runtime …`（ADR 0002、0027、0068）。
 - **界面语言**（ADR 0028）：面向人的输出默认英文，中文环境用中文。命令行按 `LUMIO_LANG`、`LC_ALL`、`LC_MESSAGES`、`LANG` 的第一个非空值判断（`zh` 开头用中文）；
   后台服务日志固定英文；Hub 的错误说明按请求 `Accept-Language` 选择，`code` 不变、客户端不依赖文字判断；Web 可切换并保存在浏览器。
@@ -103,7 +103,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 
 ## 4. 分册
 
-下一版 Agent 工作台的跨模块契约已获批准，涉及原稿修订、证据定位、项目内委派及评估导出。生效范围以各分册现行规则为准。见 [ADR 0094](adr/0094-agent-workbench-contracts.md)。网页可按对话导出评估元数据。受管交付由 Hub 使用 GitHub App 身份，同一台设备可以用一个 Runtime 开发并检查提交（[ADR 0095](adr/0095-hub-owned-github-delivery.md)）。
+工作台的修订、证据定位、委派和评估导出见 [ADR 0094](adr/0094-agent-workbench-contracts.md)。受管交付由 Hub 使用 GitHub App 身份，同一台设备可以用一个 Runtime 开发并检查提交（[ADR 0095](adr/0095-hub-owned-github-delivery.md)）。
 
 | 分册 | 内容 |
 |---|---|
@@ -127,12 +127,11 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 - **不写 ADR 的改动**：改变现行规则但没有争议的（默认值、新增命令选项等）直接改本文件或分册，标任务或 PR 编号；
   不改变任何规则的（加按钮、改样式、修 bug、模块内部重构）只写任务说明或 PR 描述，设计文档不动。
 - **设计文档只写规则与边界**：不写界面交互细节、完整命令表（以 `--help` 和代码为准）、实现步骤和进度。
-- **ADR 的生命周期**（ADR 0013）：`Proposed` 随便改 → `Accepted` 修改要人类批准并记修订记录 →
-  `Implemented` 定稿，要改就写新的 ADR；部分实现时，已实现的小节先定稿。
-- **设计文档与 ADR 同步**（ADR 0015）：改 ADR 的 PR 必须同时改本文件或对应分册；反过来，改设计文档不要求写 ADR（ADR 0036）。
+- **ADR 生命周期**（ADR 0013、0107）：改契约前先写 ADR。负责人可自行起草、采纳与实施，无需单独审批。
+  `Proposed` 为草案，`Accepted` 修订留记录，`Implemented` 及已实现小节定稿，变更写新 ADR。
 - **同一工作树单会话写入，独立 worktree 与独立分支允许并行开发和测试**（V0-0）；用 `git fetch` 更新远端引用，从明确的已提交版本建立干净的工作树，不触碰其他会话的未提交改动。测试状态、数据库、端口与客户端目录隔离；部署、服务重启、发布等共享操作串行协调。结束时检查、提交并推送自己的改动，安全归档不再使用的 worktree；完整规则见 AGENTS.md 第 10 条。
 - **主线开发**：功能分支在本地检查通过（以及安排了的 review）后直接合入 `main`，CI 在 `main` 上运行，失败时修复或 revert（PR #188）；由谁 review、何时合并由 Lumio 交接计划或人类安排，没有安排时按 `AGENTS.md` 第 9 条的默认流程（ADR 0049）。本机仅部署到日常实例 7420，始终从主线构建，人类在合并后的主线上验收。正式发布使用主线上已验收提交的 `v*` 标签。见 [主线开发与本机部署](local-deployment.md)。
-- **分工**：习惯上后端 Codex、前端 Claude，`packages/schema` 由 Claude 起草、人类批准；这是默认习惯，不是委派规则（AGENTS.md、ADR 0049）。
+- **分工**：习惯上后端 Codex、前端 Claude，`packages/schema` 默认由 Claude 起草；这是默认习惯，不是委派规则（AGENTS.md、ADR 0049）。
 - **任务说明**（`docs/tasks/`）：一个纵向切片一份，承载这个切片的具体需求；写明要读哪些分册；PR 合并时把实现了的 ADR 小节标为已实现。
 
 ## 旧节号对照

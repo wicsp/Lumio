@@ -10,10 +10,10 @@
 小功能、界面改动、修 bug 不写 ADR，没有争议的规则变化直接改设计文档并标任务或 PR 编号（ADR 0036，判断方法见 `docs/DESIGN.md` 第 5 节）。
 
 ## 硬规则
-1. **契约不可私改**：`packages/schema/` 是唯一事实来源。需要改它时，先在 `docs/adr/` 写一条
-   状态为 `Proposed` 的 ADR，停下来等人类批准，批准后再改。
-   **ADR 本身的修改规则见 ADR 0013**：`Implemented` 的内容定稿，不得修改原文，要变更就写新的 ADR；
-   `Accepted` 的内容修改前要人类批准，并记入文末的"修订记录"。导出的 JSON Schema 和由它生成的
+1. **契约与 ADR**：`packages/schema/` 是唯一事实来源。修改前先在 `docs/adr/` 写 ADR。
+   任务负责人可自行起草、采纳、修订和实施，无需另行申请人工批准（ADR 0107）。
+   `Accepted` 修订记入文末的"修订记录"；已实现的内容定稿，变更时写新 ADR（ADR 0013、0107）。
+   导出的 JSON Schema 和由它生成的
    其他语言类型都是生成物，不得手改。
 2. **依赖方向**（由 `bun run lint:deps` 强制）
    - `apps/*` → `packages/*`。`packages/*` 不得依赖 `apps/*`；`apps/*` 之间不得互相 import。
@@ -36,7 +36,7 @@
    - **Claude Code、Codex 和其他 agent 部署、重部署或回退日常实例 7420，一律使用仓库的 `bun run scripts/deploy-local.ts`。** 回退代码时先把修复或 revert 合入 `main`，再运行同一脚本。
      不得用单个 app 的构建产物替换安装，也不得把任何构建直接输出或复制到 `~/.local/bin/lumio`、`lumio-hub` 或 `lumio-runtime`。脚本负责完整构建、备份、原子替换、Hub 重启和验收；只要求 Hub 空闲，Runtime 通过 `self_update` 自行等空闲更新，脚本不重启 Runtime（U1-5）。
    - `main` 上的 CI 失败时：能很快修好就直接修；修不好就 revert 该 PR、重新部署，并在汇报里说明。会话结束前 CI 还没出结果时，在汇报里说明。
-   - 以下情况停下交回人，不合并：改动含数据迁移（撤回代码救不回已迁移的数据）、需要改契约（第 1 条）、交代了先别合并。
+   - 以下情况停下交回人，不合并：改动含数据迁移（撤回代码救不回已迁移的数据）、交代了先别合并。
    - 缺权限时按需申请，说明要什么、为什么，等人批准（申请方式见 Lumio skill 与每一轮的说明）；不绕过执行环境的限制。
 10. **同一个工作树同一时间只允许一个会话写入；独立 worktree 和独立分支允许并行开发与测试。**（V0-0）
    - 开始前检查工作树、分支、`git status` 与已有 worktree；用 `git fetch` 更新远端引用，从明确的已提交版本开始。
@@ -102,7 +102,7 @@
 ## 分工
 - 后端（默认 Codex/GPT）：`packages/core`、`apps/cli`、`apps/hub`、`apps/runtime`。
 - 前端（默认 Claude）：`packages/api-client`、`apps/web`、`apps/chrome-ext`、`apps/mobile`、`apps/feishu-bot`。
-- `packages/schema`：由 Claude 起草，人类批准。
+- `packages/schema`：默认由 Claude 起草，任务负责人可按第 1 条直接实施。
 - 以上是作者习惯的默认分工，**不是**委派规则：实际由谁实现、由谁 review 以 Lumio 交接计划或人类的安排为准（ADR 0049）。
 - review 时：争议点标出来交给人类。
 
