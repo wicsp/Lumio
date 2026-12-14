@@ -11,7 +11,7 @@ import { clear, failure, h, icon, openDialog, toast } from "./dom.ts";
 import { t } from "./i18n.ts";
 import { loadAssistantDefault, mainProfile, saveAssistantDefault } from "./assistant-profile.ts";
 import { newRequestId } from "./commands.ts";
-import { usageDetails } from "./ai-usage.ts";
+import { supportsUsage, usageDetails } from "./ai-usage.ts";
 
 type Group = (title: string, body: HTMLElement, action?: HTMLElement) => HTMLElement;
 type Kind = AIConnection["kind"];
@@ -106,6 +106,7 @@ export class AISettings {
     if (!this.active) return;
     this.usageVersion++;
     this.usage.set(usage.connection, usage);
+    window.dispatchEvent(new Event("lumio-usage-updated"));
     this.renderConnections();
   };
 
@@ -155,7 +156,7 @@ export class AISettings {
       const usage = this.usage.get(connection.id);
       const row = this.item(["codex-account", "claude-code-subscription", "antigravity-subscription"].includes(connection.kind) ? "device" : "globe", connection.name,
         connectionSummary(connection, this.auth.get(connection.id), this.legacyChatUses(connection), usage), () => this.editConnection(connection));
-      const details = usage && (usage.aliyun_billing_configured !== undefined || ["deepseek", "codex-account", "claude-code-subscription", "antigravity-subscription"].includes(connection.kind))
+      const details = usage && supportsUsage(connection, usage)
         ? usageDetails(connection, usage, this.client, this.updateUsage) : undefined;
       if (details && expanded.has(connection.id)) details.setAttribute("open", "");
       return h("div", { class: "ai-connection-row" }, row, details);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Capture, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
 import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sparkles, Sun } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
+import { openUsageDialog } from "../ai-usage.ts";
 import { captureInput } from "../capture-input.ts";
 import { newRequestId, taskCreateCommand } from "../commands.ts";
 import { ago } from "../format.ts";
@@ -706,6 +707,7 @@ export function DeskOverview({
 }
 
 export function DeskQuickSettings({
+  session,
   open,
   onClose,
   theme,
@@ -716,6 +718,7 @@ export function DeskQuickSettings({
 }: {
   open: boolean;
   onClose(): void;
+  session: Session;
   theme: "light" | "dark";
   name: string;
   setInterface: SetInterface;
@@ -756,6 +759,14 @@ export function DeskQuickSettings({
           {currentLang === "zh" ? "English" : "中文"}
         </button>
       </div>
+
+      <button
+        type="button"
+        onClick={() => { onClose(); openUsageDialog(session.client); }}
+        className="w-full rounded-lg py-1 text-left text-sm text-[var(--pd-ink)] hover:text-[var(--pd-accent)]"
+      >
+        {t("Usage & balance")}
+      </button>
 
       <div className="border-t border-dashed border-[var(--pd-edge)] pt-3 space-y-1.5">
         <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Web interface")}</div>
