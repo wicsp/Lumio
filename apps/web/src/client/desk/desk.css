@@ -613,3 +613,19 @@
   .pd-front { padding: 54px 18px 132px; }
   .pd-whisper-wrap { width: calc(100vw - 24px); }
 }
+
+/* Keep paper controls below the floating desk header, even on the left
+   of a two-paper spread. Size the margin by paper width, not screen width. */
+.pd-pane-content:has(> .pd-paper-actions) { container-type: inline-size; }
+.pd-paper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  padding: calc(max(12px, env(safe-area-inset-top)) + 44px) 16px 0;
+}
+.pd-pane .pd-paper-actions + :is(.pd-front, .pd-back) { padding-top: 8px; }
+@container (max-width: 560px) {
+  .pd-body-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}

@@ -18,7 +18,7 @@ const SOURCE_LABELS: Record<ContextBlockSource, string> = {
 
 const ZONE_META: Record<ContextCacheZone, { label: string; color: string; bg: string }> = {
   stable_prefix: { label: "稳定前缀 · 可缓存", color: "var(--pd-sage)", bg: "var(--pd-sage-soft)" },
-  append_history: { label: "追加历史 · 渐进缓存", color: "var(--pd-accent)", bg: "var(--pd-accent-soft)" },
+  append_history: { label: "追加历史", color: "var(--pd-accent)", bg: "var(--pd-accent-soft)" },
   dynamic_tail: { label: "本轮动态 · 尾部注入", color: "var(--pd-ochre)", bg: "var(--pd-ochre-soft)" },
 };
 
@@ -101,7 +101,7 @@ export function ContextInspectorModal({
           <div className="flex items-center gap-2.5 min-w-0">
             <Layers className="h-4 w-4 text-[var(--pd-accent)] shrink-0" />
             <h2 className="pd-serif text-[16px] font-bold text-[var(--pd-ink)] truncate">
-              AI 上下文透视 · Token 构成与前缀缓存命中
+              AI 上下文透视<span className="hidden sm:inline"> · Token 构成与前缀匹配</span>
             </h2>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -138,7 +138,7 @@ export function ContextInspectorModal({
         ) : entries.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center">
             <p className="text-sm font-medium text-[var(--pd-ink)]">还没有可透视的对话轮次</p>
-            <p className="text-xs text-[var(--pd-ink-3)]">在底部对讲条发出一句话后，这里会展示发给模型的每一块上下文、来源、Token 数与缓存命中率。</p>
+            <p className="text-xs text-[var(--pd-ink-3)]">在底部对讲条发出一句话后，这里会展示发给模型的每一块上下文、来源、估算 Token 数与前缀匹配比例。</p>
           </div>
         ) : (
           <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr]">
@@ -172,7 +172,7 @@ export function ContextInspectorModal({
                           color: entry.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)",
                         }}
                       >
-                        缓存 {pct}%
+                        匹配 {pct}%
                       </span>
                     </div>
                     <div className="truncate text-xs font-medium text-[var(--pd-ink)]">
@@ -199,13 +199,13 @@ export function ContextInspectorModal({
                     </div>
                   </div>
                   <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
-                    <div className="text-[11px] text-[var(--pd-ink-3)]">稳定前缀 Token</div>
+                    <div className="text-[11px] text-[var(--pd-ink-3)]">稳定前缀 Token（估算）</div>
                     <div className="mt-0.5 text-lg font-bold text-[var(--pd-sage)]">
                       {active.stable_prefix_tokens.toLocaleString()}
                     </div>
                   </div>
                   <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
-                    <div className="text-[11px] text-[var(--pd-ink-3)]">预估缓存命中率</div>
+                    <div className="text-[11px] text-[var(--pd-ink-3)]">前缀匹配占比（估算）</div>
                     <div
                       className="mt-0.5 text-lg font-bold"
                       style={{ color: active.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)" }}
@@ -292,11 +292,11 @@ export function ContextInspectorModal({
                             <span className="truncate text-[13px] font-medium text-[var(--pd-ink)]">
                               {block.label}
                             </span>
-                            <span className="shrink-0 rounded bg-[var(--pd-back)] px-1.5 py-0.5 text-[10.5px] text-[var(--pd-ink-2)]">
+                            <span className="hidden sm:inline shrink-0 rounded bg-[var(--pd-back)] px-1.5 py-0.5 text-[10.5px] text-[var(--pd-ink-2)]">
                               {SOURCE_LABELS[block.source]}
                             </span>
                             <span
-                              className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                              className="hidden sm:inline shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
                               style={{ background: zone.bg, color: zone.color }}
                             >
                               {zone.label}

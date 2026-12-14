@@ -136,8 +136,8 @@ export function TaskSheet({
   );
 
   return (
-    <div className="pd-pane-content">
-      <div className="absolute top-3.5 right-4 z-10 flex items-center gap-1">
+    <div className="pd-pane-content" data-pd-loaded={flipped ? undefined : task?.id}>
+      <div className="pd-paper-actions">
         {!flipped && task && (
           <button
             type="button"

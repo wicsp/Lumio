@@ -110,12 +110,12 @@ export function PaperDeskApp({
         if (session.signal.aborted) return;
         const firstSync = !hubHydratedRef.current;
         hubHydratedRef.current = true;
-        if (remote.revision > hubRevisionRef.current || (remote.updated && remote.updated !== hubUpdatedRef.current)) {
+        if (remote.revision > hubRevisionRef.current) {
           hubRevisionRef.current = remote.revision;
           hubUpdatedRef.current = remote.updated;
           skipNextHubSaveRef.current = true;
           setDeskPapers(remote.desks);
-          if (remote.active_desk) setActiveDeskId(remote.active_desk);
+          if (firstSync && remote.active_desk) setActiveDeskId(remote.active_desk);
         } else if (firstSync && remote.revision === 0 && Object.keys(deskPapers).length > 0) {
           void session.client.saveDeskState({
             ...(activeDeskId ? { active_desk: activeDeskId } : {}),
@@ -207,7 +207,6 @@ export function PaperDeskApp({
               hubUpdatedRef.current = remote.updated;
               skipNextHubSaveRef.current = true;
               setDeskPapers(remote.desks);
-              if (remote.active_desk) setActiveDeskId(remote.active_desk);
             }
           }).catch(() => {});
         });
@@ -402,8 +401,8 @@ export function PaperDeskApp({
   const cornerCount = (snapshot ? needsYouCount(snapshot) : 0) + notices.length;
 
   // Live focus for the Whisper Bar Assistant
-  const activePrimaryKey = activePrimaryByDesk[activeDesk.id] ?? (activeDesk.primaryDocs[0] ? paperKey(activeDesk.primaryDocs[0]) : undefined);
-  const activePrimaryPaper = activeDesk.primaryDocs.find(d => paperKey(d) === activePrimaryKey) ?? activeDesk.primaryDocs[0];
+  const activePrimaryPaper = activeDesk.primaryDocs.find(d => paperKey(d) === activePrimaryByDesk[activeDesk.id]) ?? activeDesk.primaryDocs[0];
+  const activePrimaryKey = activePrimaryPaper && paperKey(activePrimaryPaper);
   const assistantFocus: ResourceRef | undefined = activePrimaryPaper
     ? {
         module: activePrimaryPaper.kind === "note" ? "knowledge" : "work",
@@ -414,16 +413,12 @@ export function PaperDeskApp({
       ? { module: "work", id: activeDesk.project.id, label: activeDesk.project.title }
       : undefined;
 
-  // 3-layer Desk Context refs for the Assistant (all open papers on current desk)
-  const activeDeskRefs: ResourceRef[] = useMemo(
-    () =>
-      activeDesk.primaryDocs.map(doc => ({
-        module: doc.kind === "note" ? "knowledge" : "work",
-        id: doc.id,
-        ...(doc.title ? { label: doc.title } : {}),
-      })),
-    [activeDesk.primaryDocs],
-  );
+  const right = rightSheets[activeDesk.id];
+  const reference = right?.kind === "ref" ? right.paper : undefined;
+  useEffect(() => {
+    setSelection(prev => prev?.docId === assistantFocus?.id ? prev : undefined);
+    setViewportExcerpt(prev => prev?.docId === assistantFocus?.id ? prev : undefined);
+  }, [activeDesk.id, assistantFocus?.id]);
 
   const setDirtyKey = useCallback((key: string, value: boolean) => {
     if (value) dirty.add(key); else dirty.delete(key);
@@ -661,6 +656,9 @@ export function PaperDeskApp({
                               deskIndex={dIdx}
                               tasks={tasks}
                               runningJobCount={runningJobCount}
+                              briefVersion={JSON.stringify([desk.project?.revision, desk.primaryDocs,
+                                tasks.filter(task => (task.project ?? "free") === desk.id).map(task => [task.id, task.revision]),
+                                jobs.map(job => [job.spec.id, job.status])])}
                               session={session}
                               onFocusPaper={paper => {
                                 const targetIdx = slots.findIndex(s => s.kind === "primary" && paperKey(s.paper) === paperKey(paper));
@@ -735,6 +733,11 @@ export function PaperDeskApp({
                           </button>
                           <RightSheetBody
                             payload={payload}
+                            onResolveReference={paper => {
+                              if (payload.kind !== "ref") return;
+                              setRightSheets(prev => prev[desk.id] === payload
+                                ? { ...prev, [desk.id]: { ...payload, paper } } : prev);
+                            }}
                             session={session}
                             revision={revision}
                             conversationId={conversationId}
@@ -758,6 +761,9 @@ export function PaperDeskApp({
                     return (
                       <article
                         key={slot.key}
+                        onPointerDownCapture={() => {
+                          if (!isActive) setActivePrimaryByDesk(prev => ({ ...prev, [desk.id]: pKey }));
+                        }}
                         className={`pd-pane ${isActive ? "active" : ""} ${isDragging ? "dragging-spine" : ""} ${isExiting ? "collapsed" : ""}`}
                         style={style}
                       >
@@ -835,7 +841,9 @@ export function PaperDeskApp({
                             }
                             onSelectContext={setSelection}
                             onViewportContext={vp => {
-                              if (isActive || !activePrimaryKey) setViewportExcerpt(vp);
+                              if (isActive || !activePrimaryKey) {
+                                setViewportExcerpt(prev => prev?.docId === vp.docId && prev.excerpt === vp.excerpt ? prev : vp);
+                              }
                             }}
                             onPutAway={() => putAwayPrimary(desk.id, slot.paper)}
                             onDirty={value => setDirtyKey(`pd:${pKey}`, value)}
@@ -971,9 +979,10 @@ export function PaperDeskApp({
       <WhisperBar
         session={session}
         focus={assistantFocus}
-        deskRefs={activeDeskRefs}
-        selection={selection}
-        viewport={viewportExcerpt}
+        deskId={activeDesk.id}
+        reference={reference}
+        selection={selection?.docId === assistantFocus?.id ? selection : undefined}
+        viewport={viewportExcerpt?.docId === assistantFocus?.id ? viewportExcerpt : undefined}
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
         onClearSelection={() => setSelection(undefined)}
         cue={cue}
@@ -992,7 +1001,7 @@ export function PaperDeskApp({
         }}
         onDeskPlace={({ desk: targetDeskId, slot, paper, note }) => {
           const destDeskId = targetDeskId && desks.some(d => d.id === targetDeskId) ? targetDeskId : activeDesk.id;
-          if (destDeskId !== activeDesk.id) setActiveDeskId(destDeskId);
+          if (destDeskId !== activeDesk.id) return;
           if (slot === "primary") {
             addPrimary(destDeskId, paper);
           } else {

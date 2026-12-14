@@ -5,19 +5,21 @@ import { X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { t } from "../i18n.ts";
-import { buildFocus, navigateRoute } from "../workbench-assist.ts";
+import { buildFocus } from "../workbench-assist.ts";
 import {
   activeSelectionText,
   type SelectionGranularity,
   type SnappedSelection,
   type ViewportExcerpt,
 } from "./fuzzy-selection.ts";
+import { confirmPresentation, withReference } from "./paper-context.ts";
 import type { PaperRef } from "./state.ts";
 
 export function WhisperBar({
   session,
   focus,
-  deskRefs,
+  deskId,
+  reference,
   selection,
   viewport,
   onChangeGranularity,
@@ -35,7 +37,8 @@ export function WhisperBar({
 }: {
   session: Session;
   focus?: ResourceRef;
-  deskRefs?: readonly ResourceRef[];
+  deskId: string;
+  reference?: PaperRef;
   selection?: SnappedSelection;
   viewport?: ViewportExcerpt;
   onChangeGranularity?(g: SelectionGranularity): void;
@@ -52,6 +55,9 @@ export function WhisperBar({
   onRefresh(): void;
 }) {
   const { client } = session;
+  const locationKey = JSON.stringify([deskId, focus?.id]);
+  const currentLocation = useRef(locationKey);
+  currentLocation.current = locationKey;
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<AbortController | null>(null);
@@ -131,10 +137,7 @@ export function WhisperBar({
           selection: selectionText,
         })
       : undefined;
-    // Keep focus clean (primary + selection/viewport only) so backend workbench.ts never triggers multi-select ambiguity.
-    // Full desk/project progressive disclosure (L0 index + L1 on-demand pull) will be layered cleanly on top.
-    const scoped = baseFocus;
-    void deskRefs;
+    const scoped = withReference(baseFocus, reference);
 
     streamRef.current = controller;
     setBusy(true);
@@ -174,58 +177,41 @@ export function WhisperBar({
           terminal = true;
           onCue(ev.error);
         } else if (ev.type === "ui") {
-          if (ev.action.action === "navigate") {
-            const [sec, id] = navigateRoute(ev.action);
-            if (id && (sec === "knowledge" || sec === "work")) {
-              onPullRef({ kind: sec === "knowledge" ? "note" : "task", id }, "助手建议");
-              void client.recordPresentation(conversation, {
-                tool: ev.tool,
-                turn: ev.turn,
-                client: newRequestId("display"),
-                outcome: document.visibilityState === "visible" ? "presented" : "deferred",
-              }).catch(() => {});
-            }
-          } else if (ev.action.action === "desk_place") {
-            const target = ev.action.target;
-            const paper: PaperRef | undefined =
-              target.module === "knowledge"
-                ? { kind: "note", id: target.id, title: target.label }
-                : target.module === "work" && target.id.startsWith("task_")
-                  ? { kind: "task", id: target.id, title: target.label }
-                  : target.module === "work" && target.id.startsWith("prj_")
-                    ? { kind: "home", id: target.id, title: target.label }
-                    : undefined;
-            if (paper) {
-              if (onDeskPlace) {
-                onDeskPlace({ desk: ev.action.desk, slot: ev.action.slot, paper, note: ev.action.note });
-              } else {
-                onPullRef(paper, ev.action.note ?? "助手摆上桌面");
-              }
-              void client.recordPresentation(conversation, {
-                tool: ev.tool,
-                turn: ev.turn,
-                client: newRequestId("display"),
-                outcome: document.visibilityState === "visible" ? "presented" : "deferred",
-              }).catch(() => {});
-            }
-          } else if (ev.action.action === "desk_annotate") {
-            onRefresh();
-            onCue(ev.action.title ? `已在文档旁添加边注「${ev.action.title}」。` : "已在文档旁添加一条 AI 边注。");
-            void client.recordPresentation(conversation, {
-              tool: ev.tool,
-              turn: ev.turn,
-              client: newRequestId("display"),
-              outcome: document.visibilityState === "visible" ? "presented" : "deferred",
+          const action = ev.action;
+          const receipt = (outcome: "presented" | "deferred" | "stale") =>
+            client.recordPresentation(conversation, {
+              tool: ev.tool, turn: ev.turn, client: newRequestId("display"), outcome,
             }).catch(() => {});
-          } else if (ev.action.action === "show" && ev.action.panel.kind === "refs") {
-            const first = ev.action.panel.refs[0];
-            if (first && (first.module === "knowledge" || (first.module === "work" && first.id.startsWith("task_")))) {
-              onPullRef(
-                { kind: first.module === "knowledge" ? "note" : "task", id: first.id, title: first.label },
-                "助手找到的相关资料",
-              );
-            }
+          if (currentLocation.current !== locationKey || (action.action === "desk_place" && action.desk && action.desk !== deskId)) {
+            void receipt("stale");
+            continue;
           }
+          if (action.action === "desk_annotate") {
+            onRefresh();
+            void confirmPresentation(action.doc.id, "annotation", session.signal, action.body).then(receipt);
+            continue;
+          }
+          if (document.visibilityState !== "visible" || document.activeElement?.closest(".pd-editor-host, .pd-title-input")) {
+            void receipt("deferred");
+            continue;
+          }
+          const target = action.action === "navigate" || action.action === "desk_place" ? action.target
+            : action.action === "show" && action.panel.kind === "refs" ? action.panel.refs[0] : undefined;
+          const paper: PaperRef | undefined = target?.module === "knowledge"
+            ? { kind: "note", id: target.id, title: target.label }
+            : target?.module === "work" && target.id.startsWith("task_")
+              ? { kind: "task", id: target.id, title: target.label }
+              : target?.module === "work" && target.id.startsWith("prj_")
+                ? { kind: "home", id: target.id, title: target.label } : undefined;
+          if (!paper) {
+            void receipt("deferred");
+            continue;
+          }
+          const slot = action.action === "desk_place" ? action.slot : "reference";
+          if (action.action === "desk_place" && onDeskPlace) {
+            onDeskPlace({ desk: action.desk, slot, paper, note: action.note });
+          } else onPullRef(paper, "助手建议");
+          void confirmPresentation(paper.id, slot, session.signal).then(receipt);
         }
       }
     } catch (cause) {

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaperAnnotation } from "@lumio/schema";
 import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
 import { errorText, isConflict, type Session } from "../api.ts";
-import { newRequestId } from "../commands.ts";
+import { revealQuote } from "./paper-context.ts";
+import { PaperSave } from "./paper-save.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
 import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fuzzy-selection.ts";
@@ -34,7 +35,7 @@ export function NoteSheet({
   isReference?: boolean;
   sourceTitle?: string;
   canPutAway?: boolean;
-  onTitleResolved?(title: string): void;
+  onTitleResolved?(title: string, id?: string): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onSelectContext?(selection: SnappedSelection): void;
   onViewportContext?(viewport: ViewportExcerpt): void;
@@ -82,10 +83,9 @@ export function NoteSheet({
 
   const annotations = localAnns ?? annotationsRes.data?.annotations ?? [];
 
-  const currentRev = useRef<string | undefined>(undefined);
-  const hydratedDocId = useRef<string | undefined>(undefined);
-  const dirtyRef = useRef(false);
-  const saveTimer = useRef<number | undefined>(undefined);
+  const paper = useRef<PaperSave | undefined>(undefined);
+  const callbacks = useRef({ onDirty, onTitleResolved, onRefresh });
+  callbacks.current = { onDirty, onTitleResolved, onRefresh };
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const proseRef = useRef<HTMLDivElement | null>(null);
   const vpTimer = useRef<number | undefined>(undefined);
@@ -94,41 +94,57 @@ export function NoteSheet({
   const currentTitle = titleDraft || display?.note.title || id;
 
   useEffect(() => {
-    if (!display) return;
-    if (!titleDraft && !dirtyRef.current) setTitleDraft(display.note.title);
-    onTitleResolved?.(display.note.title);
-  }, [display?.note.title]);
+    if (display) callbacks.current.onTitleResolved?.(display.note.title, display.note.id);
+  }, [display?.note.title, display?.note.id]);
 
-  // P0 fix: never clobber live user drafts during autosave or background polling!
+  const docId = doc.data?.document.note.id;
   useEffect(() => {
-    if (!doc.data) return;
-    const incomingId = doc.data.document.note.id;
-    const isNewDoc = incomingId !== hydratedDocId.current;
-    if (isNewDoc || (!dirtyRef.current && !editingBody)) {
-      hydratedDocId.current = incomingId;
-      currentRev.current = doc.data.revision;
-      setTitleDraft(doc.data.document.note.title);
-      setBodyDraft(doc.data.document.body);
-    }
-  }, [doc.data?.revision, doc.data?.document.note.id, editingBody]);
-
-  useEffect(() => {
-    const isDirty = Boolean(
-      doc.data &&
-      (titleDraft !== doc.data.document.note.title || (editingBody && bodyDraft !== doc.data.document.body)),
-    );
-    dirtyRef.current = isDirty;
-    onDirty?.(isDirty);
+    if (!doc.data || !docId) return;
+    const handle = paper.current = PaperSave.open(session, doc.data);
+    const { writer } = handle;
+    let wasSaving = writer.saving;
+    if (writer.dirty) setEditingBody(true);
+    const unsubscribe = handle.subscribe(() => {
+      setTitleDraft(writer.title);
+      setBodyDraft(writer.body);
+      callbacks.current.onDirty?.(writer.dirty);
+      if (writer.error) {
+        setSaveState("error");
+        setSaveError(isConflict(writer.error) ? t("This note changed elsewhere. Reload to review.") : errorText(writer.error));
+        setEditingBody(true);
+      } else if (writer.saving) {
+        setSaveError("");
+        setSaveState("saving");
+      } else if (wasSaving && !writer.dirty) {
+        setSaveState("saved");
+        doc.replace(writer.base);
+        callbacks.current.onTitleResolved?.(writer.base.document.note.title);
+        callbacks.current.onRefresh();
+      } else if (writer.dirty) setSaveState("");
+      wasSaving = writer.saving;
+    });
+    if (writer.dirty && !writer.error) void handle.flush();
     return () => {
-      dirtyRef.current = false;
-      onDirty?.(false);
+      paper.current = undefined;
+      callbacks.current.onDirty?.(false);
+      unsubscribe();
     };
-  }, [titleDraft, bodyDraft, editingBody, doc.data, onDirty]);
+  }, [session, docId]);
 
-  useEffect(() => () => {
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    if (vpTimer.current) window.clearTimeout(vpTimer.current);
-  }, []);
+  useEffect(() => {
+    const writer = paper.current?.writer;
+    if (!doc.data || !writer || writer.dirty || writer.saving || editingBody || writer.error) return;
+    if (writer.base.revision !== doc.data.revision) {
+      writer.base = doc.data;
+      writer.change(doc.data.document.note.title, doc.data.document.body);
+    }
+  }, [doc.data, editingBody]);
+
+  useEffect(() => () => window.clearTimeout(vpTimer.current), []);
+
+  async function finishEditing() {
+    if (await paper.current?.flush()) setEditingBody(false);
+  }
 
   const imageOrigins = useMemo(() => {
     const set = new Set<string>();
@@ -141,34 +157,6 @@ export function NoteSheet({
     }
     return set;
   }, [imageHosting.data]);
-
-  async function persist(nextTitle: string, nextBody: string) {
-    if (!editable || !noteId || !currentRev.current) return;
-    setSaveState("saving");
-    setSaveError("");
-    try {
-      const result = await client.updateNote(noteId, {
-        request_id: newRequestId("note"),
-        expected_revision: currentRev.current,
-        title: nextTitle.trim() || display?.note.title || "未命名笔记",
-        body: nextBody,
-      });
-      currentRev.current = result.revision;
-      setSaveState("saved");
-      onTitleResolved?.(result.document.note.title);
-      onRefresh();
-    } catch (cause) {
-      setSaveState("error");
-      setSaveError(isConflict(cause) ? t("This note changed elsewhere. Reload to review.") : errorText(cause));
-    }
-  }
-
-  function scheduleSave(nextTitle: string, nextBody: string) {
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => {
-      void persist(nextTitle, nextBody);
-    }, 900);
-  }
 
   const incomingNotes = links.data?.incoming ?? [];
   const incomingTasks = links.data?.work_incoming ?? [];
@@ -183,8 +171,10 @@ export function NoteSheet({
     const sel = window.getSelection();
     const raw = sel?.toString().trim() ?? "";
     if (raw.length < 2 || raw.length > 800) return;
-    const fullText = display?.body ?? "";
-    const snapped = snapSelection(fullText, raw);
+    if (!sel?.rangeCount || !proseRef.current?.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
+    const start = sel.getRangeAt(0).startContainer;
+    const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("p, li, blockquote");
+    const snapped = snapSelection(block?.textContent ?? proseRef.current.textContent ?? "", raw);
     onSelectContext({
       docId: noteId,
       docTitle: currentTitle,
@@ -235,6 +225,7 @@ export function NoteSheet({
   return (
     <div
       ref={scrollRef}
+      data-pd-loaded={display && !flipped && !note.error ? noteId : undefined}
       className="pd-pane-content"
       onScroll={() => {
         if (vpTimer.current) window.clearTimeout(vpTimer.current);
@@ -242,13 +233,13 @@ export function NoteSheet({
       }}
     >
       {/* Paper Top-Right Actions (never overlaps top-center HUD!) */}
-      <div className="absolute top-3.5 right-4 z-10 flex items-center gap-1">
+      <div className="pd-paper-actions">
         {saveState === "saving" && <span className="text-[11px] text-[var(--pd-ink-3)] mr-1">保存中…</span>}
         {saveState === "saved" && <span className="text-[11px] text-[var(--pd-sage)] mr-1">已保存</span>}
-        {editable && !flipped && (
+        {editable && doc.data && !flipped && (
           <button
             type="button"
-            onClick={() => setEditingBody(v => !v)}
+            onClick={() => editingBody ? void finishEditing() : setEditingBody(true)}
             className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)] transition-colors"
           >
             {editingBody ? t("Preview") : t("Edit")}
@@ -332,16 +323,15 @@ export function NoteSheet({
 
           {display && (
             <>
-              {editable ? (
+              {editable && doc.data ? (
                 <input
                   value={titleDraft}
                   onChange={e => {
                     const next = e.target.value;
-                    setTitleDraft(next);
+                    paper.current?.change(next, bodyDraft);
                     onTitleResolved?.(next || display.note.title);
-                    scheduleSave(next, bodyDraft);
                   }}
-                  onBlur={() => void persist(titleDraft, bodyDraft)}
+                  onBlur={() => void paper.current?.flush()}
                   onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLInputElement).blur(); } }}
                   className="pd-title-input"
                   aria-label={t("Title")}
@@ -365,19 +355,17 @@ export function NoteSheet({
                           value={bodyDraft}
                           imageOrigins={imageOrigins}
                           onChange={(next, composing) => {
-                            setBodyDraft(next);
-                            if (!composing) scheduleSave(titleDraft, next);
+                            paper.current?.change(titleDraft, next, composing);
                           }}
                           open={ref => onPullRef({ kind: "note", id: ref }, currentTitle)}
-                          save={() => void persist(titleDraft, bodyDraft)}
+                          save={() => void paper.current?.flush()}
                         />
                       </div>
                       <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => {
-                            void persist(titleDraft, bodyDraft);
-                            setEditingBody(false);
+                            void finishEditing();
                           }}
                           className="rounded-lg bg-[var(--pd-ink)] px-3 py-1 text-xs font-medium text-[var(--pd-paper)]"
                         >
@@ -438,6 +426,8 @@ export function NoteSheet({
                     {annotations.map(ann => (
                       <div
                         key={ann.id}
+                        data-pd-annotation={noteId}
+                        data-pd-body={ann.body}
                         className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-1">
@@ -460,9 +450,18 @@ export function NoteSheet({
                             <X className="h-3 w-3" />
                           </button>
                         </div>
-                        <div className="text-[11px] text-[var(--pd-ink-3)] line-clamp-2 border-l-2 border-[var(--pd-edge-strong)] pl-1.5">
+                        <button
+                          type="button"
+                          className="text-left text-xs text-[var(--pd-ink-3)] line-clamp-2 hover:underline"
+                          disabled={editingBody}
+                          onClick={() => {
+                            if (!proseRef.current || !revealQuote(proseRef.current, ann.anchor)) {
+                              onSpeak("无法唯一定位原文，摘录可能已修改或重复。");
+                            }
+                          }}
+                        >
                           {ann.anchor.exact}
-                        </div>
+                        </button>
                         {ann.title && (
                           <div className="text-[12px] font-semibold text-[var(--pd-ink)] leading-snug">
                             {ann.title}
