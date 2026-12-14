@@ -10,6 +10,7 @@ import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-d
 import { onTheme, resolvedTheme } from "../theme.ts";
 import { needsYouCount, pendingNotices, visibleDecisions } from "../workbench-data.ts";
 import { HomeSheet } from "./home-sheet.tsx";
+import type { SnappedSelection, ViewportExcerpt } from "./fuzzy-selection.ts";
 import { NoteSheet } from "./note-sheet.tsx";
 import { BringToDeskModal, CornerTrayPopover, DeskOverview, DeskQuickSettings } from "./overlays.tsx";
 import { RightSheetBody } from "./right-sheet.tsx";
@@ -76,11 +77,14 @@ export function PaperDeskApp({
   const [scrubbingWs, setScrubbingWs] = useState(false);
   const [scrubY, setScrubY] = useState<number>();
   const [draggingSpineKey, setDraggingSpineKey] = useState<string>();
+  const [selection, setSelection] = useState<SnappedSelection>();
+  const [viewportExcerpt, setViewportExcerpt] = useState<ViewportExcerpt>();
 
   const stripRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const initializedScroll = useRef<Set<string>>(new Set());
   const hubHydratedRef = useRef(false);
   const hubUpdatedRef = useRef<string | undefined>(undefined);
+  const hubRevisionRef = useRef<number>(0);
   const skipNextHubSaveRef = useRef(false);
   const wsNavRef = useRef<HTMLElement | null>(null);
   const spineDragRef = useRef<{ deskId: string; paperKey: string; startX: number; moved: boolean } | null>(null);
@@ -104,16 +108,19 @@ export function PaperDeskApp({
         if (session.signal.aborted) return;
         const firstSync = !hubHydratedRef.current;
         hubHydratedRef.current = true;
-        if (remote.updated && remote.updated !== hubUpdatedRef.current) {
+        if (remote.revision > hubRevisionRef.current || (remote.updated && remote.updated !== hubUpdatedRef.current)) {
+          hubRevisionRef.current = remote.revision;
           hubUpdatedRef.current = remote.updated;
           skipNextHubSaveRef.current = true;
           setDeskPapers(remote.desks);
           if (remote.active_desk) setActiveDeskId(remote.active_desk);
-        } else if (firstSync && !remote.updated && Object.keys(deskPapers).length > 0) {
+        } else if (firstSync && remote.revision === 0 && Object.keys(deskPapers).length > 0) {
           void session.client.saveDeskState({
             ...(activeDeskId ? { active_desk: activeDeskId } : {}),
             desks: deskPapers,
+            expected_revision: 0,
           }).then(saved => {
+            hubRevisionRef.current = saved.revision;
             if (saved.updated) hubUpdatedRef.current = saved.updated;
           }).catch(() => {});
         }
@@ -185,11 +192,23 @@ export function PaperDeskApp({
     }
     const timer = window.setTimeout(() => {
       void session.client
-        .saveDeskState({ active_desk: activeDesk.id, desks: deskPapers })
+        .saveDeskState({ active_desk: activeDesk.id, desks: deskPapers, expected_revision: hubRevisionRef.current })
         .then(saved => {
+          hubRevisionRef.current = saved.revision;
           if (saved.updated) hubUpdatedRef.current = saved.updated;
         })
-        .catch(() => {});
+        .catch(() => {
+          // On conflict (another device wrote a newer revision), refresh remote state cleanly.
+          void session.client.deskState().then(remote => {
+            if (remote.revision > hubRevisionRef.current) {
+              hubRevisionRef.current = remote.revision;
+              hubUpdatedRef.current = remote.updated;
+              skipNextHubSaveRef.current = true;
+              setDeskPapers(remote.desks);
+              if (remote.active_desk) setActiveDeskId(remote.active_desk);
+            }
+          }).catch(() => {});
+        });
     }, 500);
     return () => window.clearTimeout(timer);
   }, [hubKey, activeDesk.id, deskPapers, session]);
@@ -364,6 +383,17 @@ export function PaperDeskApp({
       ? { module: "work", id: activeDesk.project.id, label: activeDesk.project.title }
       : undefined;
 
+  // 3-layer Desk Context refs for the Assistant (all open papers on current desk)
+  const activeDeskRefs: ResourceRef[] = useMemo(
+    () =>
+      activeDesk.primaryDocs.map(doc => ({
+        module: doc.kind === "note" ? "knowledge" : "work",
+        id: doc.id,
+        ...(doc.title ? { label: doc.title } : {}),
+      })),
+    [activeDesk.primaryDocs],
+  );
+
   const setDirtyKey = useCallback((key: string, value: boolean) => {
     if (value) dirty.add(key); else dirty.delete(key);
   }, [dirty]);
@@ -514,6 +544,14 @@ export function PaperDeskApp({
           style={{ transform: `translateY(-${activeDeskIdx * 100}%)`, height: "100%" }}
         >
           {desks.map((desk, dIdx) => {
+            // P1 perf fix: only mount full interactive sheets for the active desk; keep lightweight shell for offscreen desks!
+            if (dIdx !== activeDeskIdx) {
+              return (
+                <section key={desk.id} className="pd-desk-row" aria-hidden="true">
+                  <div className="pd-strip bg-[var(--pd-paper)]" />
+                </section>
+              );
+            }
             const rightSheet = rightSheets[desk.id];
             type SlotEntry =
               | { kind: "summary"; key: string }
@@ -746,6 +784,10 @@ export function PaperDeskApp({
                             onPullRef={(paper, src) =>
                               openRightSheet(desk.id, pKey, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: pKey })
                             }
+                            onSelectContext={setSelection}
+                            onViewportContext={vp => {
+                              if (isActive || !activePrimaryKey) setViewportExcerpt(vp);
+                            }}
                             onPutAway={() => putAwayPrimary(desk.id, slot.paper)}
                             onDirty={value => setDirtyKey(`pd:${pKey}`, value)}
                             onRefresh={() => refresh()}
@@ -868,10 +910,15 @@ export function PaperDeskApp({
         onSpeak={setCue}
       />
 
-      {/* Bottom Floating Whisper Bar */}
+      {/* Bottom Floating Whisper Bar (unified input for fuzzy selection, viewport context & whole desk) */}
       <WhisperBar
         session={session}
         focus={assistantFocus}
+        deskRefs={activeDeskRefs}
+        selection={selection}
+        viewport={viewportExcerpt}
+        onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
+        onClearSelection={() => setSelection(undefined)}
         cue={cue}
         onCue={setCue}
         onClearCue={() => setCue("")}

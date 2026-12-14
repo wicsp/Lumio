@@ -6,7 +6,7 @@ import { ago, dueLabel } from "../format.ts";
 import { t } from "../i18n.ts";
 import { turnActionCommand, turnActions, TURN_ACTION_LABELS, turnText } from "../turn.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
-import { useResource } from "../react/resources.ts";
+import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
 export function TaskSheet({

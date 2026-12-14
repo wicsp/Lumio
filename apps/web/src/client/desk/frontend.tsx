@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import type { ReactFrontend } from "../frontend.ts";
-import { Connect } from "../react/connect.tsx";
+import { Connect } from "./connect.tsx";
 import { PaperDeskApp } from "./desk-app.tsx";
 
 export const mountWorkbench: ReactFrontend["mountWorkbench"] = (element, session, humans, signOut, setInterface) => {

@@ -533,7 +533,8 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       const parsed = DeskStateUpdate.safeParse(await json(request));
       if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
       const saved = modules.deskStore.put(identity.actor.id, parsed.data);
-      return Response.json(saved, { headers: { "Cache-Control": "no-store" } });
+      if (saved.conflict) throw new HubError("CONFLICT", { key: "editing.revision_conflict", args: [] });
+      return Response.json(saved.state, { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "assistant.read") return Response.json(id ? modules.assistant.detail(id, identity.actor.id) : modules.assistant.conversations(identity.actor.id));
     if (route.operation === "assistant.main") {

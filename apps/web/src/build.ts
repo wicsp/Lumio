@@ -38,9 +38,8 @@ export async function buildAssets(): Promise<WebAssets> {
   // Tailwind Oxide native addon into the compiled `lumio` executable (which uses pre-embedded assets).
   const tailwindModuleName = "bun-plugin-tailwind";
   const { default: tailwind } = (await import(tailwindModuleName)) as { default: Bun.BunPlugin };
-  const [classicCss, reactCss, deskCssResult] = await Promise.all([
+  const [classicCss, deskCssResult] = await Promise.all([
     Bun.file(new URL("./client/styles.css", import.meta.url)).text(),
-    Bun.file(new URL("./client/react/workbench.css", import.meta.url)).text(),
     Bun.build({
       entrypoints: [fileURLToPath(new URL("./client/desk/desk.css", import.meta.url))],
       plugins: [tailwind],
@@ -52,16 +51,14 @@ export async function buildAssets(): Promise<WebAssets> {
   }
   const deskCssOutput = deskCssResult.outputs.find((output) => output.path.endsWith(".css"));
   const deskCss = deskCssOutput ? await deskCssOutput.text() : "";
-  // Put classic & react CSS in an explicit lower-priority cascade layer so unlayered
+  // Put classic CSS in an explicit lower-priority cascade layer so unlayered
   // Classic element rules (input/textarea borders, focus rings, headings) never override
   // Tailwind v4 @layer base / @layer utilities inside Paper Desk (.pd-root), while keeping
-  // Classic and React styling 100% identical.
+  // Classic styling 100% identical.
   const css =
     "@layer classic, theme, base, components, utilities;\n" +
     "@layer classic {\n" +
     classicCss.replace("./geist.woff2", font.name) +
-    "\n" +
-    reactCss +
     "\n}\n" +
     deskCss;
   const chunks: Record<string, string> = {};

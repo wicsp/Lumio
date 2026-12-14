@@ -174,7 +174,11 @@ export class WorkbenchTools {
     if (!available()) throw unavailable();
     if (action.action === "desk_place" && action.slot === "primary" && this.deskStore) {
       const paper = resourceToPaper(action.target);
-      if (paper) this.deskStore.placePrimary(owner, action.desk, paper);
+      if (paper) {
+        const res = this.deskStore.placePrimary(owner, action.desk, paper);
+        // If the human already has 4 primary papers, gracefully downgrade to right reference slot instead of evicting their layout.
+        if (res.full) action.slot = "reference";
+      }
     }
     if (action.action === "desk_annotate" && this.deskStore) {
       this.deskStore.createAnnotation(owner, {

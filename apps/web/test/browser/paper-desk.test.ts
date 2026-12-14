@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { DeskState, DeskStateUpdate, WorkbenchAction } from "@lumio/schema";
 import { buildAssets } from "../../src/build.ts";
 import { webInterface } from "../../src/client/browser-preferences.ts";
+import { snapSelection } from "../../src/client/desk/fuzzy-selection.ts";
 import {
   addPrimaryPaper,
   computePaneWidths,
@@ -11,8 +12,8 @@ import {
   SPINE_WIDTH,
 } from "../../src/client/desk/state.ts";
 
-test("webInterface supports classic, react, and desk options", () => {
-  expect(webInterface.options.map(o => o.value)).toEqual(["classic", "react", "desk"]);
+test("webInterface supports classic and desk options (old react interface removed)", () => {
+  expect(webInterface.options.map(o => o.value)).toEqual(["classic", "desk"]);
 });
 
 test("invariant two-page width keeps primary paper width stable when a reference opens or closes", () => {
@@ -94,4 +95,16 @@ test("DeskState and ui.desk_place contracts validate cleanly with @lumio/schema"
     note: "放在桌面上方便对照",
   });
   expect(action.action).toBe("desk_place");
+});
+
+test("snapSelection expands rough drags to clean word, sentence, and paragraph boundaries", () => {
+  const doc = "第一段介绍背景。第二句讨论了动态路由机制，并给出了延迟对比。\n\n第二段描述新的实验方法。";
+  const shortTerm = snapSelection(doc, "动态路由");
+  expect(shortTerm.defaultGranularity).toBe("raw");
+  expect(shortTerm.sentence).toBe("第二句讨论了动态路由机制，并给出了延迟对比。");
+  expect(shortTerm.paragraph).toBe("第一段介绍背景。第二句讨论了动态路由机制，并给出了延迟对比。");
+
+  const roughDrag = snapSelection(doc, "讨论了动态路由机制，并给出了延迟");
+  expect(roughDrag.defaultGranularity).toBe("sentence");
+  expect(roughDrag.sentence).toBe("第二句讨论了动态路由机制，并给出了延迟对比。");
 });

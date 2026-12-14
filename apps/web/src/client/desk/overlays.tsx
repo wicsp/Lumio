@@ -759,28 +759,16 @@ export function DeskQuickSettings({
 
       <div className="border-t border-dashed border-[var(--pd-edge)] pt-3 space-y-1.5">
         <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Web interface")}</div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              void setInterface("classic").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
-            }}
-            className="flex-1 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
-          >
-            {t("Classic interface")}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              void setInterface("react").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
-            }}
-            className="flex-1 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
-          >
-            {t("React interface")}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            void setInterface("classic").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
+          }}
+          className="w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
+        >
+          {t("Classic interface")}
+        </button>
       </div>
 
       <div className="border-t border-dashed border-[var(--pd-edge)] pt-2.5 flex justify-end">
