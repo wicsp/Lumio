@@ -33,9 +33,9 @@ function scenario(model: AssistantModel) {
   let service = new AssistantService(store, model, tools, context);
   return { store, events, hidden,
     restart() { service = new AssistantService(store, model, tools, context); },
-    async chat(message: string, primary: ResourceRef = task) {
+    async chat(message: string, primary: ResourceRef = task, selected: ResourceRef[] = []) {
       clock += 1000;
-      return service.chat({ conversation: main, request_id: `synthetic-topic-${++requests}`, message, focus: { section: primary.module === "knowledge" ? "knowledge" : "work", primary } }, owner, { event: event => events.push(event) });
+      return service.chat({ conversation: main, request_id: `synthetic-topic-${++requests}`, message, focus: { section: primary.module === "knowledge" ? "knowledge" : "work", primary, selected } }, owner, { event: event => events.push(event) });
     },
   };
 }
@@ -108,4 +108,18 @@ test("failed navigation does not change or persist the active topic", async () =
   expect(data(latest!).anchors.map((entry: { ref: ResourceRef }) => entry.ref.id)).toEqual([task.id]);
   expect(data(latest!).display_requests).toEqual([]);
   expect(f.store.messageAnchors(main).get(result.messages.at(-1)!.id)).toEqual([task]);
+});
+
+test("right reference is authorized separately without replacing the current paper", async () => {
+  const reference = { ...note, label: "Right reference" };
+  const inputs: AssistantModelRequest[] = [];
+  const run = scenario({ async complete(input) { inputs.push(input); return reply("Done"); } });
+  await run.chat("Explain this", task, [reference]);
+  expect(data(inputs[0]!).desk_index.right_reference).toEqual(note);
+  expect(data(inputs[0]!).anchors.map((a: { ref: ResourceRef }) => a.ref)).toEqual([task]);
+  await run.chat("Compare with the right paper", task, [reference]);
+  expect(data(inputs[1]!).anchors.map((a: { ref: ResourceRef }) => a.ref)).toEqual([task, note]);
+  run.hidden.add(note.id);
+  await run.chat("Explain this", other, [reference]);
+  expect(data(inputs[2]!).desk_index?.right_reference).toBeUndefined();
 });

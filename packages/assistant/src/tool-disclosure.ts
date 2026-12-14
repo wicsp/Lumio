@@ -29,35 +29,13 @@ function isAlwaysExposed(name: string): boolean {
   return CORE_TOOL_NAMES.has(name) || name.startsWith("ui__") || name.startsWith("capture__");
 }
 
-const STRIPPED_KEYS = new Set([
-  "$schema",
-  "additionalProperties",
-  "pattern",
-  "minLength",
-  "maxLength",
-  "minItems",
-  "maxItems",
-  "format",
-]);
-
-/**
- * Losslessly compacts a JSON Schema sent to the LLM by stripping verbose validation boilerplate
- * ($schema, ULID regex patterns, length limits, additionalProperties). Hub still enforces the
- * full strict Zod schema on every execution.
- */
+/** Omit only the root dialect declaration. Property maps, constraints,
+ * examples and instructions must reach the model intact, including fields
+ * whose names coincide with schema keywords. */
 export function compactToolSchema(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(compactToolSchema);
-  if (!node || typeof node !== "object") return node;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-    if (STRIPPED_KEYS.has(key)) continue;
-    if (key === "description" && typeof value === "string" && value.length > 96) {
-      out[key] = value.slice(0, 93) + "...";
-      continue;
-    }
-    out[key] = compactToolSchema(value);
-  }
-  return out;
+  if (typeof node !== "object" || !node || Array.isArray(node)) return node;
+  const { $schema: _dialect, ...schema } = node as Record<string, unknown>;
+  return schema;
 }
 
 export function compactToolSpec(spec: AssistantToolSpec): AssistantToolSpec {
@@ -84,7 +62,7 @@ export function classifyToolDomain(name: string): ToolDomain {
  * - Always compacts tool schemas before sending to the model.
  * - When more than 16 tools are active, keeps the fixed core ~15 tools directly exposed and
  *   exposes deferred low-frequency tools through two lightweight meta-tools (`tools__list` and
- *   `tools__invoke`) so the `tools` prefix stays byte-identical across turns (zero KV cache bust).
+ *   `tools__invoke`) to keep discovery from changing the active tool list within a turn.
  */
 export function prepareDisclosedTools<T extends DisclosableTool>(
   activeTools: readonly T[],

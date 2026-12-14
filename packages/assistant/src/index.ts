@@ -468,9 +468,14 @@ export class AssistantService {
           workbenchContext = await current.context({ ...resolution, focus: safeFocus }, history, this.store.recentFragments(conversation.id, anchors), prior?.id);
           const calls = this.store.calls(state.id);
           const deskMeta = await workbench.deskContext?.(owner, agent, signal).catch(() => undefined);
+          const secondary = focus?.selected[0]?.label === "Right reference" && safeFocus?.selected.length === 1 ? safeFocus.selected[0] : undefined;
+          const reference = safeFocus?.primary && secondary && secondary.id !== safeFocus.primary.id ? secondary : undefined;
           Object.assign(workbenchContext.data, {
             current_time_utc: this.context.now().toISOString(),
-            ...(deskMeta?.desk_index ? { desk_index: deskMeta.desk_index } : {}),
+            ...(deskMeta?.desk_index || reference ? { desk_index: {
+              ...(typeof deskMeta?.desk_index === "object" ? deskMeta.desk_index : {}),
+              ...(reference ? { right_reference: reference } : {}),
+            } } : {}),
             ...(deskMeta?.desk_brief ? { desk_brief: deskMeta.desk_brief } : {}),
             focus_observation: await current.observation(safeFocus, turn.user.created, previousFocus, prior?.created),
             topic_candidates: await current.topics(history, request.message),
