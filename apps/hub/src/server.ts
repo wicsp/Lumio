@@ -215,6 +215,8 @@ async function startHubInstance(config: HubConfig, options: {
           }
           if(url.pathname==="/v2/runtime/claude-usage"){const response=await modules!.native.usage.claude(request,identity!);status=response.status;return response;}
           if(url.pathname==="/v2/ai/usage"||/^\/v2\/ai\/connections\/[^/]+\/usage\//.test(url.pathname)){
+            // Native quota queries can take up to 36 s. Keep the HTTP request alive for the reply.
+            if (request.method === "POST" && url.pathname.endsWith("/usage/refresh")) server.timeout(request, 45);
             const response=await modules!.native.usage.human(request,identity!);
             store.audit(identity!,"assistant.config","allow",undefined,"applied");status=response.status;return response;
           }

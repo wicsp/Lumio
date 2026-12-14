@@ -292,7 +292,8 @@ test("Antigravity verifies quota replies, binds accounts and deduplicates indepe
         const result = timeout ? { status: "failed", issue: "timeout" } : { status: "ready", account: observed,
           credits_remaining: "0", windows: [{ id: "group:5h", used_percent: 91 }, { id: "group:week", remaining_count: 2 }] };
         const reply = NativeRuntimeMessage.parse({ type: command.type, command: command.command, connection: command.connection, generation: command.generation, result });
-        queueMicrotask(() => native.channelMessage(socket, JSON.stringify(reply)));
+        // A manual refresh may outlive Bun's default 10 s idle timeout.
+        setTimeout(() => native.channelMessage(socket, JSON.stringify(reply)), requests.length === 2 ? 16_000 : 0);
       },
     };
     native.channelOpen(socket);
@@ -327,7 +328,7 @@ test("Antigravity verifies quota replies, binds accounts and deduplicates indepe
     expect(requests.at(-1)?.account).toBeUndefined();
     expect((await fixtureHub.request(path(connection.id, "bind"), "POST", undefined, fixtureHub.outsider.token)).status).toBe(404);
   } finally { await fixtureHub.close(); }
-});
+}, 20_000);
 
 test("Claude background quota refreshes every fifteen minutes without a browser and rejects account changes", async () => {
   const f = await fixture();
