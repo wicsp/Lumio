@@ -187,7 +187,8 @@ export function inspectConversationContext(
   // Process chronologically so we can compare each request against the immediately preceding one
   const chronological = [...rows].reverse();
   const entries: ContextInspectorEntry[] = [];
-  let prevFullSerialized = "";
+  let previousModel: string | undefined;
+  let previousPrefix = "";
   let prevPrefixHash = "";
 
   for (const row of chronological) {
@@ -209,7 +210,7 @@ export function inspectConversationContext(
         cache_zone: "stable_prefix",
         tokens: toolsTokens,
         bytes: byteLen(toolsText),
-        content: JSON.stringify(parsed.tools.map(t => ({ name: t.name, description: t.description })), null, 2),
+        content: toolsText,
       });
     }
 
@@ -263,14 +264,12 @@ export function inspectConversationContext(
       .reduce((sum, b) => sum + b.tokens, 0);
 
     const prefixFingerprint = toolsText + "\n---\n" + stablePrefix;
-    const prefixHash = shortHash(prefixFingerprint);
-    const fullSerialized =
-      prefixFingerprint +
-      "\n---\n" +
-      parsed.messages.map(m => `${m.role}:${m.content}`).join("\n");
-
-    const matchedChars = prevFullSerialized ? commonPrefixLength(prevFullSerialized, fullSerialized) : 0;
-    const matchedTokens = matchedChars > 0 ? estimateTokens(fullSerialized.slice(0, matchedChars)) : 0;
+    const prefixHash = shortHash(JSON.stringify([parsed.model, prefixFingerprint]));
+    // Measure only the comparable static prefix, once. The dynamic system
+    // tail precedes history and the provider's actual cache state is unknown.
+    const matchedChars = previousModel === parsed.model ? commonPrefixLength(previousPrefix, prefixFingerprint) : 0;
+    const matchedTokens = matchedChars === prefixFingerprint.length ? stablePrefixTokens
+      : Math.min(stablePrefixTokens, estimateTokens(prefixFingerprint.slice(0, matchedChars)));
     const hitRate = totalTokens > 0 ? Math.min(1, matchedTokens / totalTokens) : 0;
 
     entries.push({
@@ -289,7 +288,8 @@ export function inspectConversationContext(
       blocks,
     });
 
-    prevFullSerialized = fullSerialized;
+    previousModel = parsed.model;
+    previousPrefix = prefixFingerprint;
     prevPrefixHash = prefixHash;
   }
 

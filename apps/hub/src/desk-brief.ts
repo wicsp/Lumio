@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { AssistantModelResponse, DeskBrief, type DeskPaperRef, type Job, type WorkProject, type WorkTask } from "@lumio/schema";
 import type { AIConfigurationService } from "./ai-config.ts";
@@ -9,23 +10,43 @@ export interface DeskBriefInputs {
   papers: readonly DeskPaperRef[];
 }
 
+/** Select before limiting. Explicit project snapshots (including null) take
+ * precedence over a task's current project. Unknown task ownership fails closed. */
+export function scopeDeskBrief(deskId: string, input: DeskBriefInputs): DeskBriefInputs {
+  const { project, papers } = input;
+  if ((project?.id ?? "free") !== deskId) throw new Error("Invalid desk scope");
+  const tasks = input.tasks.filter(t => (t.project ?? "free") === deskId);
+  const ids = new Set(tasks.map(t => t.id));
+  const jobs = input.jobs.filter(job => {
+    if (job.project !== undefined) return (job.project ?? "free") === deskId;
+    const task = job.spec.source?.task;
+    return task ? ids.has(task) : deskId === "free";
+  });
+  const time = (job: Job) => Date.parse(job.result?.finished ?? job.spec.created);
+  jobs.sort((a, b) => time(b) - time(a) || b.spec.id.localeCompare(a.spec.id));
+  return { project, tasks, jobs: jobs.slice(0, 5), papers };
+}
+
+export function briefFingerprint(input: DeskBriefInputs) {
+  const { project, tasks, jobs, papers } = input;
+  return createHash("sha256").update(JSON.stringify([
+    project?.revision, papers, tasks.map(t => [t.id, t.revision, t.blocked_by]),
+    jobs.map(j => [j.spec.id, j.status, j.result?.finished, j.result?.report?.slice(0, 180)]),
+  ])).digest("hex");
+}
+
 export function buildHeuristicBrief(
   deskId: string,
-  { project, tasks, jobs, papers }: DeskBriefInputs,
+  inputs: DeskBriefInputs,
   now = new Date().toISOString(),
 ): DeskBrief {
-  const scopedTasks = project
-    ? tasks.filter(t => t.project === project.id)
-    : tasks.filter(t => !t.project);
+  const { project, tasks: scopedTasks, jobs, papers } = scopeDeskBrief(deskId, inputs);
   const open = scopedTasks.filter(t => t.outcome === "open");
   const needs = open.filter(t => t.turn.holder === "human" && (t.turn.reason === "answer" || t.turn.reason === "review" || t.turn.reason === "failed"));
   const blocked = open.filter(t => Boolean(t.blocked_by?.length));
   const ready = open.filter(t => !t.blocked_by?.length && !needs.includes(t));
 
-  const scopedTaskIds = new Set(scopedTasks.map(t => t.id));
-  const recentJobs = jobs
-    .filter(j => !project || (j.spec.source?.task && scopedTaskIds.has(j.spec.source.task)))
-    .slice(0, 3);
+  const recentJobs = jobs.slice(0, 3);
   const completedJobs = recentJobs.filter(j => j.status === "done" || j.status === "failed");
 
   const deskLabel = project ? project.title : "Free Desk";
@@ -87,6 +108,7 @@ export async function generateDeskBrief(
   deps: { db: Database; ai?: AIConfigurationService },
   now = new Date().toISOString(),
 ): Promise<DeskBrief> {
+  inputs = scopeDeskBrief(deskId, inputs);
   const fallback = buildHeuristicBrief(deskId, inputs, now);
   const profileId = deps.ai ? summaryProfileId(deps.db, owner) : undefined;
   if (!profileId || !deps.ai) return fallback;
