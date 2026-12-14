@@ -52,6 +52,12 @@ function scopedModel(model: SearchableModel, scope: AsyncLocalStorage<ChatScope>
 /** Shares foreground chat tools and adds workbench actions to the main conversation. */
 export class WorkbenchAssistant extends AssistantService {
   private readonly mainChat: AssistantService;
+  private readonly mainStops = new Map<string, AbortController>();
+
+  stopMainChat(owner: string, request: string) {
+    this.mainStops.get(`${owner}:${request}`)?.abort();
+  }
+
   private readonly scope: AsyncLocalStorage<ChatScope>;
 
   constructor(store: SqliteAssistantStore, model: AssistantModel, tools: AssistantTool[], context: Context,
@@ -104,8 +110,17 @@ export class WorkbenchAssistant extends AssistantService {
     if (!conversation || !this.main.isMain(owner, conversation)) {
       return this.scope.run({}, () => super.chat(input, owner, options));
     }
+    const key = `${owner}:${request_id}`;
+    // Idempotent callers join the original run. They never replace its stop controller.
+    const stop = !this.mainStops.has(key) ? new AbortController() : undefined;
+    if (stop) {
+      this.mainStops.set(key, stop);
+      options = { ...options, signal: options.signal ? AbortSignal.any([stop.signal, options.signal]) : stop.signal };
+    }
     return this.scope.run({ workbench: { receipts: parsed.data.workbench_receipts, passages: parsed.data.workbench_passages, conversation, owner, request: request_id, event: options.event, returnedTools: new Map() } },
-      () => this.mainChat.chat(parsed.data, owner, options));
+      () => this.mainChat.chat(parsed.data, owner, options)).finally(() => {
+        if (stop) this.mainStops.delete(key);
+      });
   }
 
   override setModel(model: AssistantModel): void {

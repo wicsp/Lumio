@@ -3,6 +3,7 @@
  * 随消息发送焦点快照；执行助手的展示动作（面板、跳转、高亮）；显示话题分隔与提醒。
  * 跳转与高亮由工作台执行（views/workbench.ts）；人正在操作时跳转降级为「带我过去」。
  */
+import { MainChatRecovery } from "./main-chat-recovery.ts";
 import { WORKBENCH_TOOLS, toolName } from "@lumio/schema";
 import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction, WorkbenchPresentation } from "@lumio/schema";
 import { errorText, type Client, type HubExtras } from "./api.ts";
@@ -56,7 +57,9 @@ export class MainDock {
   private text = autosize(h("textarea", { name: "dock-message", rows: "1", placeholder: t("Ask about what you're looking at…"), "aria-label": t("Message") }));
   private choices = new AnswerChoices(this.text, true);
   private send = h("button", { type: "submit", class: "btn btn-primary btn-small", "aria-label": t("Send") }, icon("send"));
-  private stop = h("button", { type: "button", class: "btn btn-small", hidden: true, onclick: () => this.controller?.abort() }, icon("stop"), t("Stop"));
+  private stop = h("button", { type: "button", class: "btn btn-small", hidden: true, onclick: () => void this.recovery?.stop() }, icon("stop"), t("Stop"));
+  private recovery?: MainChatRecovery;
+  private recovering = false;
   private conversation?: string;
   private ready?: Promise<void>;
   private controller?: AbortController;
@@ -150,7 +153,7 @@ export class MainDock {
     this.scroller.scrollTop = this.scroller.scrollHeight;
   }
 
-  get busy(): boolean { return !!this.controller; }
+  get busy(): boolean { return !!this.controller || this.recovering; }
 
   setOpen(open: boolean, remember = true): void {
     this.element.hidden = !open;
@@ -158,6 +161,7 @@ export class MainDock {
     this.host.layout(open);
     if (remember) try { localStorage.setItem(OPEN_KEY, open ? "1" : "0"); } catch { /* 只影响本次 */ }
     if (open) {
+      this.recovery?.resume();
       void this.start().then(() => this.refreshPersonal());
       this.pageChanged();
       if (remember) this.text.focus();
@@ -178,16 +182,26 @@ export class MainDock {
     void this.renderChip();
   }
 
-  dispose(): void { this.disposed = true; this.renderer.close(); this.personalApprovals.open(); this.controller?.abort(); }
+  dispose(): void { this.disposed = true; this.recovery?.close(); this.renderer.close(); this.personalApprovals.open(); this.controller?.abort(); }
 
   private start(): Promise<void> {
     return this.ready ??= (async () => {
       try {
         // 主对话不指定 Profile，由 Hub 按账号默认解析，网页与 F18 用同一个模型（ADR 0083）。
         const main = await this.client.assistantMain(newRequestId("main"));
-        const page = await this.client.conversationMessages(main.conversation);
+        const page = await this.client.conversationMessages(main.conversation, { include_latest_turn: true });
         if (this.disposed) return;
-        this.renderHistory(page.messages, page.next_before ? this.olderMessages(main.conversation, page.next_before) : undefined);
+        this.recovery = new MainChatRecovery(this.client, main.conversation, (saved, recovered) => {
+          this.renderHistory(saved.messages, saved.next_before ? this.olderMessages(main.conversation, saved.next_before) : undefined);
+          if (recovered || this.recovering) {
+            this.recovering = saved.latest_turn?.status === "running";
+            this.setBusy(this.recovering);
+            clear(this.notice, this.recovering ? h("p", { class: "muted dock-recovering" }, t("Still working"))
+              : saved.latest_turn?.error ? failure(saved.latest_turn.error) : null);
+            void this.refreshPersonal();
+          }
+        }, cause => clear(this.notice, failure(errorText(cause), () => this.recovery?.resume())));
+        this.recovery.accept(page);
         this.conversation = main.conversation;
         this.personalApprovals.open(main.conversation);
         // 工作台的首份快照可能先于历史到达；若还在读取，applyCounts 会把它送来。
@@ -312,14 +326,14 @@ export class MainDock {
 
   private async submit(): Promise<void> {
     const message = this.text.value;
-    if (!message.trim() || this.controller) return;
+    if (!message.trim() || this.busy) return;
     const origin = { requestedAt: Date.now(), page: this.host.focus() };
     const input = this.focusInput();
     const focus = input && buildFocus({ ...input, ...(input.id ? { label: input.label ?? this.titles.get(input.id) } : {}) });
     const personal = this.personalContext;
     await this.start();
-    if (!this.conversation) return;
-    const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message, workbench_passages: true, workbench_receipts: true,
+    if (!this.conversation || this.busy) return;
+    const request: AssistantChatRequest = { request_id: newRequestId("chat"), conversation: this.conversation, message, keep_running: true, workbench_passages: true, workbench_receipts: true,
       ...(focus ? { focus } : {}), ...personal };
     if (personal && personal === this.personalContext) {
       this.personalContext = undefined;
@@ -336,13 +350,16 @@ export class MainDock {
     this.messages.append(this.userBubble(message), block);
     this.scroller.scrollTop = this.scroller.scrollHeight;
     const controller = this.controller = new AbortController();
+    this.recovery?.begin(request.request_id, controller);
     this.setBusy(true);
+    let terminal = false;
     let streamed = "", started = false, noticesChanged = false;
     let reply = "";
     const tools = new Map<string, HTMLElement>();
     try {
       for await (const event of this.client.assistantEvents(request, controller.signal)) {
-        if (this.disposed) return;
+        if (this.disposed || controller.signal.aborted) return;
+        terminal = event.type === "error" || event.type === "result";
         const nearBottom = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 160;
         started = true;
         if (event.type === "token") { streamed += event.delta; content.innerHTML = renderMarkdown(streamed); }
@@ -393,15 +410,21 @@ export class MainDock {
         if (nearBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
       }
     } catch (cause) {
-      // 没有收到任何事件就失败：Hub 没有开始这一轮，把文字还给人。之后的中断不重发（ADR 0005）。
-      if (!started && !controller.signal.aborted) { this.text.value = message; this.text.dispatchEvent(new Event("input")); block.remove(); this.messages.lastElementChild?.remove(); }
-      clear(this.notice, h("div", { class: "notice" }, icon("alert"), h("span", {}, controller.signal.aborted
-        ? t("Stopped receiving. What was already done is saved in the conversation.") : errorText(cause))));
+      if (this.disposed || controller.signal.aborted) return;
+      // A lost first response does not tell us whether the Hub accepted the request.
+      if (!started && !this.text.value) {
+        this.text.value = message;
+        this.text.dispatchEvent(new Event("input"));
+        block.remove();
+        this.messages.lastElementChild?.remove();
+      }
+      clear(this.notice, failure(errorText(cause)));
     } finally {
       if (!this.disposed) hydrateResourceCards(content, this.client, this.host.navigate);
       content.classList.remove("streaming");
       if (!streamed && !content.childElementCount) content.remove();
       this.controller = undefined; this.setBusy(false);
+      this.recovery?.finish(controller, terminal);
       if (started && !this.disposed) this.choices.show(questionChoices(reply));
       if (started && !this.disposed) void this.refreshPersonal();
       if (noticesChanged && !this.disposed) this.host.refreshNotices();

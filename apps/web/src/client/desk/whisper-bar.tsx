@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
 import { X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
@@ -69,12 +70,49 @@ export function WhisperBar({
     ));
   }, [client, onConversationReady]);
 
-  useEffect(() => () => streamRef.current?.abort(), []);
+  const recovery = useRef<MainChatRecovery | undefined>(undefined);
+  const callbacks = useRef({ onChatUpdated, onCue, onLiveChange });
+  callbacks.current = { onChatUpdated, onCue, onLiveChange };
+  useEffect(() => {
+    let disposed = false;
+    const connect = () => {
+      if (disposed || recovery.current) return;
+      void ensureMain().then(conversation => {
+        if (disposed || recovery.current) return;
+        recovery.current = new MainChatRecovery(client, conversation, (page, recovered) => {
+          callbacks.current.onChatUpdated();
+          if (!recovered) return;
+          const running = page.latest_turn?.status === "running";
+          setBusy(running);
+          callbacks.current.onLiveChange(undefined);
+          const last = page.messages.at(-1);
+          const answer = last?.role === "assistant" ? last.content : "";
+          callbacks.current.onCue(running ? t("Still working") : page.latest_turn?.error ?? preview(answer));
+        }, error => callbacks.current.onCue(errorText(error)));
+        recovery.current.resume();
+      }).catch(() => { /* Retry on reconnect or next send. */ });
+    };
+    connect();
+    window.addEventListener("online", connect);
+    return () => {
+      disposed = true;
+      window.removeEventListener("online", connect);
+      recovery.current?.close();
+      recovery.current = undefined;
+      streamRef.current?.abort();
+    };
+  }, [client, ensureMain]);
+
+  function preview(text: string) {
+    const line = text.replace(/\s+/g, " ").trim();
+    return line.length > 180 ? line.slice(0, 180) + "…（点「长讨论 ↗」看全文）" : line;
+  }
+
 
   async function send(event: FormEvent) {
     event.preventDefault();
     const message = input.trim();
-    if (!message || streamRef.current) return;
+    if (!message || busy || streamRef.current) return;
     setInput("");
     const controller = new AbortController();
     const request_id = newRequestId("chat");
@@ -103,10 +141,12 @@ export function WhisperBar({
     onCue("正在思考…");
     onLiveChange({ question: message, text: "" });
     let acc = "";
+    let terminal = false;
 
     try {
       const conversation = await ensureMain();
       if (session.signal.aborted || controller.signal.aborted) return;
+      recovery.current?.begin(request_id, controller);
       for await (const ev of client.assistantEvents(
         {
           request_id,
@@ -114,19 +154,24 @@ export function WhisperBar({
           message,
           ...(scoped && { focus: scoped }),
           workbench_receipts: true,
+          ...(recovery.current && { keep_running: true as const }),
         },
         controller.signal,
         true,
       )) {
-        if (ev.type === "token") {
+        if (controller.signal.aborted) break;
+        if (ev.type === "result") {
+          terminal = true;
+          const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
+          if (last) onCue(preview(last.content));
+        } else if (ev.type === "token") {
           acc += ev.delta;
           onLiveChange({ question: message, text: acc });
-          // Show concise cue in the floating Jarvis pill (first ~160 chars)
-          const firstLine = acc.replace(/\s+/g, " ").trim();
-          onCue(firstLine.length > 180 ? firstLine.slice(0, 180) + "…（点「长讨论 ↗」看全文）" : firstLine);
+          onCue(preview(acc));
         } else if (ev.type === "notice") {
           onRefresh();
         } else if (ev.type === "error") {
+          terminal = true;
           onCue(ev.error);
         } else if (ev.type === "ui") {
           if (ev.action.action === "navigate") {
@@ -184,10 +229,11 @@ export function WhisperBar({
         }
       }
     } catch (cause) {
-      if (!session.signal.aborted) {
-        onCue(controller.signal.aborted ? "已停止生成。" : errorText(cause));
+      if (!session.signal.aborted && !controller.signal.aborted) {
+        onCue(errorText(cause));
       }
     } finally {
+      recovery.current?.finish(controller, terminal);
       onLiveChange(undefined);
       setBusy(false);
       streamRef.current = null;
@@ -279,7 +325,7 @@ export function WhisperBar({
         {busy ? (
           <button
             type="button"
-            onClick={() => streamRef.current?.abort()}
+            onClick={() => recovery.current ? void recovery.current.stop() : streamRef.current?.abort()}
             className="shrink-0 rounded-full bg-[var(--pd-crimson)] px-3.5 py-1.5 text-xs font-medium text-white"
           >
             {t("Stop")}

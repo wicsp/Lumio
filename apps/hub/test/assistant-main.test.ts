@@ -316,3 +316,75 @@ test("reading a task in the main conversation includes recent discussion and the
     });
   } finally { await f.close(); }
 });
+
+test("main chat survives a real reader disconnect, saves the final answer and never replays on reopen", async () => {
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const f = await fixture({ async complete(_, options) {
+    calls++;
+    options.token("partial");
+    await release.promise;
+    options.signal?.throwIfAborted();
+    options.token(" after disconnect");
+    return reply;
+  } });
+  try {
+    const { conversation } = AssistantMain.parse(await (await f.ensure()).json());
+    const input = { conversation, request_id: randomUUID(), message: "Continue in background", keep_running: true };
+    const path = `/v2/assistant/conversations/${conversation}/messages`;
+    const page = async () => AssistantMessagePage.parse(await (await f.api(path + "?include_latest_turn=1", "GET")).json());
+    const response = await f.chat(input, "application/x-ndjson");
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    await reader.cancel();
+    await Bun.sleep(40);
+    expect((await page()).latest_turn?.status).toBe("running");
+    expect(await (await f.api(path, "GET")).json()).not.toHaveProperty("latest_turn");
+    release.resolve();
+    let saved = await page();
+    for (let i = 0; i < 100 && saved.latest_turn?.status === "running"; i++) {
+      await Bun.sleep(10);
+      saved = await page();
+    }
+    expect(saved.latest_turn).toMatchObject({ request_id: input.request_id, status: "done" });
+    expect(saved.messages.map(m => m.content)).toEqual([input.message, reply.content]);
+    expect(AssistantChatResult.parse(await (await f.chat(input)).json()).turn.id).toBe(saved.latest_turn!.id);
+    expect(calls).toBe(1);
+    expect((await f.api(path + "?include_latest_turn=0", "GET")).status).toBe(400);
+    expect((await f.chat({ keep_running: true, message: "Missing conversation" })).status).toBe(400);
+    await f.restart();
+    expect((await page()).messages).toEqual(saved.messages);
+  } finally { release.resolve(); await f.close(); }
+});
+
+test("only the owner can explicitly stop the matching background request; stale stops are harmless", async () => {
+  const f = await fixture({ async complete(_, { signal, token }) {
+    token("waiting");
+    await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+    return reply;
+  } });
+  try {
+    const { conversation } = AssistantMain.parse(await (await f.ensure()).json());
+    const start = async () => {
+      const input = { conversation, request_id: randomUUID() };
+      const stream = await f.chat({ ...input, keep_running: true, message: "Wait for stop" }, "application/x-ndjson");
+      const reader = stream.body!.getReader();
+      await reader.read();
+      return { input, reader };
+    };
+    const stop = (input: object, token?: string) => f.api("/v2/assistant/chat/stop", "POST", input, token);
+    const first = await start();
+    expect((await stop(first.input, f.credential("agent", "agent").token)).status).toBe(403);
+    expect([403, 404]).toContain((await stop(first.input, f.credential("other").token)).status);
+    expect((await stop({ ...first.input, request_id: randomUUID() })).status).toBe(404);
+    expect((await stop({ ...first.input, extra: true })).status).toBe(400);
+    expect((await stop(first.input)).status).toBe(200);
+    while (!(await first.reader.read()).done) { /* terminal frame */ }
+    const second = await start();
+    expect(await (await stop(first.input)).json()).toMatchObject({ status: "cancelled" });
+    const page = await f.api(`/v2/assistant/conversations/${conversation}/messages?include_latest_turn=1`, "GET");
+    expect(AssistantMessagePage.parse(await page.json()).latest_turn).toMatchObject({ status: "running", request_id: second.input.request_id });
+    expect((await stop(second.input)).status).toBe(200);
+    while (!(await second.reader.read()).done) { /* terminal frame */ }
+  } finally { await f.close(); }
+});

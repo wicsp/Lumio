@@ -10,7 +10,7 @@ import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from 
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
 import { ExecutionTarget, ExecutionTargetListArgs } from "@lumio/schema";
-import { AssistantMessagePage, AssistantMessagePageQuery } from "@lumio/schema";
+import { AssistantChatStopRequest, AssistantTurn, AssistantMessagePage, AssistantMessagePageQuery } from "@lumio/schema";
 import { AssistantConversationDeleteRequest, KnowledgeDeleteRequest, TrashListArgs, TrashListResult, TrashPurgeRequest, TrashPurgeResult, TrashRestoreRequest, TrashRestoreResult, TrashResult } from "@lumio/schema";
 import { PushSubscriptionInput, PushDevice, PushDeviceUpdate, PushPublicKey, PushTestResult } from "@lumio/schema";
 import { AgentInfo, AgentTokenIssued, AgentTokenRequest, AgentRevokeRequest, ClientInvite, ClientInviteRequest, ClientJoin, ClientJoinRequest, RuntimeInvite, RuntimeInviteRequest } from "@lumio/schema";
@@ -333,6 +333,9 @@ export function createClient(options: { url: string; token?: string; language?: 
     deskContextInspector(conversation?: string, limit = 12) {
       return request("/v2/desk/context-inspector", { ...(conversation ? { conversation } : {}), limit: String(limit) }, ContextInspectorResponse);
     },
+    stopAssistantChat(input: AssistantChatStopRequest) {
+      return request("/v2/assistant/chat/stop", {}, AssistantTurn, validate(AssistantChatStopRequest, input));
+    },
     assistantChat(input: AssistantChatRequest) { return request("/v2/assistant/chat", {}, AssistantChatResult, validate(AssistantChatRequest, input), undefined, undefined, { "X-Lumio-Personal-Receipts": "1" }); },
     conversations() { return request("/v2/assistant/conversations", {}, AssistantConversation.array()); },
     recordPresentation(id: string, receipt: WorkbenchReceipt) {
@@ -341,9 +344,10 @@ export function createClient(options: { url: string; token?: string; language?: 
     conversationEvaluation(id: string, withPresentations = false) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}/evaluation`, withPresentations ? { presentations: "1" } : {}, AssistantEvaluation); },
     conversation(id: string) { return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}`, {}, AssistantConversationDetail); },
     conversationMessages(id: string, query: AssistantMessagePageQuery = {}) {
-      const { limit, before } = validate(AssistantMessagePageQuery, query);
+      const { limit, before, include_latest_turn } = validate(AssistantMessagePageQuery, query);
       return request(`/v2/assistant/conversations/${validate(idOf("conv"), id)}/messages`, {
         ...(limit === undefined ? {} : { limit: String(limit) }), ...(before ? { before } : {}),
+        ...(include_latest_turn ? { include_latest_turn: "1" } : {}),
       }, AssistantMessagePage);
     },
     async *assistantEvents(input: AssistantChatRequest, signal?: AbortSignal, progress = false): AsyncGenerator<AssistantEvent> {

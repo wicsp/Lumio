@@ -190,10 +190,17 @@ export const AssistantMemoryCommandResult = z.discriminatedUnion("kind", [
 // ───────────────────────── 命令与查询 ─────────────────────────
 
 /** 发起一轮对话（可以是新对话或继续已有对话）。 */
+export const AssistantChatStopRequest = z.strictObject({
+  conversation: idOf("conv"),
+  request_id: RequestId.describe("要停止的主对话原请求"),
+});
+export type AssistantChatStopRequest = z.infer<typeof AssistantChatStopRequest>;
+
 export const AssistantChatRequest = z.strictObject({
   request_id: RequestId,
   conversation: idOf("conv").optional().describe("缺省时创建新对话"),
   message: z.string().min(1).describe("用户输入"),
+  keep_running: z.literal(true).optional().describe("内置主对话在 HTTP 断开后继续执行"),
   workbench_receipts: z.literal(true).optional(),
   workbench_passages: z.literal(true).optional().describe("本客户端支持带版本与行号的证据面板"),
   profile: idOf("aip").optional(),
@@ -205,7 +212,8 @@ export const AssistantChatRequest = z.strictObject({
   journal_range: PersonalDateRange.optional().describe("所选生活日志范围仅授权本轮"),
   personal_edit: PersonalEditTarget.optional().describe("用户为本轮选定的个人日程或待办修改目标"),
   record_idea: z.literal(true).optional().describe("长按口述，先保存人写的 Idea，再由助手判断是否回答（ADR 0074）"),
-}).refine(v => v.focus === undefined || v.glance === undefined, { message: "focus 与 glance 不能同时出现", path: ["glance"] })
+}).refine(v => !v.keep_running || !!v.conversation, { path: ["conversation"] })
+  .refine(v => v.focus === undefined || v.glance === undefined, { message: "focus 与 glance 不能同时出现", path: ["glance"] })
   .refine(v => !v.capture || (!!v.glance && !v.record_idea), { message: "已收藏的所见需要相应的 glance", path: ["capture"] })
   .refine(v => !v.record_idea || (!!v.conversation && !!v.glance && v.message.length <= 50_000), {
     message: "语音想法需要主对话、所见和不超过 5 万字符的转录", path: ["record_idea"],
@@ -223,8 +231,10 @@ export const ASSISTANT_MESSAGE_PAGE_SIZE = 40;
 export const AssistantMessagePageQuery = z.strictObject({
   limit: z.number().int().min(1).max(ASSISTANT_MESSAGE_PAGE_SIZE).optional(),
   before: idOf("amsg").optional(),
-});
+  include_latest_turn: z.literal(true).optional(),
+}).refine(v => !v.before || !v.include_latest_turn, { path: ["include_latest_turn"] });
 export const AssistantMessagePage = z.strictObject({
+  latest_turn: AssistantTurn.optional(),
   messages: z.array(z.strictObject({
     id: idOf("amsg"),
     role: z.enum(["user", "assistant"]),
