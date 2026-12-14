@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { WorkTask } from "@lumio/schema";
-import { Home, Plus } from "lucide-react";
+import type { DeskBrief, WorkTask } from "@lumio/schema";
+import { Home, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand, workPatchCommand } from "../commands.ts";
 import { dueLabel } from "../format.ts";
@@ -37,11 +37,34 @@ export function SummarySheet({
   const [savingGoal, setSavingGoal] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [creatingTask, setCreatingTask] = useState(false);
+  const [brief, setBrief] = useState<DeskBrief>();
+  const [refreshingBrief, setRefreshingBrief] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     setGoalDraft(desk.project?.goal ?? "");
   }, [desk.project?.id, desk.project?.goal]);
+
+  useEffect(() => {
+    let active = true;
+    void session.client.deskBrief(desk.id).then(res => {
+      if (active) setBrief(res);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [desk.id, session]);
+
+  async function refreshBrief() {
+    if (refreshingBrief) return;
+    setRefreshingBrief(true);
+    try {
+      const updated = await session.client.refreshDeskBrief(desk.id);
+      setBrief(updated);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setRefreshingBrief(false);
+    }
+  }
 
   const deskTasks = desk.project
     ? tasks.filter(task => task.project === desk.project!.id && task.outcome === "open")
@@ -152,6 +175,35 @@ export function SummarySheet({
           </span>
         )}
       </div>
+
+      {/* L2 Dynamic Working Memory Card ("上次停在这里") */}
+      {brief && (
+        <div className="mb-5 rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--pd-accent)]">
+              <Sparkles className="h-3 w-3" />
+              工作记忆 · {brief.evaluator === "model" ? "小模型摘要" : "实时汇总"}
+            </span>
+            <button
+              type="button"
+              disabled={refreshingBrief}
+              onClick={() => void refreshBrief()}
+              title="用轻量摘要模型刷新本桌工作记忆"
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)] disabled:opacity-45"
+            >
+              <RefreshCw className={`h-3 w-3 ${refreshingBrief ? "animate-spin" : ""}`} />
+              刷新
+            </button>
+          </div>
+          <p className="text-[12px] leading-relaxed text-[var(--pd-ink)]">{brief.summary}</p>
+          {brief.recent_changes && (
+            <p className="text-[11.5px] leading-relaxed text-[var(--pd-ink-2)]">{brief.recent_changes}</p>
+          )}
+          {brief.suggested_next && (
+            <p className="text-[11.5px] font-medium text-[var(--pd-sage)]">→ {brief.suggested_next}</p>
+          )}
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="mb-4 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">

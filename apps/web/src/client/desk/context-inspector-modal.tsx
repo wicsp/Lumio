@@ -1,0 +1,328 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ContextBlockSource, ContextCacheZone, ContextInspectorEntry } from "@lumio/schema";
+import { ChevronDown, ChevronRight, Layers, RefreshCw, X } from "lucide-react";
+import { errorText, type Session } from "../api.ts";
+import { ago } from "../format.ts";
+
+const SOURCE_LABELS: Record<ContextBlockSource, string> = {
+  tools: "Tool Schema",
+  system: "System 静态指令",
+  memory: "用户显式记忆",
+  l0_desk: "L0 桌面索引",
+  l2_brief: "L2 工作记忆",
+  focus: "焦点 / 划线 / 视口",
+  history: "历史对话",
+  tool_result: "L1 工具返回",
+  user: "本轮提问",
+};
+
+const ZONE_META: Record<ContextCacheZone, { label: string; color: string; bg: string }> = {
+  stable_prefix: { label: "稳定前缀 · 可缓存", color: "var(--pd-sage)", bg: "var(--pd-sage-soft)" },
+  append_history: { label: "追加历史 · 渐进缓存", color: "var(--pd-accent)", bg: "var(--pd-accent-soft)" },
+  dynamic_tail: { label: "本轮动态 · 尾部注入", color: "var(--pd-ochre)", bg: "var(--pd-ochre-soft)" },
+};
+
+export function ContextInspectorModal({
+  open,
+  onClose,
+  session,
+  conversationId,
+}: {
+  open: boolean;
+  onClose(): void;
+  session: Session;
+  conversationId?: string;
+}) {
+  const [entries, setEntries] = useState<ContextInspectorEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [zoneFilter, setZoneFilter] = useState<"all" | ContextCacheZone>("all");
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(["tail:l0_desk", "tail:l2_brief", "tail:focus"]));
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await session.client.deskContextInspector(conversationId, 16);
+      setEntries(res.entries);
+      setSelectedIdx(0);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, [session, conversationId]);
+
+  useEffect(() => {
+    if (open) void load();
+  }, [open, load]);
+
+  const active = entries[selectedIdx];
+
+  const zoneTotals = useMemo(() => {
+    const totals: Record<ContextCacheZone, number> = { stable_prefix: 0, append_history: 0, dynamic_tail: 0 };
+    if (!active) return totals;
+    for (const block of active.blocks) {
+      totals[block.cache_zone] += block.tokens;
+    }
+    return totals;
+  }, [active]);
+
+  const filteredBlocks = useMemo(() => {
+    if (!active) return [];
+    if (zoneFilter === "all") return active.blocks;
+    return active.blocks.filter(b => b.cache_zone === zoneFilter);
+  }, [active, zoneFilter]);
+
+  function toggleBlock(id: string) {
+    setExpandedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/25 backdrop-blur-[4px]"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div
+        role="dialog"
+        aria-label="AI 上下文与前缀缓存透视"
+        className="w-full max-w-[1040px] h-[min(82vh,760px)] flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
+      >
+        {/* Header */}
+        <header className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--pd-edge)] bg-[var(--pd-summary)]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Layers className="h-4 w-4 text-[var(--pd-accent)] shrink-0" />
+            <h2 className="pd-serif text-[16px] font-bold text-[var(--pd-ink)] truncate">
+              AI 上下文透视 · Token 构成与前缀缓存命中
+            </h2>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void load()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] disabled:opacity-45"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              刷新
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭"
+              className="rounded-lg p-1 text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {error && (
+          <p role="alert" className="mx-5 mt-3 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
+            {error}
+          </p>
+        )}
+
+        {loading && entries.length === 0 ? (
+          <div className="flex-1 flex items-center justify-center text-sm text-[var(--pd-ink-3)]">
+            正在读取最近轮次的上下文快照…
+          </div>
+        ) : entries.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center">
+            <p className="text-sm font-medium text-[var(--pd-ink)]">还没有可透视的对话轮次</p>
+            <p className="text-xs text-[var(--pd-ink-3)]">在底部对讲条发出一句话后，这里会展示发给模型的每一块上下文、来源、Token 数与缓存命中率。</p>
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr]">
+            {/* Left Turn/Step List */}
+            <aside className="border-b md:border-b-0 md:border-r border-[var(--pd-edge)] bg-[var(--pd-back)]/60 overflow-y-auto p-2.5 space-y-1.5">
+              <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-[var(--pd-ink-3)]">
+                最近请求快照（{entries.length}）
+              </div>
+              {entries.map((entry, idx) => {
+                const selected = idx === selectedIdx;
+                const pct = Math.round(entry.estimated_cache_hit_rate * 100);
+                return (
+                  <button
+                    key={`${entry.turn}:${entry.step}`}
+                    type="button"
+                    onClick={() => setSelectedIdx(idx)}
+                    className={`w-full text-left rounded-xl border px-3 py-2 transition-colors space-y-1 ${
+                      selected
+                        ? "border-[var(--pd-accent)]/50 bg-[var(--pd-paper)] shadow-xs"
+                        : "border-transparent hover:bg-[var(--pd-paper)]/70"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="pd-mono text-[var(--pd-ink-3)]">
+                        Step {entry.step} · {ago(entry.created)}
+                      </span>
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          background: entry.prefix_matched ? "var(--pd-sage-soft)" : "var(--pd-ochre-soft)",
+                          color: entry.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)",
+                        }}
+                      >
+                        缓存 {pct}%
+                      </span>
+                    </div>
+                    <div className="truncate text-xs font-medium text-[var(--pd-ink)]">
+                      {entry.user_preview}
+                    </div>
+                    <div className="flex items-center justify-between text-[10.5px] text-[var(--pd-ink-3)]">
+                      <span>{entry.total_tokens.toLocaleString()} tok</span>
+                      {entry.model && <span className="truncate max-w-[110px] pd-mono">{entry.model}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </aside>
+
+            {/* Right Inspector Details */}
+            {active && (
+              <div className="min-h-0 overflow-y-auto p-5 space-y-5">
+                {/* KPI Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+                    <div className="text-[11px] text-[var(--pd-ink-3)]">本轮总 Token（估算）</div>
+                    <div className="mt-0.5 text-lg font-bold text-[var(--pd-ink)]">
+                      {active.total_tokens.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+                    <div className="text-[11px] text-[var(--pd-ink-3)]">稳定前缀 Token</div>
+                    <div className="mt-0.5 text-lg font-bold text-[var(--pd-sage)]">
+                      {active.stable_prefix_tokens.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+                    <div className="text-[11px] text-[var(--pd-ink-3)]">预估缓存命中率</div>
+                    <div
+                      className="mt-0.5 text-lg font-bold"
+                      style={{ color: active.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)" }}
+                    >
+                      {Math.round(active.estimated_cache_hit_rate * 100)}%
+                    </div>
+                    <div className="text-[10px] pd-mono text-[var(--pd-ink-3)]">
+                      {active.prefix_matched ? "✓ 前缀一致" : "○ 首次/变化"} · #{active.prefix_hash}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+                    <div className="text-[11px] text-[var(--pd-ink-3)]">本轮动态尾部</div>
+                    <div className="mt-0.5 text-lg font-bold text-[var(--pd-ochre)]">
+                      {zoneTotals.dynamic_tail.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Visual Stacked Token Bar */}
+                <div className="space-y-2">
+                  <div className="h-3 w-full rounded-full overflow-hidden flex bg-[var(--pd-back)] border border-[var(--pd-edge)]">
+                    {(["stable_prefix", "append_history", "dynamic_tail"] as const).map(zone => {
+                      const pct = active.total_tokens > 0 ? (zoneTotals[zone] / active.total_tokens) * 100 : 0;
+                      if (pct <= 0) return null;
+                      return (
+                        <div
+                          key={zone}
+                          title={`${ZONE_META[zone].label}: ${zoneTotals[zone]} tok (${Math.round(pct)}%)`}
+                          style={{ width: `${pct}%`, background: ZONE_META[zone].color }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3">
+                      {(["stable_prefix", "append_history", "dynamic_tail"] as const).map(zone => (
+                        <span key={zone} className="inline-flex items-center gap-1.5 text-[var(--pd-ink-2)]">
+                          <span className="h-2 w-2 rounded-full" style={{ background: ZONE_META[zone].color }} />
+                          {ZONE_META[zone].label}: <strong>{zoneTotals[zone]}</strong>
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(["all", "stable_prefix", "append_history", "dynamic_tail"] as const).map(f => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setZoneFilter(f)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                            zoneFilter === f
+                              ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]"
+                              : "text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)]"
+                          }`}
+                        >
+                          {f === "all" ? "全部" : f === "stable_prefix" ? "前缀" : f === "append_history" ? "历史" : "动态"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Expandable Context Blocks */}
+                <div className="space-y-2">
+                  {filteredBlocks.map(block => {
+                    const isOpen = expandedIds.has(block.id);
+                    const zone = ZONE_META[block.cache_zone];
+                    const share = active.total_tokens > 0 ? Math.round((block.tokens / active.total_tokens) * 100) : 0;
+                    return (
+                      <div
+                        key={block.id}
+                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleBlock(block.id)}
+                          className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--pd-back)]/60 transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
+                            )}
+                            <span className="truncate text-[13px] font-medium text-[var(--pd-ink)]">
+                              {block.label}
+                            </span>
+                            <span className="shrink-0 rounded bg-[var(--pd-back)] px-1.5 py-0.5 text-[10.5px] text-[var(--pd-ink-2)]">
+                              {SOURCE_LABELS[block.source]}
+                            </span>
+                            <span
+                              className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                              style={{ background: zone.bg, color: zone.color }}
+                            >
+                              {zone.label}
+                            </span>
+                          </div>
+                          <div className="shrink-0 flex items-center gap-2 pd-mono text-[11.5px] text-[var(--pd-ink-2)]">
+                            <strong>{block.tokens.toLocaleString()} tok</strong>
+                            <span className="text-[var(--pd-ink-3)]">({share}%)</span>
+                          </div>
+                        </button>
+                        {isOpen && (
+                          <div className="border-t border-[var(--pd-edge)] bg-[var(--pd-back)]/70 p-3">
+                            <pre className="max-h-[280px] overflow-auto whitespace-pre-wrap break-words pd-mono text-[11.5px] leading-relaxed text-[var(--pd-ink)]">
+                              {block.content}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

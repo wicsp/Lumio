@@ -6,6 +6,7 @@ import {
 import type { AssistantMainConversations } from "./assistant-main.ts";
 import type { SqliteAssistantStore, SqliteRoutineStore, SqliteWorkStore } from "@lumio/storage";
 import type { Capabilities } from "./capabilities.ts";
+import type { DeskStore } from "./desk-store.ts";
 import type { Notices } from "./notices.ts";
 import type { ConversationSource, Resources } from "./resources.ts";
 import type { HubStore, Identity } from "./store.ts";
@@ -13,6 +14,7 @@ import type { HubStore, Identity } from "./store.ts";
 interface Modules {
   assistantStore: SqliteAssistantStore;
   capabilities: Capabilities;
+  deskStore: DeskStore;
   resources: Resources;
   routineStore: SqliteRoutineStore;
   workStore: SqliteWorkStore;
@@ -226,5 +228,28 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
           neighbors: [...origins.map(id => neighbor("Source", id)), ...links] };
       }
     }
+  }
+
+  async deskContext(owner: string) {
+    const state = this.modules.deskStore.get(owner);
+    const activeDeskId = state.active_desk || "free";
+    const papers = (state.desks[activeDeskId] ?? []).map((p, idx) => ({
+      slot: `primary_${idx + 1}`,
+      kind: p.kind,
+      id: p.id,
+      ...(p.title ? { title: p.title } : {}),
+    }));
+    const project = activeDeskId !== "free"
+      ? this.modules.workStore.projects().find(p => p.id === activeDeskId)
+      : undefined;
+    const brief = this.modules.deskStore.getBrief(owner, activeDeskId);
+    return {
+      desk_index: {
+        active_desk: activeDeskId,
+        ...(project ? { project: { id: project.id, title: project.title, goal: project.goal ?? "" } } : {}),
+        papers,
+      },
+      ...(brief ? { desk_brief: brief } : {}),
+    };
   }
 }

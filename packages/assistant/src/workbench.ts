@@ -30,6 +30,8 @@ export interface AssistantWorkbenchContext {
   pendingNotices?(owner: string, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<readonly ResourceSummary[]>;
   /** Projects an authorized read result for chained recall. Related resources must contain only IDs and summaries. */
   expandReadResult?(tool: string, args: Record<string, unknown>, result: unknown, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<unknown>;
+  /** Progressive L0 desk index + L2 pre-computed project brief (ADR 0105). Never includes full document bodies. */
+  deskContext?(owner: string, actor: string, signal: AbortSignal): Promise<{ desk_index?: unknown; desk_brief?: unknown } | undefined>;
 }
 
 export interface AssistantFragmentSource {
