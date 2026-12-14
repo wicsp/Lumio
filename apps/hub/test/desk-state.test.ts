@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { ContextInspectorResponse, DeskBrief, DeskState, PaperAnnotation, WorkbenchAction } from "@lumio/schema";
 import { inspectConversationContext } from "../src/context-inspector.ts";
-import { buildHeuristicBrief } from "../src/desk-brief.ts";
+import { buildHeuristicBrief, scopeDeskBrief, type DeskBriefInputs } from "../src/desk-brief.ts";
 import { DeskStore } from "../src/desk-store.ts";
 import { routeInboxIntent } from "../src/inbox-intent.ts";
 
@@ -142,7 +142,7 @@ test("routeInboxIntent classifies task/reference/idea and supports pluggable cus
   expect(customRoute.intent).toBe("idea");
 });
 
-test("DeskBrief caches L2 working memory and ContextInspector measures stable prefix cache hits", () => {
+test("DeskBrief caches L2 working memory and ContextInspector estimates comparable prefix size", () => {
   const db = setupDb();
   const store = new DeskStore(db);
   const alice = "act_01J00000000000000000000001";
@@ -154,6 +154,9 @@ test("DeskBrief caches L2 working memory and ContextInspector measures stable pr
   });
   expect(DeskBrief.parse(store.putBrief(alice, brief)).desk_id).toBe("free");
   expect(store.getBrief(alice, "free")?.summary).toContain("Attention Paper");
+
+  expect(store.getBrief(alice, "free", "changed")).toBeUndefined();
+  expect(new DeskStore(db).getBrief(alice, "free")).toBeUndefined();
 
   // Seed two consecutive turns sharing the same static system prefix + tools
   db.exec(`
@@ -205,12 +208,36 @@ test("DeskBrief caches L2 working memory and ContextInspector measures stable pr
 
   const inspected = ContextInspectorResponse.parse(inspectConversationContext(db, alice, convId, 10));
   expect(inspected.entries).toHaveLength(2);
-  // Latest entry (turn 2) matches turn 1's static prefix hash and achieves positive cache hit rate!
+  // Latest entry (turn 2) matches turn 1's static prefix hash without counting the system message twice!
   const latest = inspected.entries[0]!;
+  expect(latest.matched_prefix_tokens).toBe(latest.stable_prefix_tokens);
+  expect(latest.blocks.find(b => b.source === "tools")?.content).toContain("input_schema");
   expect(latest.prefix_matched).toBe(true);
-  expect(latest.estimated_cache_hit_rate).toBeGreaterThan(0.2);
+  expect(latest.estimated_cache_hit_rate).toBe(Number((latest.stable_prefix_tokens / latest.total_tokens).toFixed(3)));
   expect(latest.blocks.some(b => b.source === "l0_desk")).toBe(true);
   expect(latest.blocks.some(b => b.source === "l2_brief")).toBe(true);
+  db.query("UPDATE assistant_contexts SET request = ? WHERE turn = ?")
+    .run(JSON.stringify({ ...req2, model: "another-model" }), latest.turn);
+  expect(inspectConversationContext(db, alice, convId, 10).entries[0]?.matched_prefix_tokens).toBe(0);
 
   db.close();
+});
+
+test("desk brief isolates project snapshots and sorts by finish before limiting", () => {
+  const run = (day: number, task: string, project?: string | null) => ({
+    project, spec: { id: String(day), source: { task }, created: "2026-11-01T00:00:00Z" },
+    status: "done", result: { finished: new Date(Date.UTC(2026, 11, day)).toISOString() },
+  });
+  const inputs = {
+    project: { id: "a" }, papers: [],
+    tasks: [{ id: "ta", project: "a" }, { id: "tb", project: "b" }, { id: "tc" }],
+    jobs: [1, 4, 2, 5, 6, 3].map(day => run(day, "ta")).concat([
+      run(7, "tb", "a"), run(8, "ta", "b"), run(9, "tc"), run(10, "unknown"), run(11, "ta", null),
+    ]),
+  } as unknown as DeskBriefInputs;
+  const scoped = scopeDeskBrief("a", inputs);
+  expect(scoped.jobs.map(j => j.spec.id)).toEqual(["7", "6", "5", "4", "3"]);
+  expect(scoped.tasks.map(t => t.id)).toEqual(["ta"]);
+  expect(scopeDeskBrief("free", { ...inputs, project: undefined }).jobs.map(j => j.spec.id)).toEqual(["11", "9"]);
+  expect(() => scopeDeskBrief("b", inputs)).toThrow();
 });

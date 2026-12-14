@@ -210,7 +210,13 @@ export class DeskStore {
     return res.changes > 0;
   }
 
-  getBrief(owner: string, deskId: string): DeskBrief | undefined {
+  // Pre-fix rows may contain other projects. Only reuse summaries verified
+  // against scoped inputs in this Hub process. No change to the on-disk schema.
+  private readonly briefInputs = new Map<string, string>();
+
+  getBrief(owner: string, deskId: string, fingerprint?: string): DeskBrief | undefined {
+    const key = this.briefInputs.get(JSON.stringify([owner, deskId]));
+    if (key === undefined || (fingerprint !== undefined && key !== fingerprint)) return undefined;
     const row = this.db
       .query<
         { desk_id: string; summary: string; recent_changes: string; suggested_next: string; evaluator: string; updated: string },
@@ -222,7 +228,7 @@ export class DeskStore {
     return parsed.success ? parsed.data : undefined;
   }
 
-  putBrief(owner: string, brief: DeskBrief): DeskBrief {
+  putBrief(owner: string, brief: DeskBrief, fingerprint = ""): DeskBrief {
     const valid = DeskBrief.parse(brief);
     this.db
       .query(
@@ -236,6 +242,7 @@ export class DeskStore {
            updated = excluded.updated`,
       )
       .run(owner, valid.desk_id, valid.summary, valid.recent_changes, valid.suggested_next, valid.evaluator, valid.updated);
+    this.briefInputs.set(JSON.stringify([owner, valid.desk_id]), fingerprint);
     return valid;
   }
 }
