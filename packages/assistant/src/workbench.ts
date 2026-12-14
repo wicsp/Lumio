@@ -366,6 +366,15 @@ export class WorkbenchResources {
     }
     if (titled.length) return { anchors: [], focus: safeFocus, clarify: true };
     const preferFocus = focusChanged || !previous.length;
+    // A single auxiliary selection beside a primary paper is a comparison
+    // target. It must not silently become the primary topic on an ordinary turn.
+    if (primary && focus?.selected.length === 1 && focus.selected[0]?.label === "Right reference" && focus.selected[0].id !== primary.id) {
+      const reference = selected[0];
+      if (requestsMultiple.test(message) || /\b(?:on the right|right(?:[- ]hand)? (?:paper|side|reference|document))\b|右[侧边面]|右[文图]/iu.test(message)) {
+        return { anchors: reference ? [primary, reference] : [], focus: safeFocus, clarify: !reference };
+      }
+      if (preferFocus) return { anchors: [primary], focus: safeFocus, clarify: false };
+    }
     if (preferFocus && focus?.selected.length) {
       const ambiguous = !selectedVisible || selected.length > budgets.anchors || (selected.length > 1 && !requestsMultiple.test(message));
       return { anchors: ambiguous ? [] : selected, focus: safeFocus, clarify: ambiguous };

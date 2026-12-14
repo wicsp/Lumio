@@ -34,11 +34,13 @@ test("compactToolSchema strips non-semantic JSON Schema boilerplate without drop
   }) as Record<string, unknown>;
 
   expect(compacted.$schema).toBeUndefined();
-  expect(compacted.additionalProperties).toBeUndefined();
+  expect(compacted.additionalProperties).toBe(false);
   expect(compacted.required).toEqual(["id"]);
   const props = compacted.properties as Record<string, Record<string, unknown>>;
   expect(props.id?.type).toBe("string");
-  expect(props.id?.pattern).toBeUndefined();
+  expect(props.id).toEqual({ type: "string", pattern: "^pap_[0-9A-Z]{26}$", minLength: 10, maxLength: 50 });
+  const schema = { properties: { format: { type: "string", description: "x".repeat(150) }, pattern: { type: "string" } } };
+  expect(compactToolSchema(schema)).toEqual(schema);
 });
 
 test("prepareDisclosedTools keeps core tools fixed and exposes deferred tools via tools__list and tools__invoke", async () => {
