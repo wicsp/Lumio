@@ -584,18 +584,28 @@ export class AssistantService {
           const result = this.result(state, owner); emit({ type: "result", turn: state.id, messages: result.messages }); return result;
         }
         if (response.tool_calls.length > 16) throw new AssistantError("INVALID", { key: "index.too_many_tool_calls_requested_in_this_turn", args: [] });
-        const calls = response.tool_calls.map((call) => AssistantToolCall.parse({ id: this.context.id("tool"), turn: state.id,
-          name: call.name, args: call.args, capability: tools.find(tool => tool.spec.name === call.name)?.capability, status: "prepared", created: this.time() }));
+        // Resolve the wrapper before recording a call. Privacy, change receipts and
+        // uncertain write handling must follow the actual tool, including in a batch.
+        const lookup = (name: string) => name === "tools__invoke" ? undefined : activeTools.find(tool => tool.spec.name === name);
+        const calls = response.tool_calls.map(({ name, args }) => {
+          if (name === "tools__invoke" && deferredDomains.length && rawActiveTools.some(tool => tool.spec.name === args.name)
+              && (args.args === undefined || (args.args !== null && typeof args.args === "object" && !Array.isArray(args.args)))) {
+            name = String(args.name);
+            args = (args.args ?? {}) as Record<string, unknown>;
+          }
+          return AssistantToolCall.parse({ id: this.context.id("tool"), turn: state.id,
+            name, args, capability: lookup(name)?.capability, status: "prepared", created: this.time() });
+        });
         const recorded = (call: AssistantToolCall): AssistantToolCall => {
-          const tool = tools.find(tool => tool.spec.name === call.name);
+          const tool = lookup(call.name);
           return ownerPrivate || tool?.ownerPrivate ? { ...call, args: {}, result: undefined, private_read: true }
             : tool?.transient ? { ...call, args: {}, result: undefined } : call;
         };
         this.store.transaction(() => { for (const call of calls) this.store.putCall(recorded(call)); });
-        messages.push({ role: "assistant", content: response.content,continuation:response.continuation, tool_calls: calls.map((call) => ({ id: call.id, name: call.name, args: call.args })) });
+        messages.push({ role: "assistant", content: response.content,continuation:response.continuation, tool_calls: response.tool_calls.map(({ name, args }, i) => ({ id: calls[i]!.id, name, args })) });
         for (let call of calls) {
           signal.throwIfAborted();
-          const tool = tools.find((value) => value.spec.name === call.name);
+          const tool = lookup(call.name);
           call = { ...call, status: "running" }; this.store.putCall(recorded(call)); emit({ type: "tool", turn: state.id, tool: recorded(call) });
           let result: unknown;
           try {

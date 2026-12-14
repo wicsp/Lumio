@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AssistantConversation, AssistantModelRequest, WorkCommandResult, toolName, type AssistantModelResponse, type ResourceRef } from "@lumio/schema";
+import { AssistantConversation, AssistantModelRequest, WorkCommandResult, WorkProjectUpdate, toolName, type AssistantModelResponse, type ResourceRef } from "@lumio/schema";
 import { AssistantService, type AssistantContext, type AssistantModel, type AssistantTool } from "../src/index.ts";
 import { memoryStore } from "./memory-store.ts";
 
@@ -300,4 +300,54 @@ test("a host can use the regular tools in a saved voice turn and still suppress 
   expect(thought.messages.map(message => message.role)).toEqual(["user"]);
   expect(saved).toBe(2);
   expect(writes).toBe(1);
+});
+
+const extraTools = () => Array.from({ length: 17 }, (_, i) =>
+  tool(`fixture_${i}`, "read", async () => ({})));
+
+test("main chat discovers and invokes a project update with the real capability and original model call", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const args = WorkProjectUpdate.shape.args.parse({ project: "prj_00000000000000000000000001", expected_revision: 4, patch: { title: "Reading" } });
+  const writes: unknown[] = [];
+  const name = "work__project__update";
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    if (inputs.length === 1) return call("tools__list", { domain: "work_admin" });
+    if (inputs.length === 2) return call("tools__invoke", { name, args });
+    return reply("Updated");
+  } }, [...extraTools(), {
+    ...tool(name, "write", async value => { writes.push(WorkProjectUpdate.shape.args.parse(value)); return { revision: 5 }; }),
+    capability: "work.project.update",
+  }]);
+  const result = await f.chat("Rename the project");
+  expect(result.turn.status).toBe("done");
+  expect(inputs[0]!.tools.map(spec => spec.name)).not.toContain(name);
+  expect(JSON.parse(inputs[1]!.messages.at(-1)!.content).tools).toMatchObject([{ name }]);
+  expect(inputs[2]!.messages.at(-2)?.tool_calls?.[0]).toMatchObject({ name: "tools__invoke", args: { name, args } });
+  expect(JSON.parse(inputs[2]!.messages.at(-1)!.content)).toEqual({ revision: 5 });
+  expect(writes).toEqual([args]);
+  expect(f.store.calls(result.turn.id)).toMatchObject([
+    { name: "tools__list", status: "succeeded" },
+    { name, args, capability: "work.project.update", status: "succeeded" },
+  ]);
+});
+
+test("indirect private reads stay redacted and cannot unlock a later write", async () => {
+  let step = 0, writes = 0;
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(input);
+    if (++step === 1) return call("tools__invoke", { name: "personal__read", args: { key: "synthetic" } });
+    if (step === 2) return call("tools__invoke", { name: "work__project__update", args: {} });
+    return reply("Finished");
+  } }, [...extraTools(), { ...tool("personal__read", "read", async () => ({ secret: "fixture" })), ownerPrivate: true },
+    tool("work__project__update", "write", async () => { writes++; return {}; })]);
+  const result = await f.chat("Check my schedule");
+  expect(inputs[1]!.tools.map(t => t.name)).toEqual(["personal__read"]);
+  expect(writes).toBe(0);
+  expect(f.store.calls(result.turn.id)).toMatchObject([
+    { name: "personal__read", status: "succeeded", args: {}, result: undefined, private_read: true },
+    { status: "failed" },
+  ]);
+  expect(result.messages.some(message => message.content.includes("secret"))).toBe(false);
 });
