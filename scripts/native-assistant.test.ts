@@ -111,7 +111,7 @@ async function fixture(options: {
     const close = async () => { await manager.stop(); await accounts?.stop(); channel = undefined; abort?.abort(); await reading; await hub.stop(); store.close(); await rm(root, { recursive: true, force: true }); };
     return { root, local, hub, client, profile, connection, create, close, store, manager, accounts, url, owner, connect };
 }
-test.each(["0.166.0", "0.169.0"])("Codex %s quota is negotiated, read without a chat and cleared at logout", async codexVersion => {
+test.each(["0.166.0", "0.169.0", "0.177.1"])("Codex %s quota is negotiated, read without a chat and cleared at logout", async codexVersion => {
     const f = await fixture({ connectionAuth: true, connectionUsage: true, codexVersion });
     try {
         const id = f.connection.id;
