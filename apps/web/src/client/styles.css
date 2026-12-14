@@ -1887,6 +1887,7 @@ button.inbox-title:hover { text-decoration: underline; }
 .dock-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px; }
 .dock-messages { display: flex; flex-direction: column; gap: 16px; padding: 0; }
 .dock-reply { display: flex; flex-direction: column; gap: 8px; }
+.dock-recovering { margin: 0; padding: 4px 16px; font-size: var(--fs-sm); }
 .dock-empty { font-size: var(--fs-sm); }
 .dock-composer { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 16px; }
 .dock-input { display: flex; align-items: flex-end; gap: 8px; }

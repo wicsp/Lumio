@@ -274,6 +274,12 @@ export class SqliteAssistantStore implements AssistantStore {
         AND NOT EXISTS (SELECT 1 FROM assistant_trash WHERE id=assistant_fragments.conversation)
     `).run(summary, fragment.firstMessage, fragment.lastMessage, fragment.attempts + 1);
   }
+  latestTurn(conversation: string): AssistantTurn | undefined {
+    const row = this.db.query<{ record: string }, [string]>(
+      "SELECT record FROM assistant_turns WHERE conversation=? ORDER BY rowid DESC LIMIT 1"
+    ).get(conversation);
+    return row ? AssistantTurn.parse(JSON.parse(row.record)) : undefined;
+  }
   turn(id: string): AssistantTurn | undefined {
     const row = this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_turns WHERE id=?").get(id);
     return row ? AssistantTurn.parse(JSON.parse(row.record)) : undefined;

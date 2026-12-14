@@ -16,3 +16,21 @@ test("assistant stream handles UTF-8 chunks and refuses truncation without a ter
   const truncated = createClient({ url: "http://synthetic", fetch: (async () => new Response(`${JSON.stringify({ type: "token", turn, delta: "partial" })}\n`)) as unknown as typeof fetch });
   await expect((async () => { for await (const _event of truncated.assistantEvents({ request_id: "synthetic-stream-002", message: "合成问题" })) {} })()).rejects.toMatchObject({ code: "INTERNAL" });
 });
+
+test("recovery requests only read the latest page and stop by the original request ID", async () => {
+  const original = { conversation: "conv_00000000000000000000000001", request_id: "synthetic-chat-001" };
+  const latest = { ...original, id: turn, created: "2026-12-15T00:00:00Z", status: "running" as const };
+  const calls: string[] = [];
+  const client = createClient({ url: "http://synthetic", fetch: (async (url, init) => {
+    const target = new URL(String(url));
+    calls.push(target.pathname + target.search);
+    if (init?.method === "POST") {
+      expect(JSON.parse(String(init.body))).toEqual(original);
+      return Response.json(latest);
+    }
+    return Response.json({ messages: [], latest_turn: latest });
+  }) as typeof fetch });
+  expect((await client.conversationMessages(original.conversation, { include_latest_turn: true })).latest_turn).toEqual(latest);
+  expect(await client.stopAssistantChat(original)).toEqual(latest);
+  expect(calls).toEqual([`/v2/assistant/conversations/${original.conversation}/messages?include_latest_turn=1`, "/v2/assistant/chat/stop"]);
+});

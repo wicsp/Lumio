@@ -5,7 +5,7 @@ import { buildHeuristicBrief, generateDeskBrief } from "./desk-brief.ts";
 import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
-import { AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
+import { AssistantChatStopRequest, AssistantTurn, AssistantMessagePage, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
@@ -129,6 +129,7 @@ export const V2_ROUTES = [
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/brief$/, path: "/v2/desk/brief" },
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/brief\/refresh$/, path: "/v2/desk/brief/refresh" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/context-inspector$/, path: "/v2/desk/context-inspector" },
+  { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/chat\/stop$/, path: "/v2/assistant/chat/stop" },
   { operation: "assistant.chat", method: "POST", pattern: /^\/v2\/assistant\/chat$/, path: "/v2/assistant/chat" },
 ] as const;
 export type V2Route = (typeof V2_ROUTES)[number];
@@ -500,12 +501,20 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     if (route.operation === "assistant.read" && url.pathname.endsWith("/messages")) {
       const params = Object.fromEntries(url.searchParams);
       const query = AssistantMessagePageQuery.safeParse({
-        ...params, ...(params.limit === undefined ? {} : { limit: /^\d+$/.test(params.limit) ? Number(params.limit) : NaN }),
+        ...params,
+        ...(params.include_latest_turn === "1" ? { include_latest_turn: true } : {}),
+        ...(params.limit === undefined ? {} : { limit: /^\d+$/.test(params.limit) ? Number(params.limit) : NaN }),
       });
       if (!query.success || url.searchParams.size !== Object.keys(params).length) {
         throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
       }
-      return Response.json(modules.assistant.messagePage(id!, identity.actor.id, query.data), { headers: { "Cache-Control": "no-store" } });
+      const page = modules.assistant.messagePage(id!, identity.actor.id, query.data);
+      if (query.data.include_latest_turn) {
+        if (!modules.assistantMain.isMain(identity.actor.id, id!))
+          throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        page.latest_turn = modules.assistantStore.latestTurn(id!);
+      }
+      return Response.json(AssistantMessagePage.parse(page), { headers: { "Cache-Control": "no-store" } });
     }
     if (route.operation === "desk.read") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
@@ -591,13 +600,27 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       audited = true;
       return Response.json(main, { headers: { "Cache-Control": "no-store" } });
     }
+    if (route.operation === "assistant.stop") {
+      const input = AssistantChatStopRequest.safeParse(await json(request));
+      if (!input.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+      const { conversation, request_id } = input.data;
+      const owner = identity.actor.id;
+      modules.assistant.ownedConversation(conversation, owner);
+      const receipt = modules.assistantStore.receipt(owner, request_id);
+      const turn = receipt && modules.assistantStore.turn(receipt.turn);
+      if (!turn || turn.conversation !== conversation || !modules.assistantMain.isMain(owner, conversation))
+        throw new HubError("NOT_FOUND", { key: "index.conversation_not_found", args: [] });
+      if (turn.status === "running") modules.assistant.stopMainChat(owner, request_id);
+      // Abort is cooperative. Readers must wait for a persisted terminal state.
+      return Response.json(AssistantTurn.parse(turn), { headers: { "Cache-Control": "no-store" } });
+    }
     const parsed = AssistantChatRequest.safeParse(await json(request));
     if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
     const owner = identity.actor.id;
     const conversation = parsed.data.conversation && modules.assistant.detail(parsed.data.conversation, owner).conversation;
     const native = conversation ? conversation.native_session : undefined;
     const main = !!conversation && !native && modules.assistantMain.isMain(owner, conversation.id);
-    if ((parsed.data.focus || parsed.data.glance || parsed.data.journal_range || parsed.data.personal_edit) && !main)
+    if ((parsed.data.keep_running || parsed.data.focus || parsed.data.glance || parsed.data.journal_range || parsed.data.personal_edit) && !main)
       throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
     const personal = main && modules.personal?.owner === owner ? modules.personal : undefined;
     if ((parsed.data.journal_range || parsed.data.personal_edit) && !personal)
@@ -625,7 +648,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     // A model can be silent while thinking. The chat deadline below bounds the turn.
     server.timeout(request, 0);
     await modules.assistantConfig.refresh();
-    const signal = AbortSignal.any([...(native ? [] : [request.signal]), modules.signal, AbortSignal.timeout(native ? 1800000 : 120000)]);
+    const signal = AbortSignal.any([...(native || parsed.data.keep_running ? [] : [request.signal]), modules.signal, AbortSignal.timeout(native ? 1800000 : 120000)]);
     const includePersonal = request.headers.get("X-Lumio-Personal-Receipts") === "1";
     const chat = (event?: (value: AssistantEvent) => void) => {
       const run = () => modules.assistant.chat(parsed.data, owner, { signal, event });
@@ -638,9 +661,11 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         let terminal = false;
         let final: Extract<AssistantEvent, { type: "result" | "error" }> | undefined;
         const send = (value: AssistantEvent) => {
+          if (request.signal.aborted) return;
           if (!progress && (value.type === "model_waiting" || value.type === "reasoning")) return;
           terminal ||= value.type === "result" || value.type === "error";
-          controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+          try { controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`)); }
+          catch { /* A closed reader cannot interrupt workbench tools or background generation. */ }
         };
         const event = (value: AssistantEvent) => {
           // Existing NDJSON clients require the result or error to be the last frame.

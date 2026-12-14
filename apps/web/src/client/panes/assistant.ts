@@ -1,3 +1,4 @@
+import { MainChatRecovery } from "../main-chat-recovery.ts";
 import { NativeSessionPanel } from "../native-session.ts";
 import { personalReceiptLabel } from "./personal.ts";
 import { PersonalTodoApprovals } from "../personal-todo-approvals.ts";
@@ -74,6 +75,17 @@ export class AssistantPane {
   private store = drafts();
   private disposeReferences: () => void;
   private controller?: AbortController;
+  private recovery?: MainChatRecovery;
+  private mainId?: string;
+
+  private watchMain(id: string) {
+    this.recovery?.close();
+    this.recovery = new MainChatRecovery(this.client, id, (page, recovered) => {
+      if (!this.active || this.sending || this.current !== id || this.mode !== "chat") return;
+      if (recovered && page.latest_turn?.status !== "running") void this.openConversation(id);
+    }, cause => { if (this.active) clear(this.notice, failure(errorText(cause))); });
+  }
+
   private sending = false;
   private serverRunning = false;
   private active = true;
@@ -147,7 +159,7 @@ export class AssistantPane {
     void this.openConversation(conversation, true);
   }
 
-  dispose(): void { this.native.dispose();this.messageNav.dispose(); this.disposeReferences(); this.captureDraft(); this.active = false; this.generation++; this.personalApprovals.open(); this.controller?.abort(); }
+  dispose(): void { this.recovery?.close(); this.native.dispose();this.messageNav.dispose(); this.disposeReferences(); this.captureDraft(); this.active = false; this.generation++; this.personalApprovals.open(); this.controller?.abort(); }
   resume(): void {
     if (this.scrollOnResume) this.scrollToLatest();
     void this.loadProfiles();
@@ -249,7 +261,7 @@ export class AssistantPane {
     this.profile.disabled = blocked || this.native.bound || !this.profile.options.length;
     this.send.disabled = blocked || !this.nativeReady || !this.profile.value;
     this.choices.element.inert = blocked;
-    this.stop.hidden = this.native.bound ? !nativeRunning : !this.controller;
+    this.stop.hidden = this.native.bound ? !nativeRunning : !this.controller && !(this.serverRunning && this.recovery);
     this.send.hidden = this.sending || nativeRunning;
     if (this.stop.hidden) this.stop.disabled = false;
     if (!this.profilesLoaded) return;
@@ -289,6 +301,7 @@ export class AssistantPane {
     this.generation++; this.serverRunning = false; this.conversationLoading = false;
     this.firstNativeSend = undefined;
     this.captureDraft();
+    this.recovery?.close(); this.recovery = undefined;
     this.current = this.selectedProfile = this.boundProfile = undefined;
     this.personalApprovals.open();
     this.apiControlsProfile = undefined;
@@ -384,6 +397,7 @@ export class AssistantPane {
     const generation = ++this.generation;
     this.captureDraft();
     if (this.current !== id) {
+      this.recovery?.close(); this.recovery = undefined;
       this.personalApprovals.open();
       this.firstNativeSend = undefined;
       this.selectedProfile = this.boundProfile = undefined;
@@ -469,6 +483,16 @@ export class AssistantPane {
       return [block];
     }));
     this.serverRunning = turn?.status === "running";
+    if (this.serverRunning && !detail.conversation.native_session) {
+      const id = detail.conversation.id;
+      void this.client.assistantMain(newRequestId("main")).then(main => {
+        if (main.conversation !== id || !this.active || id !== this.current || !this.serverRunning) return;
+        this.mainId = id;
+        this.watchMain(id);
+        this.recovery!.accept({ messages: [], latest_turn: turn });
+        this.updateComposer();
+      }).catch(() => { /* The refresh button still reads the saved conversation. */ });
+    }
     this.setBusy(this.sending);
     if (turn && turn.status !== "done") clear(this.notice, h("div", { class: "notice" }, icon("alert"), h("span", {}, `${TURN_LABEL[turn.status]}${turn.error ? `：${turn.error}` : ""}`)));
     else clear(this.notice);
@@ -496,7 +520,13 @@ export class AssistantPane {
     if (this.stop.disabled) return;
     const session = this.native.session;
     this.stop.disabled = true;
-    if (!session) { this.controller?.abort(); return; }
+    if (!session) {
+      if (this.recovery) {
+        await this.recovery.stop();
+        this.stop.disabled = false;
+      } else this.controller?.abort();
+      return;
+    }
     try { await this.client.nativeAction(session.id, { action: "interrupt" }); }
     catch (error) { this.stop.disabled = false; clear(this.notice, failure(errorText(error))); }
   }
@@ -534,15 +564,19 @@ export class AssistantPane {
       return;
     }
     let conversation = this.current;
-    if (!conversation) {
+    if (selected.engine !== "codex" && (!conversation || !this.mainId)) {
       this.setBusy(true);
-      try { conversation = (await this.client.assistantMain(newRequestId("main"))).conversation; }
+      try {
+        this.mainId = (await this.client.assistantMain(newRequestId("main"))).conversation;
+        conversation ??= this.mainId;
+      }
       catch (error) { if (this.active) clear(this.notice, failure(errorText(error))); return; }
       finally { this.setBusy(false); }
       if (!this.active || generation !== this.generation) return;
     }
     const input: Omit<AssistantChatRequest, "request_id"> = {
       ...(useDefault ? {} : { profile: selected.id }), conversation, message: this.text.value,
+      ...(conversation && conversation === this.mainId && selected.engine !== "codex" && { keep_running: true as const }),
       ...(selected.engine === "codex" ? this.native.settings() : {
         ...(this.apiModel.value && this.apiModel.value !== selected.model ? { model: this.apiModel.value } : {}),
         ...(this.apiEffort.value ? { effort: this.apiEffort.value } : {}),
@@ -554,6 +588,10 @@ export class AssistantPane {
     const request: AssistantChatRequest = { ...input, request_id: same ? previous.request_id : newRequestId("chat") };
     this.uncertain = request; this.captureDraft();
     this.controller = new AbortController();
+    if (request.keep_running && request.conversation) {
+      this.watchMain(request.conversation);
+      this.recovery!.begin(request.request_id, this.controller);
+    }
     this.setBusy(true);
     clear(this.notice);
     this.text.value = ""; this.text.dispatchEvent(new Event("input"));
@@ -625,6 +663,7 @@ export class AssistantPane {
       if (this.active) hydrateResourceCards(content, this.client, this.navigate);
       content.classList.remove("streaming");
       if (this.active) {
+        this.recovery?.finish(this.controller, complete);
         await this.inspect(request, complete);
         this.controller = undefined; this.setBusy(false);
         void this.loadConversations();
