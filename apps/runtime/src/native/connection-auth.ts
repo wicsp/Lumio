@@ -7,7 +7,7 @@ import { codexExecutable, isolatedEnvironment, NativeError, sandboxCommand } fro
 import { NativeRpc } from "./rpc.ts";
 import { codexWindows } from "./quota.ts";
 
-const VERIFIED_CODEX_ACCOUNT_VERSIONS = new Set(["codex-cli 0.166.0", "codex-cli 0.169.0"]);
+const VERIFIED_CODEX_ACCOUNT_VERSIONS = new Set(["codex-cli 0.166.0", "codex-cli 0.169.0", "codex-cli 0.177.1"]);
 
 type Command = Extract<NativeRuntimeCommand, { type: "connection_auth" }>;
 type Metadata = { owner: string; generation: number; account?: string };
