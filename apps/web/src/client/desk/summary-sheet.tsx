@@ -13,6 +13,7 @@ export function SummarySheet({
   deskIndex,
   tasks,
   runningJobCount,
+  briefVersion,
   session,
   onFocusPaper,
   onOpenHome,
@@ -25,6 +26,7 @@ export function SummarySheet({
   deskIndex: number;
   tasks: readonly WorkTask[];
   runningJobCount?: number;
+  briefVersion: string;
   session: Session;
   onFocusPaper(paper: PaperRef): void;
   onOpenHome?(): void;
@@ -51,7 +53,7 @@ export function SummarySheet({
       if (active) setBrief(res);
     }).catch(() => {});
     return () => { active = false; };
-  }, [desk.id, session]);
+  }, [desk.id, session, briefVersion]);
 
   async function refreshBrief() {
     if (refreshingBrief) return;

@@ -461,6 +461,7 @@ function JobSheetBody({
 
 export function RightSheetBody({
   payload,
+  onResolveReference,
   session,
   revision,
   conversationId,
@@ -473,6 +474,7 @@ export function RightSheetBody({
   onSpeak,
 }: {
   payload: RightSheetPayload;
+  onResolveReference(paper: PaperRef): void;
   session: Session;
   revision: number;
   conversationId?: string;
@@ -541,6 +543,9 @@ export function RightSheetBody({
   return (
     <NoteSheet
       key={`ref:note:${payload.paper.id}`}
+      onTitleResolved={(title, id) => {
+        if (id && payload.paper.id !== id) onResolveReference({ kind: "note", title, id });
+      }}
       id={payload.paper.id}
       session={session}
       revision={revision}

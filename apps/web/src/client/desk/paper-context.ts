@@ -1,0 +1,82 @@
+import { FocusSnapshot, type ResourceRef, type TextQuoteAnchor } from "@lumio/schema";
+import type { PaperRef } from "./state.ts";
+
+export function withReference(focus: FocusSnapshot | undefined, paper?: PaperRef) {
+  if (!focus?.primary || !paper || paper.id === focus.primary.id) return focus;
+  const ref: ResourceRef = { module: paper.kind === "note" ? "knowledge" : "work", id: paper.id, label: "Right reference" };
+  const parsed = FocusSnapshot.safeParse({ ...focus, selected: [ref] });
+  return parsed.success ? parsed.data : focus;
+}
+
+// Match rendered text across inline markup. Never guess between equal matches.
+export function quoteOffset(text: string, anchor: TextQuoteAnchor) {
+  const exact = anchor.exact.replace(/\s+/gu, "");
+  if (!exact) return;
+  const prefix = anchor.prefix?.replace(/\s+/gu, "") ?? "";
+  const suffix = anchor.suffix?.replace(/\s+/gu, "") ?? "";
+  let best = -1, winner: number | undefined;
+  for (let at = text.indexOf(exact); at >= 0; at = text.indexOf(exact, at + 1)) {
+    let left = 0, right = 0;
+    while (left < prefix.length && prefix[prefix.length - left - 1] === text[at - left - 1]) left++;
+    while (right < suffix.length && suffix[right] === text[at + exact.length + right]) right++;
+    const score = left + right;
+    if (score > best) { best = score; winner = at; }
+    else if (score === best) winner = undefined;
+  }
+  if (winner !== undefined) return { start: winner, end: winner + exact.length };
+}
+
+export function revealQuote(root: HTMLElement, anchor: TextQuoteAnchor): boolean {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const spans: { node: Node; start: number; end: number }[] = [];
+  let text = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const start = text.length;
+    text += node.textContent?.replace(/\s+/gu, "") ?? "";
+    if (text.length > start) spans.push({ node, start, end: text.length });
+  }
+  const match = quoteOffset(text, anchor);
+  const selection = window.getSelection();
+  if (!match || !selection) return false;
+  const range = document.createRange();
+  for (const span of spans) {
+    if (span.end <= match.start || span.start >= match.end) continue;
+    const raw = span.node.textContent ?? "";
+    let offset = span.start;
+    for (let i = 0; i < raw.length; i++) {
+      if (/\s/u.test(raw[i]!)) continue;
+      if (offset === match.start) range.setStart(span.node, i);
+      if (++offset === match.end) range.setEnd(span.node, i + 1);
+    }
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const pane = root.closest(".pd-pane-content");
+  if (pane) pane.scrollBy({ top: range.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 3 });
+  return true;
+}
+
+export function presentedInDesk(id: string, slot: "primary" | "reference" | "annotation", body?: string) {
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return false;
+  const selector = slot === "annotation" ? "[data-pd-annotation]" : "[data-pd-loaded]";
+  for (const node of document.querySelectorAll<HTMLElement>(selector)) {
+    if (slot === "annotation") {
+      if (node.dataset.pdAnnotation !== id || node.dataset.pdBody !== body) continue;
+    } else if (node.dataset.pdLoaded !== id || Boolean(node.closest(".pd-pane.reference")) !== (slot === "reference")) continue;
+    if (node.closest(".collapsed, [aria-hidden=true]")) continue;
+    const rect = node.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    if (rect.width && rect.height && node.contains(document.elementFromPoint(x, y))) return true;
+  }
+  return false;
+}
+
+export async function confirmPresentation(id: string, slot: "primary" | "reference" | "annotation", signal: AbortSignal, body?: string) {
+  const deadline = performance.now() + 230;
+  do {
+    await new Promise(resolve => setTimeout(resolve, 32));
+    if (signal.aborted || document.visibilityState !== "visible") break;
+    if (presentedInDesk(id, slot, body)) return "presented" as const;
+  } while (performance.now() < deadline);
+  return "deferred" as const;
+}
