@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AIConnection, AIQuotaView } from "@lumio/schema";
-import { usageSummary } from "../../src/client/ai-usage.ts";
+import { canRefreshUsage, supportsUsage, usageSummary } from "../../src/client/ai-usage.ts";
 import { balanceBar, timeLeftOf, usageGlance } from "../../src/client/usage-indicator.ts";
 
 const at = "2026-11-10T12:00:00+08:00";
@@ -24,7 +24,31 @@ describe("sidebar usage indicator", () => {
     const usage = view("aic_01JABCDEFGHJKMNPQRSTVWXY04", { attention: true, snapshot: {
       source: "antigravity", sampled_at: at, credits_remaining: "20", windows: windows(37, 97),
     } });
-    expect(usageSummary(usage)).toBe("20 AI credits · Needs attention");
+    expect(usageSummary(usage)).toBe("7 days Remaining 3% · 20 AI credits · Needs attention");
+  });
+  test("Agy groups use one bar per period and a missing credits field does not hide usable quotas", () => {
+    const agy = connection("antigravity-subscription", "Agy", "aic_01JABCDEFGHJKMNPQRSTVWXY04");
+    const usage = view(agy.id, { antigravity_bound: true, snapshot: { source: "antigravity", sampled_at: at,
+      windows: [
+        { id: "a:5h", label: "A", minutes: 300, used_percent: 40 },
+        { id: "b:5h", label: "B", minutes: 300, used_percent: 15 },
+        { id: "a:week", label: "A", minutes: 10080, used_percent: 10 },
+        { id: "b:week", label: "B", minutes: 10080, used_percent: 42.6 },
+      ] } });
+    expect(supportsUsage(agy, usage)).toBe(true);
+    expect(canRefreshUsage(agy, usage)).toBe(true);
+    expect(canRefreshUsage(agy, { ...usage, antigravity_bound: false })).toBe(false);
+    expect(usageSummary(usage)).toBe("B · 7 days Remaining 57.4% · AI credits unavailable · Up to date");
+    expect(usageGlance(agy, usage)).toMatchObject({ bars: [60, 57], value: "57%" });
+  });
+  test("saved Codex readings remain marked and retryable after an unsupported CLI or failed refresh", () => {
+    for (const status of ["unsupported", "error", "stale", "offline"] as const) {
+      const usage = view(codex.id, { status, snapshot: { source: "codex", sampled_at: at, windows: windows(10, 100) } });
+      expect(supportsUsage(codex, usage)).toBe(true);
+      expect(canRefreshUsage(codex, usage)).toBe(true);
+      expect(usageGlance(codex, usage)).toMatchObject({ previous: true, value: "0%", bars: [90, 0] });
+      expect(usageGlance(codex, { ...usage, status: "credentials" })).toMatchObject({ level: "issue", value: "—" });
+    }
   });
   test("Antigravity displays real zero credits and count-only quotas without a percentage estimate", () => {
     const subscription = connection("antigravity-subscription", "Antigravity", "aic_01JABCDEFGHJKMNPQRSTVWXY04");

@@ -938,6 +938,7 @@ export function PaperDeskApp({
       />
 
       <DeskQuickSettings
+        session={session}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         theme={theme}

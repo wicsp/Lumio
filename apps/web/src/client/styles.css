@@ -250,7 +250,8 @@ kbd { padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px; b
 .usage-reset { position: absolute; top: -2px; bottom: -2px; width: 1.5px; margin-left: -0.75px; border-radius: 1px; background: var(--ink-2); }
 /* 充足时用低饱和的灰绿，不抢眼；偏紧变黄、用完变红。 */
 .usage-track > i { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--green) 45%, var(--ink-4)); }
-.usage-value { flex: none; min-width: 34px; display: inline-flex; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.usage-row[data-previous] .usage-bars, .usage-row[data-previous] .usage-arc { opacity: .55; }
+.usage-value { gap: 4px; align-items: center; flex: none; min-width: 34px; display: inline-flex; justify-content: flex-end; font-variant-numeric: tabular-nums; }
 .usage-value .icon { width: 13px; height: 13px; color: var(--ink-4); }
 .usage-row[data-level="low"] { color: var(--ochre); }
 .usage-row[data-level="low"] .usage-track > i { background: var(--ochre); }
@@ -279,7 +280,7 @@ kbd { padding: 0 4px; border: 1px solid var(--line); border-bottom-width: 2px; b
 /* 收起侧栏时的悬停浮层：与展开状态的各行一致，宽度对齐展开的侧栏。 */
 .menu.usage-hover { position: fixed; z-index: 60; width: 236px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
 .menu.usage-hover[hidden] { display: none; }
-.menu.usage-pop { width: 290px; max-width: calc(100vw - 16px); padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-sm); }
+.menu.usage-pop { overflow-y: auto; max-height: calc(100dvh - 16px); width: 340px; max-width: calc(100vw - 16px); padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-sm); }
 .usage-pop:focus { outline: none; }
 .usage-pop-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .usage-pop-status { margin: 0; }
@@ -1069,6 +1070,9 @@ button.set-row:hover, a.set-row:hover { background: var(--hover); text-decoratio
 .vocabulary-fold > summary .set-sub { display: inline; }
 .vocabulary-fold[open] > summary { margin-bottom: 12px; }
 .ai-quota-details { padding: 0 16px 12px; margin-left: 40px; min-width: 0; }
+.ai-usage-list { display: grid; gap: 20px; overflow-wrap: anywhere; }
+.ai-usage-list .ai-quota-details { margin: 0; padding: 0; }
+.ai-usage-list summary .set-sub { white-space: normal; }
 .ai-quota-details > summary { padding: 4px 0; color: var(--ink-2); font-size: var(--fs-sm); cursor: pointer; }
 .ai-quota-details > summary .set-sub { display: inline; margin-left: 8px; }
 .ai-quota-details > .button-row { margin-top: 8px; }

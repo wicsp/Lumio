@@ -11,7 +11,7 @@ import { errorText, type Client } from "./api.ts";
 import { clear, failure, h, icon } from "./dom.ts";
 import { t } from "./i18n.ts";
 import { formatTime } from "./commands.ts";
-import { amount, creditsLabel, usageSummary, windowRow } from "./ai-usage.ts";
+import { amount, canRefreshUsage, creditsLabel, usageSummary, windowRow } from "./ai-usage.ts";
 import { sidebarUsageStyle } from "./browser-preferences.ts";
 import { renderUsageArc, type UsageArc } from "./usage-arc.ts";
 
@@ -23,6 +23,7 @@ export type UsageGlance = {
   level: UsageLevel;
   /** 订阅额度：各窗口中最少的剩余百分比（整数）。API 余额没有这一项。 */
   remaining?: number;
+  previous?: boolean;
   /** 每个窗口的剩余百分比，从短窗口到长窗口，最多两条。 */
   bars: number[];
   /** 与 bars 一一对应：离该窗口重置还剩的时间占窗口长度的百分比；缺少重置时间或窗口长度时为 undefined，不画竖线。 */
@@ -32,10 +33,6 @@ export type UsageGlance = {
   /** 弧线显示金额或最紧张的额度窗口，重置点使用同一个窗口。 */
   arc?: UsageArc;
 };
-
-/** 没有可用读数、或读数来源本身有问题的状态。离线、过期但仍有上次读数时照常显示。 */
-const BROKEN = new Set<AIQuotaView["status"]>(["credentials", "error", "unsupported"]);
-const SEVERITY: Record<UsageLevel, number> = { ok: 0, issue: 1, low: 2, empty: 3 };
 
 const remainingOf = (window: AIQuotaWindow) => Math.max(0, Math.round(100 - window.used_percent!));
 /** 离重置还剩的时间占窗口长度的百分比，限制在 0～100。 */
@@ -64,9 +61,10 @@ function arcBalance(total: string): string {
 
 export function usageGlance(connection: AIConnection, usage: AIQuotaView, now = Date.now()): UsageGlance | undefined {
   if (!usage.settings.monitor || usage.aliyun_billing_configured !== undefined) return undefined;
-  const base = { connection: connection.id, name: connection.name, kind: connection.kind };
+  const base = { connection: connection.id, name: connection.name, kind: connection.kind,
+    previous: !!usage.snapshot && usage.status !== "ready" && usage.status !== "credentials" };
   const snapshot = usage.snapshot;
-  if (!snapshot || BROKEN.has(usage.status) || usage.claude_issue) return { ...base, level: "issue", bars: [], resets: [], value: "—" };
+  if (!snapshot || usage.status === "credentials" || usage.claude_issue) return { ...base, level: "issue", bars: [], resets: [], value: "—" };
   if (snapshot.source === "deepseek") {
     const balance = snapshot.balances.find(b => b.currency === "CNY") ?? snapshot.balances[0];
     const level: UsageLevel = !snapshot.available ? "empty" : usage.attention ? "low" : "ok";
@@ -84,7 +82,14 @@ export function usageGlance(connection: AIConnection, usage: AIQuotaView, now = 
     return { ...base, level: usage.attention ? "low" : "ok", bars: [], resets: [], value };
   }
   if (!windows.length) return { ...base, level: "issue", bars: [], resets: [], value: "—" };
-  const shown = windows.slice(0, 2);
+  // Multiple model groups can share a duration. Show the tightest reading for each period.
+  const periods = new Map<number | string, AIQuotaWindow>();
+  for (const window of windows) {
+    const key = window.minutes ?? window.id;
+    const prior = periods.get(key);
+    if (!prior || window.used_percent! > prior.used_percent!) periods.set(key, window);
+  }
+  const shown = [...periods.values()].slice(0, 2);
   const bars = shown.map(remainingOf);
   const resets = shown.map(window => timeLeftOf(window, now));
   const tightest = windows.reduce((tight, window) => window.used_percent! > tight.used_percent! ? window : tight);
@@ -111,11 +116,17 @@ export class UsageIndicator {
   private loadedAt = 0;
   private loading = false;
   private disposed = false;
+  private pendingRefresh = false;
+  private readonly onUsageUpdated = () => {
+    if (this.loading) this.pendingRefresh = true;
+    else void this.refresh(true);
+  };
   private popover?: { element: HTMLElement; anchor: HTMLElement; connection: string; close: () => void };
   private readonly unbindStyle: () => void;
 
   constructor(private client: Client, private openSettings: () => void) {
     this.element.append(this.rows);
+    window.addEventListener("lumio-usage-updated", this.onUsageUpdated);
     this.unbindStyle = sidebarUsageStyle.subscribe(style => {
       this.element.setAttribute("data-usage-style", style);
       this.hideHover();
@@ -137,7 +148,7 @@ export class UsageIndicator {
     try {
       const usage = await this.client.aiUsage();
       const unknown = usage.some(view => !this.connections.has(view.connection));
-      if (unknown || Date.now() - this.configAt > CONFIG_TTL) {
+      if (force || unknown || Date.now() - this.configAt > CONFIG_TTL) {
         const config = await this.client.aiConfiguration();
         this.connections = new Map(config.connections.map(c => [c.id, c]));
         this.configAt = Date.now();
@@ -146,7 +157,13 @@ export class UsageIndicator {
       this.loadedAt = Date.now();
       if (!this.disposed) this.render();
     } catch { /* 旧 Hub 没有用量接口，或暂时连不上：保持上一次的显示 */ }
-    finally { this.loading = false; }
+    finally {
+      this.loading = false;
+      if (this.pendingRefresh) {
+        this.pendingRefresh = false;
+        void this.refresh(true);
+      }
+    }
   }
 
   private glances(): UsageGlance[] {
@@ -171,8 +188,8 @@ export class UsageIndicator {
 
   /** 一行用量。onOpen 缺省时点开详情并锚定在这一行；悬停浮层里的行改为锚定到侧栏上对应的那一行。 */
   private row(g: UsageGlance, onOpen?: () => void): HTMLElement {
-    const label = [g.name, g.value, t(LEVEL_LABEL[g.level])].filter(Boolean).join(" · ");
-    const button = h("button", { type: "button", class: "usage-row", "data-level": g.level, "data-connection": g.connection,
+    const label = [g.name, g.value, g.previous && t("Previous reading"), t(LEVEL_LABEL[g.level])].filter(Boolean).join(" · ");
+    const button = h("button", { type: "button", class: "usage-row", "data-level": g.level, "data-previous": g.previous, title: label, "data-connection": g.connection,
       "aria-label": label, "aria-haspopup": "dialog", "aria-expanded": String(this.popover?.connection === g.connection),
       onclick: () => onOpen ? onOpen() : this.toggle(button, g.connection) },
       h("span", { class: "usage-name" }, g.name),
@@ -188,7 +205,7 @@ export class UsageIndicator {
         }
         return bar;
       }), ...(g.bars.length ? [] : [h("span", { class: "usage-bar usage-bar-dashed" }, h("span", { class: "usage-track" }))])),
-      h("span", { class: "usage-value" }, g.level === "issue" ? icon("alert") : g.value),
+      h("span", { class: "usage-value" }, g.level === "issue" ? icon("alert") : g.value, g.previous && g.level !== "issue" && icon("alert")),
       !onOpen && renderUsageArc(g.kind, g.arc));
     return button;
   }
@@ -259,7 +276,6 @@ export class UsageIndicator {
 
   private fillPopover(element: HTMLElement, connection: AIConnection, view: AIQuotaView): void {
     const snapshot = view.snapshot;
-    const isClaude = connection.kind === "claude-code-subscription";
     const message = h("div", { role: "status" });
     const body: Array<HTMLElement | undefined> = [];
     if (snapshot?.source === "deepseek") {
@@ -271,8 +287,7 @@ export class UsageIndicator {
       body.push(...[...snapshot.windows].sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity)).map(windowRow));
     }
     const actions = h("div", { class: "button-row" });
-    const canRefresh = connection.kind === "antigravity-subscription" ? view.antigravity_bound : (isClaude && view.settings.claude_mode === "background") || (!isClaude && view.status !== "unsupported");
-    if (canRefresh) {
+    if (canRefreshUsage(connection, view)) {
       const refresh = h("button", { type: "button", class: "btn btn-small" }, icon("refresh"), t("Refresh usage"));
       refresh.onclick = async () => {
         refresh.disabled = true;
@@ -297,6 +312,7 @@ export class UsageIndicator {
 
   dispose(): void {
     this.disposed = true;
+    window.removeEventListener("lumio-usage-updated", this.onUsageUpdated);
     this.unbindStyle();
     this.hideHover();
     this.hover.remove();

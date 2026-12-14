@@ -1,6 +1,6 @@
 import { AIQuotaSettings, AliyunBillingUpdate, type AIConnection, type AIQuotaView, type AIQuotaWindow } from "@lumio/schema";
 import { errorText, type Client } from "./api.ts";
-import { clear, confirmDialog, failure, h, openDialog, toast } from "./dom.ts";
+import { clear, confirmDialog, failure, h, loading, openDialog, toast } from "./dom.ts";
 import { t, translated } from "./i18n.ts";
 import { formatTime } from "./commands.ts";
 
@@ -71,13 +71,64 @@ export function usageSummary(usage: AIQuotaView): string {
     return [...snapshot.balances.map(balance => amount(balance.currency, balance.total)), status].join(" · ");
   }
   if (snapshot.source === "aliyun-billing") return [`${amount(snapshot.currency, snapshot.cash_balance)} ${snapshot.currency}`, status].join(" · ");
-  if (snapshot.source === "antigravity") return [creditsLabel(snapshot.credits_remaining), status].join(" · ");
+  if (snapshot.source === "antigravity") {
+    const tightest = snapshot.windows.filter(w => w.used_percent !== undefined)
+      .sort((a, b) => b.used_percent! - a.used_percent!)[0];
+    const calls = snapshot.windows.find(w => w.remaining_count !== undefined);
+    const quota = tightest ? `${windowLabel(tightest)} ${t("Remaining {0}%", percentage(tightest.used_percent!))}`
+      : calls && `${windowLabel(calls)} ${t("{0} calls left", calls.remaining_count)}`;
+    return [quota, creditsLabel(snapshot.credits_remaining), status].filter(Boolean).join(" · ");
+  }
   const windows = snapshot.windows.filter(window => window.used_percent !== undefined)
     .slice(0, 2).map(window => `${windowLabel(window)} ${t("Remaining {0}%", percentage(window.used_percent!))}`);
   return [...windows, status].join(" · ");
 }
 
-export function usageDetails(connection: AIConnection, usage: AIQuotaView, client: Client, updated: (usage: AIQuotaView) => void): HTMLElement {
+export function canRefreshUsage(connection: AIConnection, usage: AIQuotaView): boolean {
+  switch (connection.kind) {
+    case "codex-account": return true; // A previous unsupported result can outlive a Runtime upgrade.
+    case "antigravity-subscription": return !!usage.antigravity_bound;
+    case "claude-code-subscription": return usage.settings.claude_mode === "background";
+    default: return usage.status !== "unsupported";
+  }
+}
+
+export function supportsUsage(connection: AIConnection, usage: AIQuotaView): boolean {
+  return usage.aliyun_billing_configured !== undefined ||
+    ["deepseek", "codex-account", "claude-code-subscription", "antigravity-subscription"].includes(connection.kind);
+}
+
+/** Paper Desk shares the same readings, binding and refresh actions as connection settings. */
+export function openUsageDialog(client: Client): void {
+  const body = h("div", { class: "ai-usage-list" });
+  const dialog = openDialog(t("Usage & balance"), body, []);
+  const load = async () => {
+    clear(body, loading());
+    try {
+      const [config, usage] = await Promise.all([client.aiConfiguration(), client.aiUsage()]);
+      if (!dialog.open) return;
+      const views = new Map(usage.map(view => [view.connection, view]));
+      const rows = config.connections.flatMap(connection => {
+        const view = views.get(connection.id);
+        if (!view || !supportsUsage(connection, view)) return [];
+        const row = h("section", {}, h("strong", {}, connection.name));
+        const update = (next: AIQuotaView) => {
+          const prior = row.querySelector("details");
+          const details = usageDetails(connection, next, client, update);
+          if (prior?.open) details.setAttribute("open", "");
+          if (prior) prior.replaceWith(details);
+          else row.append(details);
+        };
+        update(view);
+        return [row];
+      });
+      clear(body, ...(rows.length ? rows : [h("p", {}, t("No connections yet."))]));
+    } catch (cause) { clear(body, failure(errorText(cause), load)); }
+  };
+  void load();
+}
+
+export function usageDetails(connection: AIConnection, usage: AIQuotaView, client: Client, updated: (usage: AIQuotaView) => void): HTMLDetailsElement {
   const isClaude = connection.kind === "claude-code-subscription";
   const antigravity = connection.kind === "antigravity-subscription";
   const background = isClaude && usage.settings.claude_mode === "background";
@@ -115,8 +166,8 @@ export function usageDetails(connection: AIConnection, usage: AIQuotaView, clien
     details.append(actions, message);
     return details;
   }
-  if (background || (antigravity ? usage.antigravity_bound : !isClaude && usage.status !== "unsupported")) actions.append(action("Refresh usage", () => client.refreshAIUsage(connection.id)));
-  if (usage.status !== "unsupported" || isClaude || antigravity) actions.append(h("button", { type: "button", class: "btn btn-small",
+  if (canRefreshUsage(connection, usage)) actions.append(action("Refresh usage", () => client.refreshAIUsage(connection.id)));
+  if (usage.status !== "unsupported" || isClaude || antigravity || connection.kind === "codex-account") actions.append(h("button", { type: "button", class: "btn btn-small",
     onclick: () => settingsDialog(connection, usage, client, updated) }, t("Monitoring settings")));
   const replaceBinding = (label: string, hint: string) => h("button", { type: "button", class: "btn btn-small", onclick: () => {
     const feedback = h("div", { role: "status" });
