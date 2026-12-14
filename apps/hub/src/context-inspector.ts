@@ -6,6 +6,7 @@ import {
   type ContextInspectorBlock,
   type ContextInspectorEntry,
 } from "@lumio/schema";
+import { en as hubEn, zh as hubZh } from "./messages.ts";
 
 /** Lightweight hybrid token estimator (CJK ~0.75 tok/char, ASCII/Latin ~0.27 tok/char). */
 export function estimateTokens(text: string): number {
@@ -53,15 +54,22 @@ function parseSystemBlocks(systemText: string): { stablePrefix: string; blocks: 
     } catch { /* treat full system text as static */ }
   }
 
-  // Split user explicit memories if present inside the stable prefix
-  const memMarker = "\n\nMemories explicitly saved by the user:\n";
-  const memIdx = stablePrefix.indexOf(memMarker);
-  if (memIdx >= 0) {
+  // Split user explicit memories if present inside the stable prefix (supports both EN and ZH headers)
+  const memMarkers = [
+    hubEn["\n\nMemories explicitly saved by the user:\n${0}"](""),
+    hubZh["\n\nMemories explicitly saved by the user:\n${0}"](""),
+  ];
+  const matchedMarker = memMarkers.find(m => stablePrefix.includes(m));
+  const memIdx = matchedMarker ? stablePrefix.indexOf(matchedMarker) : -1;
+  if (memIdx >= 0 && matchedMarker) {
     const basePart = stablePrefix.slice(0, memIdx);
-    const rest = stablePrefix.slice(memIdx + memMarker.length);
-    const nextSection = rest.indexOf("\n\nRuntime capabilities");
-    const memPart = nextSection >= 0 ? rest.slice(0, nextSection) : rest;
-    const afterMem = nextSection >= 0 ? rest.slice(nextSection) : "";
+    const rest = stablePrefix.slice(memIdx + matchedMarker.length);
+    const nextIdx = ["\n\nRuntime rules", "\n\nRuntime capabilities", "\n\nCurrent runtime facts"]
+      .map(marker => rest.indexOf(marker))
+      .filter(i => i >= 0)
+      .sort((a, b) => a - b)[0];
+    const memPart = nextIdx !== undefined ? rest.slice(0, nextIdx) : rest;
+    const afterMem = nextIdx !== undefined ? rest.slice(nextIdx) : "";
     const staticText = basePart + afterMem;
     blocks.push({
       id: "system:static",
