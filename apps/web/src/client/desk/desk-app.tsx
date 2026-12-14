@@ -346,10 +346,38 @@ export function PaperDeskApp({
         const prev = desks[(activeDeskIdx - 1 + desks.length) % desks.length];
         if (prev) setActiveDeskId(prev.id);
       }
+      // Alt+W (Option+W on macOS uses event.code === "KeyW"): close right sheet first, else put away active primary paper
+      if (event.altKey && !event.metaKey && !event.ctrlKey && (event.code === "KeyW" || event.key.toLowerCase() === "w")) {
+        event.preventDefault();
+        if (rightSheets[activeDesk.id]) {
+          closeRightSheet(activeDesk.id);
+        } else {
+          const curKey = activePrimaryByDesk[activeDesk.id] ?? (activeDesk.primaryDocs[0] ? paperKey(activeDesk.primaryDocs[0]) : undefined);
+          const curPaper = activeDesk.primaryDocs.find(d => paperKey(d) === curKey) ?? activeDesk.primaryDocs[0];
+          if (curPaper) putAwayPrimary(activeDesk.id, curPaper);
+        }
+      }
+      // [ and ] switch focus left/right across open primary papers
+      if (!event.altKey && !event.metaKey && !event.ctrlKey && (event.key === "[" || event.key === "]")) {
+        const docs = activeDesk.primaryDocs;
+        if (docs.length > 0) {
+          event.preventDefault();
+          const curKey = activePrimaryByDesk[activeDesk.id] ?? paperKey(docs[0]!);
+          const curIdx = Math.max(0, docs.findIndex(d => paperKey(d) === curKey));
+          const nextIdx = event.key === "]" ? Math.min(docs.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
+          const nextPaper = docs[nextIdx];
+          if (nextPaper) {
+            const nextKey = paperKey(nextPaper);
+            setActivePrimaryByDesk(prev => ({ ...prev, [activeDesk.id]: nextKey }));
+            const roles: PaneRole[] = ["summary", ...docs.map(() => "primary" as const)];
+            scrollDeskToIndex(activeDesk.id, roles, nextIdx + 1, true);
+          }
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cmdOpen, trayOpen, settingsOpen, desks, activeDeskIdx]);
+  }, [cmdOpen, trayOpen, settingsOpen, desks, activeDeskIdx, activeDesk, activePrimaryByDesk, rightSheets, closeRightSheet, putAwayPrimary, scrollDeskToIndex]);
 
   // Real live decisions & unread notices for the Corner Tray
   const tasks = (snapshot && settled(snapshot.tasks)) || [];
@@ -433,7 +461,16 @@ export function PaperDeskApp({
   }
 
   return (
-    <div className="pd-root h-full w-full overflow-hidden">
+    <div
+      className="pd-root h-full w-full overflow-hidden"
+      onClick={e => {
+        if (!selection || e.detail > 1) return;
+        const el = e.target as HTMLElement | null;
+        if (el?.closest(".pd-whisper-wrap")) return;
+        const text = window.getSelection()?.toString().trim() ?? "";
+        if (!text) setSelection(undefined);
+      }}
+    >
       {/* Left Floating Vertical Workspace Switcher (compact at rest with large touch halo, expands while pressed) */}
       <nav
         ref={wsNavRef}

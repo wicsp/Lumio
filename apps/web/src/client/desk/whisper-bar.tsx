@@ -93,9 +93,10 @@ export function WhisperBar({
           selection: selectionText,
         })
       : undefined;
-    // 3-layer Desk Context: active paper (primary) + all other open papers on desk (selected) + fuzzy selection or viewport excerpt!
-    const otherRefs = (deskRefs ?? []).filter(ref => ref.id !== focus?.id).slice(0, 10);
-    const scoped = baseFocus ? { ...baseFocus, ...(otherRefs.length ? { selected: otherRefs } : {}) } : undefined;
+    // Keep focus clean (primary + selection/viewport only) so backend workbench.ts never triggers multi-select ambiguity.
+    // Full desk/project progressive disclosure (L0 index + L1 on-demand pull) will be layered cleanly on top.
+    const scoped = baseFocus;
+    void deskRefs;
 
     streamRef.current = controller;
     setBusy(true);
