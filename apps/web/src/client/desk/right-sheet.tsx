@@ -5,7 +5,7 @@ import { answerCommand, newRequestId } from "../commands.ts";
 import { ago } from "../format.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
-import { useResource } from "../react/resources.ts";
+import { useResource } from "./resources.ts";
 import { NoteSheet } from "./note-sheet.tsx";
 import { TaskSheet } from "./task-sheet.tsx";
 import type { DeskDecision, PaperRef, RightSheetPayload } from "./state.ts";

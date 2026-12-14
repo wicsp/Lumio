@@ -39,7 +39,7 @@ export class App {
       const saved = this.storage.load();
       if (!saved || saved.token !== this.login.token) this.showConnect(t("You signed out or switched accounts in another tab. Connect again."));
     });
-    if (webInterface.value === "react" || webInterface.value === "desk") void this.startFrontend(webInterface.value);
+    if (webInterface.value === "desk") void this.startFrontend("desk");
     else this.start();
   }
 
@@ -48,11 +48,11 @@ export class App {
     if (saved) this.restore(saved); else this.showConnect();
   }
 
-  private async loadFrontend(kind: "react" | "desk"): Promise<ReactFrontend> {
-    return kind === "desk" ? import("./desk/frontend.tsx") : import("./react/frontend.tsx");
+  private async loadFrontend(_kind: "desk"): Promise<ReactFrontend> {
+    return import("./desk/frontend.tsx");
   }
 
-  private async startFrontend(kind: "react" | "desk"): Promise<void> {
+  private async startFrontend(kind: "desk"): Promise<void> {
     try {
       this.frontend = await this.loadFrontend(kind);
       this.frontendKind = kind;

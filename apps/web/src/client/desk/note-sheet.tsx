@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { PaperAnnotation, TextQuoteAnchor } from "@lumio/schema";
-import { Check, Copy, ExternalLink, MessageSquarePlus, Sparkles, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PaperAnnotation } from "@lumio/schema";
+import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
 import { errorText, isConflict, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
-import { NoteBody } from "../react/note-body.tsx";
-import { useResource } from "../react/resources.ts";
+import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fuzzy-selection.ts";
+import { NoteBody } from "./note-body.tsx";
+import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
 export function NoteSheet({
@@ -18,6 +19,8 @@ export function NoteSheet({
   canPutAway,
   onTitleResolved,
   onPullRef,
+  onSelectContext,
+  onViewportContext,
   onPutAway,
   onPromote,
   onCloseRef,
@@ -33,6 +36,8 @@ export function NoteSheet({
   canPutAway?: boolean;
   onTitleResolved?(title: string): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onSelectContext?(selection: SnappedSelection): void;
+  onViewportContext?(viewport: ViewportExcerpt): void;
   onPutAway?(): void;
   onPromote?(): void;
   onCloseRef?(): void;
@@ -69,9 +74,6 @@ export function NoteSheet({
   const [saveState, setSaveState] = useState<"" | "saving" | "saved" | "error">("");
   const [saveError, setSaveError] = useState("");
   const [copied, setCopied] = useState(false);
-  const [pendingAnchor, setPendingAnchor] = useState<TextQuoteAnchor>();
-  const [annBody, setAnnBody] = useState("");
-  const [annSaving, setAnnSaving] = useState(false);
   const [localAnns, setLocalAnns] = useState<PaperAnnotation[]>();
 
   useEffect(() => {
@@ -81,35 +83,52 @@ export function NoteSheet({
   const annotations = localAnns ?? annotationsRes.data?.annotations ?? [];
 
   const currentRev = useRef<string | undefined>(undefined);
+  const hydratedDocId = useRef<string | undefined>(undefined);
+  const dirtyRef = useRef(false);
   const saveTimer = useRef<number | undefined>(undefined);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const proseRef = useRef<HTMLDivElement | null>(null);
+  const vpTimer = useRef<number | undefined>(undefined);
 
   const display = doc.data?.document ?? note.data;
   const currentTitle = titleDraft || display?.note.title || id;
 
   useEffect(() => {
     if (!display) return;
-    if (!titleDraft) setTitleDraft(display.note.title);
+    if (!titleDraft && !dirtyRef.current) setTitleDraft(display.note.title);
     onTitleResolved?.(display.note.title);
   }, [display?.note.title]);
 
+  // P0 fix: never clobber live user drafts during autosave or background polling!
   useEffect(() => {
-    if (doc.data) {
+    if (!doc.data) return;
+    const incomingId = doc.data.document.note.id;
+    const isNewDoc = incomingId !== hydratedDocId.current;
+    if (isNewDoc || (!dirtyRef.current && !editingBody)) {
+      hydratedDocId.current = incomingId;
       currentRev.current = doc.data.revision;
       setTitleDraft(doc.data.document.note.title);
       setBodyDraft(doc.data.document.body);
     }
-  }, [doc.data?.revision, doc.data?.document.note.id]);
+  }, [doc.data?.revision, doc.data?.document.note.id, editingBody]);
 
   useEffect(() => {
     const isDirty = Boolean(
       doc.data &&
       (titleDraft !== doc.data.document.note.title || (editingBody && bodyDraft !== doc.data.document.body)),
     );
+    dirtyRef.current = isDirty;
     onDirty?.(isDirty);
-    return () => onDirty?.(false);
+    return () => {
+      dirtyRef.current = false;
+      onDirty?.(false);
+    };
   }, [titleDraft, bodyDraft, editingBody, doc.data, onDirty]);
 
-  useEffect(() => () => { if (saveTimer.current) window.clearTimeout(saveTimer.current); }, []);
+  useEffect(() => () => {
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    if (vpTimer.current) window.clearTimeout(vpTimer.current);
+  }, []);
 
   const imageOrigins = useMemo(() => {
     const set = new Set<string>();
@@ -154,48 +173,55 @@ export function NoteSheet({
   const incomingNotes = links.data?.incoming ?? [];
   const incomingTasks = links.data?.work_incoming ?? [];
   const outgoingNotes = links.data?.outgoing ?? [];
-  const hasMargins =
+  const hasMarginItems =
     !isReference &&
-    (annotations.length > 0 ||
-      Boolean(pendingAnchor) ||
-      incomingNotes.length > 0 ||
-      incomingTasks.length > 0 ||
-      outgoingNotes.length > 0);
+    (annotations.length > 0 || incomingNotes.length > 0 || incomingTasks.length > 0 || outgoingNotes.length > 0);
   const sourceUrl = typeof display?.frontmatter.url === "string" ? safeExternalUrl(display.frontmatter.url) : undefined;
 
-  function captureSelection() {
-    if (isReference || !noteId) return;
+  function captureFuzzySelection() {
+    if (!noteId || !onSelectContext) return;
     const sel = window.getSelection();
-    const exact = sel?.toString().trim() ?? "";
-    if (exact.length < 2 || exact.length > 800) return;
+    const raw = sel?.toString().trim() ?? "";
+    if (raw.length < 2 || raw.length > 800) return;
     const fullText = display?.body ?? "";
-    const idx = fullText.indexOf(exact);
-    const prefix = idx > 0 ? fullText.slice(Math.max(0, idx - 48), idx) : undefined;
-    const suffix = idx >= 0 ? fullText.slice(idx + exact.length, idx + exact.length + 48) : undefined;
-    setPendingAnchor({ exact, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}) });
+    const snapped = snapSelection(fullText, raw);
+    onSelectContext({
+      docId: noteId,
+      docTitle: currentTitle,
+      raw: snapped.raw,
+      sentence: snapped.sentence,
+      paragraph: snapped.paragraph,
+      granularity: snapped.defaultGranularity,
+    });
   }
 
-  async function saveAnnotation() {
-    if (!noteId || !pendingAnchor || !annBody.trim() || annSaving) return;
-    setAnnSaving(true);
-    try {
-      const created = await client.createDeskAnnotation({
-        doc_id: noteId,
-        author: "human",
-        kind: "note",
-        anchor: pendingAnchor,
-        body: annBody.trim(),
-      });
-      setLocalAnns(prev => [...(prev ?? annotations), created]);
-      setPendingAnchor(undefined);
-      setAnnBody("");
-      onSpeak("已添加段落批注（覆盖层保存，不污染原文）。");
-    } catch (cause) {
-      setSaveError(errorText(cause));
-    } finally {
-      setAnnSaving(false);
+  // Viewport awareness: report the top visible paragraph(s) so the Whisper Bar knows what the user is reading.
+  const reportViewport = useCallback(() => {
+    if (isReference || !noteId || !onViewportContext || !scrollRef.current || !proseRef.current) return;
+    const containerRect = scrollRef.current.getBoundingClientRect();
+    const blocks = proseRef.current.querySelectorAll("p, h1, h2, h3, li, blockquote");
+    const visible: string[] = [];
+    for (const el of blocks) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > containerRect.top + 36 && rect.top < containerRect.bottom - 90) {
+        const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (text.length >= 4) visible.push(text);
+        if (visible.join(" ").length >= 260) break;
+      }
     }
-  }
+    if (visible.length > 0) {
+      onViewportContext({
+        docId: noteId,
+        docTitle: currentTitle,
+        excerpt: visible.join(" ").slice(0, 320),
+      });
+    }
+  }, [isReference, noteId, currentTitle, onViewportContext]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(reportViewport, 120);
+    return () => window.clearTimeout(timer);
+  }, [reportViewport, display?.body]);
 
   async function removeAnnotation(annId: string) {
     try {
@@ -207,7 +233,14 @@ export function NoteSheet({
   }
 
   return (
-    <div className="pd-pane-content">
+    <div
+      ref={scrollRef}
+      className="pd-pane-content"
+      onScroll={() => {
+        if (vpTimer.current) window.clearTimeout(vpTimer.current);
+        vpTimer.current = window.setTimeout(reportViewport, 180);
+      }}
+    >
       {/* Paper Top-Right Actions (never overlaps top-center HUD!) */}
       <div className="absolute top-3.5 right-4 z-10 flex items-center gap-1">
         {saveState === "saving" && <span className="text-[11px] text-[var(--pd-ink-3)] mr-1">保存中…</span>}
@@ -319,7 +352,8 @@ export function NoteSheet({
                 </h1>
               )}
 
-              <div className={`pd-body-grid mt-5 ${!hasMargins ? "no-margin" : ""}`}>
+              {/* Scheme A: always keep fixed prose column width + reserved margin whitespace -> 0px reflow */}
+              <div className="pd-body-grid mt-5">
                 <div className="min-w-0">
                   {editingBody && editable && noteId ? (
                     <div className="space-y-2">
@@ -353,10 +387,29 @@ export function NoteSheet({
                     </div>
                   ) : display.body?.trim() ? (
                     <div
+                      ref={proseRef}
                       className="pd-markdown"
-                      onDoubleClick={() => { if (editable) setEditingBody(true); }}
-                      onMouseUp={captureSelection}
-                      onTouchEnd={captureSelection}
+                      onDoubleClick={event => {
+                        if (editable) {
+                          setEditingBody(true);
+                          return;
+                        }
+                        // On immutable source papers, double-clicking a paragraph selects the whole paragraph into the Whisper Bar!
+                        const block = (event.target as Element).closest("p, li, blockquote");
+                        const text = block?.textContent?.trim();
+                        if (text && noteId && onSelectContext) {
+                          onSelectContext({
+                            docId: noteId,
+                            docTitle: currentTitle,
+                            raw: text,
+                            sentence: text,
+                            paragraph: text,
+                            granularity: "paragraph",
+                          });
+                        }
+                      }}
+                      onMouseUp={captureFuzzySelection}
+                      onTouchEnd={captureFuzzySelection}
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body) }}
                       onClick={event => {
                         const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
@@ -378,45 +431,10 @@ export function NoteSheet({
                   )}
                 </div>
 
-                {/* Stable Word-style Right Margin Column (Overlay Annotations, Backlinks, Tasks) */}
-                {hasMargins && (
-                  <aside className="space-y-2.5 pt-1" aria-label="关联批注">
-                    {pendingAnchor && (
-                      <div className="rounded-xl border border-[var(--pd-accent)]/45 bg-[var(--pd-paper)] p-2.5 space-y-2 shadow-sm">
-                        <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-[var(--pd-accent)]">
-                          <span className="inline-flex items-center gap-1">
-                            <MessageSquarePlus className="h-3 w-3" />
-                            批注选中片段
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => { setPendingAnchor(undefined); setAnnBody(""); }}
-                            className="text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                        <div className="rounded bg-[var(--pd-back)] px-2 py-1 text-[11px] text-[var(--pd-ink-2)] line-clamp-2">
-                          「{pendingAnchor.exact}」
-                        </div>
-                        <textarea
-                          rows={2}
-                          value={annBody}
-                          onChange={e => setAnnBody(e.target.value)}
-                          placeholder="写下批注或想法…"
-                          className="w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2 text-xs text-[var(--pd-ink)] focus:bg-[var(--pd-paper)]"
-                        />
-                        <button
-                          type="button"
-                          disabled={annSaving || !annBody.trim()}
-                          onClick={() => void saveAnnotation()}
-                          className="w-full rounded-lg bg-[var(--pd-ink)] py-1 text-[11.5px] font-medium text-[var(--pd-paper)] disabled:opacity-40"
-                        >
-                          {annSaving ? "保存中…" : "保存批注"}
-                        </button>
-                      </div>
-                    )}
-
+                {/* Scheme A Right Margin: sits in reserved whitespace (AI margin notes & backlinks only) */}
+                {!isReference && (
+                  <aside className="space-y-2.5 pt-1" aria-label="AI 边注与关联">
+                    {!hasMarginItems ? null : null}
                     {annotations.map(ann => (
                       <div
                         key={ann.id}

@@ -371,13 +371,15 @@
 .pd-whisper-input::placeholder { color: var(--pd-ink-3); }
 .pd-whisper-input:focus { outline: none; box-shadow: none; }
 
+/* Scheme A: Fixed comfortable reading column (640px) + reserved right margin whitespace.
+   Prose NEVER reflows or squeezes when AI margin notes appear or disappear. */
 .pd-body-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 196px;
-  gap: 24px;
+  grid-template-columns: minmax(0, 640px) minmax(0, 196px);
+  gap: 28px;
   align-items: start;
 }
-.pd-body-grid.no-margin {
+.pd-pane.reference .pd-body-grid {
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }

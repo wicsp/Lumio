@@ -215,12 +215,14 @@ export type DeskPaperRef = z.infer<typeof DeskPaperRef>;
 export const DeskStateUpdate = z.strictObject({
   active_desk: z.string().min(1).max(120).optional(),
   desks: z.record(z.string().min(1).max(120), z.array(DeskPaperRef).max(DESK_MAX_PRIMARY_PAPERS)),
+  expected_revision: z.number().int().nonnegative().optional(),
 });
 export type DeskStateUpdate = z.infer<typeof DeskStateUpdate>;
 
 export const DeskState = z.strictObject({
   active_desk: z.string().min(1).max(120).optional(),
   desks: z.record(z.string().min(1).max(120), z.array(DeskPaperRef).max(DESK_MAX_PRIMARY_PAPERS)),
+  revision: z.number().int().nonnegative().default(0),
   updated: Timestamp.optional(),
 });
 export type DeskState = z.infer<typeof DeskState>;

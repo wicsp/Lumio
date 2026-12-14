@@ -1,14 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { ResourceRef } from "@lumio/schema";
+import { X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { t } from "../i18n.ts";
 import { buildFocus, navigateRoute } from "../workbench-assist.ts";
+import {
+  activeSelectionText,
+  type SelectionGranularity,
+  type SnappedSelection,
+  type ViewportExcerpt,
+} from "./fuzzy-selection.ts";
 import type { PaperRef } from "./state.ts";
 
 export function WhisperBar({
   session,
   focus,
+  deskRefs,
+  selection,
+  viewport,
+  onChangeGranularity,
+  onClearSelection,
   cue,
   onCue,
   onClearCue,
@@ -22,6 +34,11 @@ export function WhisperBar({
 }: {
   session: Session;
   focus?: ResourceRef;
+  deskRefs?: readonly ResourceRef[];
+  selection?: SnappedSelection;
+  viewport?: ViewportExcerpt;
+  onChangeGranularity?(g: SelectionGranularity): void;
+  onClearSelection?(): void;
   cue: string;
   onCue(text: string): void;
   onClearCue(): void;
@@ -62,9 +79,23 @@ export function WhisperBar({
     const controller = new AbortController();
     const request_id = newRequestId("chat");
     const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
-    const scoped = focus
-      ? buildFocus({ section, id: focus.id, label: focus.label, revision: focus.revision })
+    const selectionText = selection
+      ? activeSelectionText(selection)
+      : viewport?.excerpt
+        ? `[视口可见段落] ${viewport.excerpt}`
+        : undefined;
+    const baseFocus = focus
+      ? buildFocus({
+          section,
+          id: focus.id,
+          label: focus.label,
+          revision: focus.revision,
+          selection: selectionText,
+        })
       : undefined;
+    // 3-layer Desk Context: active paper (primary) + all other open papers on desk (selected) + fuzzy selection or viewport excerpt!
+    const otherRefs = (deskRefs ?? []).filter(ref => ref.id !== focus?.id).slice(0, 10);
+    const scoped = baseFocus ? { ...baseFocus, ...(otherRefs.length ? { selected: otherRefs } : {}) } : undefined;
 
     streamRef.current = controller;
     setBusy(true);
@@ -105,7 +136,7 @@ export function WhisperBar({
                 tool: ev.tool,
                 turn: ev.turn,
                 client: newRequestId("display"),
-                outcome: "presented",
+                outcome: document.visibilityState === "visible" ? "presented" : "deferred",
               }).catch(() => {});
             }
           } else if (ev.action.action === "desk_place") {
@@ -128,7 +159,7 @@ export function WhisperBar({
                 tool: ev.tool,
                 turn: ev.turn,
                 client: newRequestId("display"),
-                outcome: "presented",
+                outcome: document.visibilityState === "visible" ? "presented" : "deferred",
               }).catch(() => {});
             }
           } else if (ev.action.action === "desk_annotate") {
@@ -138,7 +169,7 @@ export function WhisperBar({
               tool: ev.tool,
               turn: ev.turn,
               client: newRequestId("display"),
-              outcome: "presented",
+              outcome: document.visibilityState === "visible" ? "presented" : "deferred",
             }).catch(() => {});
           } else if (ev.action.action === "show" && ev.action.panel.kind === "refs") {
             const first = ev.action.panel.refs[0];
@@ -183,12 +214,55 @@ export function WhisperBar({
         </div>
       )}
 
+      {selection ? (
+        <div className="w-full rounded-xl border border-[var(--pd-accent)]/35 bg-[var(--pd-paper)]/95 backdrop-blur px-3 py-1.5 shadow-sm flex items-center justify-between gap-2 text-[12px]">
+          <div className="min-w-0 flex-1 truncate text-[var(--pd-ink-2)]">
+            <span className="font-semibold text-[var(--pd-accent)] mr-1.5">已划线</span>
+            <span>「{activeSelectionText(selection).slice(0, 56)}{activeSelectionText(selection).length > 56 ? "…" : ""}」</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {(["raw", "sentence", "paragraph"] as const).map(g => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => onChangeGranularity?.(g)}
+                className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
+                  selection.granularity === g
+                    ? "bg-[var(--pd-ink)] text-[var(--pd-paper)] font-medium"
+                    : "text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)] hover:text-[var(--pd-ink)]"
+                }`}
+              >
+                {g === "raw" ? "词" : g === "sentence" ? "句" : "段"}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onClearSelection}
+              aria-label="清除划线"
+              className="ml-0.5 rounded p-0.5 text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : viewport ? (
+        <div className="max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/78 backdrop-blur px-3 py-0.5 text-[11px] text-[var(--pd-ink-3)] truncate">
+          视口感知 · 《{viewport.docTitle}》{viewport.excerpt.slice(0, 40)}{viewport.excerpt.length > 40 ? "…" : ""}
+        </div>
+      ) : null}
+
       <form onSubmit={e => void send(e)} className="pd-whisper-pill">
         <input
           value={input}
           onChange={e => setInput(e.target.value)}
           disabled={busy}
-          placeholder={focus?.label ? `对着《${focus.label}》开口…` : "像面对面一样对助手说一句…"}
+          placeholder={
+            selection
+              ? "对着这段划线直接开口或输入想法…"
+              : focus?.label
+                ? `对着《${focus.label}》开口…`
+                : "像面对面一样对助手说一句…"
+          }
           className="pd-whisper-input"
         />
         <button

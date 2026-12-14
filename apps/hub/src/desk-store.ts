@@ -19,6 +19,7 @@ export class DeskStore {
       CREATE TABLE IF NOT EXISTS desk_state (
         owner TEXT PRIMARY KEY REFERENCES actors(id),
         state TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
         updated TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS paper_annotations (
@@ -36,56 +37,80 @@ export class DeskStore {
       );
       CREATE INDEX IF NOT EXISTS paper_annotations_owner_doc ON paper_annotations(owner, doc_id, created);
     `);
+    if (!this.db.query<{ name: string }, []>("PRAGMA table_info(desk_state)").all().some(col => col.name === "revision")) {
+      this.db.exec("ALTER TABLE desk_state ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
+    }
   }
 
   get(owner: string): DeskState {
     const row = this.db
-      .query<{ state: string; updated: string }, [string]>("SELECT state, updated FROM desk_state WHERE owner = ?")
+      .query<{ state: string; revision: number; updated: string }, [string]>(
+        "SELECT state, revision, updated FROM desk_state WHERE owner = ?",
+      )
       .get(owner);
-    if (!row) return { desks: {} };
+    if (!row) return { desks: {}, revision: 0 };
     try {
-      const parsed = DeskState.safeParse({ ...JSON.parse(row.state), updated: row.updated });
+      const parsed = DeskState.safeParse({ ...JSON.parse(row.state), revision: row.revision, updated: row.updated });
       if (parsed.success) return parsed.data;
     } catch { /* fall back to empty desk */ }
-    return { desks: {} };
+    return { desks: {}, revision: 0 };
   }
 
-  put(owner: string, update: DeskStateUpdate, now = new Date().toISOString()): DeskState {
+  put(owner: string, update: DeskStateUpdate, now = new Date().toISOString()): { state: DeskState; conflict?: boolean } {
     const valid = DeskStateUpdate.parse(update);
+    const current = this.get(owner);
+    if (valid.expected_revision !== undefined && valid.expected_revision !== current.revision) {
+      return { state: current, conflict: true };
+    }
+    const nextRevision = current.revision + 1;
     const payload = JSON.stringify({
       ...(valid.active_desk ? { active_desk: valid.active_desk } : {}),
       desks: valid.desks,
     });
     this.db
       .query(
-        `INSERT INTO desk_state (owner, state, updated) VALUES (?, ?, ?)
-         ON CONFLICT(owner) DO UPDATE SET state = excluded.state, updated = excluded.updated`,
+        `INSERT INTO desk_state (owner, state, revision, updated) VALUES (?, ?, ?, ?)
+         ON CONFLICT(owner) DO UPDATE SET state = excluded.state, revision = excluded.revision, updated = excluded.updated`,
       )
-      .run(owner, payload, now);
-    return DeskState.parse({ ...valid, updated: now });
+      .run(owner, payload, nextRevision, now);
+    return {
+      state: DeskState.parse({
+        ...(valid.active_desk ? { active_desk: valid.active_desk } : {}),
+        desks: valid.desks,
+        revision: nextRevision,
+        updated: now,
+      }),
+    };
   }
 
-  placePrimary(owner: string, deskId: string | undefined, paper: DeskPaperRef, now = new Date().toISOString()): DeskState {
+  placePrimary(
+    owner: string,
+    deskId: string | undefined,
+    paper: DeskPaperRef,
+    now = new Date().toISOString(),
+  ): { state: DeskState; placed: boolean; full: boolean } {
     const current = this.get(owner);
     const targetDesk = deskId || current.active_desk || "free";
     const list = [...(current.desks[targetDesk] ?? [])];
     const key = `${paper.kind}:${paper.id}`;
-    const exists = list.some(item => `${item.kind}:${item.id}` === key);
-    if (!exists) {
-      if (list.length >= DESK_MAX_PRIMARY_PAPERS) {
-        // Respect the 4-paper cognitive cap by keeping the newest 3 + placed paper
-        list.splice(0, list.length - (DESK_MAX_PRIMARY_PAPERS - 1));
-      }
-      list.push(paper);
+    if (list.some(item => `${item.kind}:${item.id}` === key)) {
+      return { state: current, placed: true, full: false };
     }
-    return this.put(
+    // Never silently evict the human's existing primary papers when the 4-paper cap is reached.
+    if (list.length >= DESK_MAX_PRIMARY_PAPERS) {
+      return { state: current, placed: false, full: true };
+    }
+    list.push(paper);
+    const saved = this.put(
       owner,
       {
         active_desk: targetDesk,
         desks: { ...current.desks, [targetDesk]: list },
+        expected_revision: current.revision,
       },
       now,
     );
+    return { state: saved.state, placed: !saved.conflict, full: false };
   }
 
   listAnnotations(owner: string, docId: string): PaperAnnotation[] {
