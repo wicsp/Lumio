@@ -30,6 +30,7 @@ export const AttachmentRead = z.strictObject({
   index: z.number().int().min(0).max(7),
   offset: z.number().int().min(0).max(10000000).optional(),
 });
+export const CaptureReceiptQuery=z.strictObject({capture:idOf("cap")});
 export const ImportLink = z.strictObject({ url: z.url({ protocol: /^https?$/ }).max(2048) });
 export const SharedReading = z.strictObject({
   original: z.object({ body: z.string(), revision: KnowledgeRevision }).optional(),
