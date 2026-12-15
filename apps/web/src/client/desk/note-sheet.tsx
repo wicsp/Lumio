@@ -1,3 +1,4 @@
+import { ReadingSources } from "./shared-reading.tsx";
 import { VersionPanel } from "./version-panel.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaperAnnotation } from "@lumio/schema";
@@ -60,6 +61,7 @@ export function NoteSheet({
     ["paper", "source", "idea", "experiment", "post", "ai-note"].includes(note.data?.note.type ?? ""),
   );
 
+  const reading = useResource(editable && typeof client.sharedReading==="function" ? `pd:sources:${noteId}` : undefined, revision, () => client.sharedReading(noteId!), editable && !!client.sharedReading);
   const doc = useResource(editable ? `pd:doc:${noteId}` : undefined, revision, () => client.knowledgeDocument(noteId!), editable);
   const imageHosting = useResource(editable ? "pd:img-origins" : undefined, revision, () => client.imageHostingSettings(), editable);
   const annotationsRes = useResource(
@@ -161,10 +163,6 @@ export function NoteSheet({
 
   const incomingNotes = links.data?.incoming ?? [];
   const incomingTasks = links.data?.work_incoming ?? [];
-  const outgoingNotes = links.data?.outgoing ?? [];
-  const hasMarginItems =
-    !isReference &&
-    (annotations.length > 0 || incomingNotes.length > 0 || incomingTasks.length > 0 || outgoingNotes.length > 0);
   const sourceUrl = typeof display?.frontmatter.url === "string" ? safeExternalUrl(display.frontmatter.url) : undefined;
 
   function captureFuzzySelection() {
@@ -422,13 +420,19 @@ export function NoteSheet({
                   ) : (
                     <p className="text-sm text-[var(--pd-ink-3)]">暂无正文。</p>
                   )}
+                  {!editingBody && reading.data && <ReadingSources key={noteId} data={reading.data} open={id=>onPullRef({kind:"note",id},currentTitle)} />}
+                  {annotations.some(a=>a.author!=="ai") && <details className="mt-5 space-y-2 text-sm">
+                    <summary className="cursor-pointer">{t("Earlier annotations")}</summary>
+                    {annotations.filter(a=>a.author!=="ai").map(a=><div key={a.id} data-pd-annotation={noteId} data-pd-body={a.body} className="border-l-2 pl-3">
+                      <button type="button" className="text-left text-xs text-[var(--pd-ochre)]" onClick={()=>proseRef.current && revealQuote(proseRef.current,a.anchor)}>{a.anchor.exact}</button>
+                      <p className="whitespace-pre-wrap">{a.body}</p>
+                      <button type="button" className="text-xs" onClick={()=>void removeAnnotation(a.id)}>{t("Delete")}</button>
+                    </div>)}
+                  </details>}
                 </div>
-
-                {/* Scheme A Right Margin: sits in reserved whitespace (AI margin notes & backlinks only) */}
                 {!isReference && (
-                  <aside className="space-y-2.5 pt-1" aria-label="AI 边注与关联">
-                    {!hasMarginItems ? null : null}
-                    {annotations.map(ann => (
+                  <aside className="space-y-2.5 pt-1" aria-label={t("AI suggestions")}>
+                    {annotations.filter(ann=>ann.author==="ai").map(ann => (
                       <div
                         key={ann.id}
                         data-pd-annotation={noteId} data-suggestion={ann.author === "ai" ? ann.id : undefined}
@@ -496,70 +500,6 @@ export function NoteSheet({
                       </div>
                     ))}
 
-                    {incomingTasks.map(link => (
-                      <div
-                        key={link.task.id}
-                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
-                      >
-                        <span className="inline-block rounded px-1.5 py-0.5 text-[10.5px] font-semibold bg-[var(--pd-accent-soft)] text-[var(--pd-accent)] mb-1">
-                          关联任务
-                        </span>
-                        <div className="text-[12.5px] font-semibold text-[var(--pd-ink)] leading-snug">
-                          {link.task.title}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onPullRef({ kind: "task", id: link.task.id, title: link.task.title }, currentTitle)}
-                          className="mt-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)] hover:opacity-90"
-                        >
-                          拉出对照 →
-                        </button>
-                      </div>
-                    ))}
-
-                    {incomingNotes.map((link, idx) => (
-                      <div
-                        key={link.note.path + idx}
-                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
-                      >
-                        <span className="inline-block rounded px-1.5 py-0.5 text-[10.5px] font-semibold bg-[var(--pd-sage-soft)] text-[var(--pd-sage)] mb-1">
-                          反向链接
-                        </span>
-                        <div className="text-[12.5px] font-semibold text-[var(--pd-ink)] leading-snug">
-                          {link.note.title}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onPullRef({ kind: "note", id: link.note.id ?? link.note.path, title: link.note.title }, currentTitle)}
-                          className="mt-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)] hover:opacity-90"
-                        >
-                          拉出对照 →
-                        </button>
-                      </div>
-                    ))}
-
-                    {incomingNotes.length === 0 && incomingTasks.length === 0 && outgoingNotes.slice(0, 4).map((link, idx) => (
-                      <div
-                        key={(link.note?.path ?? link.target) + idx}
-                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors"
-                      >
-                        <span className="inline-block rounded px-1.5 py-0.5 text-[10.5px] font-semibold bg-[var(--pd-accent-soft)] text-[var(--pd-accent)] mb-1">
-                          文中引用
-                        </span>
-                        <div className="text-[12.5px] font-semibold text-[var(--pd-ink)] leading-snug">
-                          {link.note?.title ?? link.target}
-                        </div>
-                        {link.note && (
-                          <button
-                            type="button"
-                            onClick={() => onPullRef({ kind: "note", id: link.note!.id ?? link.note!.path, title: link.note!.title }, currentTitle)}
-                            className="mt-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)] hover:opacity-90"
-                          >
-                            拉出对照 →
-                          </button>
-                        )}
-                      </div>
-                    ))}
                   </aside>
                 )}
               </div>

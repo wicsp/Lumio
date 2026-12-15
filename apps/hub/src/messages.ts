@@ -184,6 +184,10 @@ export const en = {
   "native.wrong_runtime": "The session is not ready. Check its login, runtime connection, model, and permissions.",
 
   "work.blocked_dependencies": (tasks: unknown) => `Unfinished prerequisites: ${String(tasks)}`,
+  "writing.quote": "Your words",
+  "writing.hypothesis": "Hypothesis · Organized by AI",
+  "writing.interpretation": "AI interpretation",
+  "writing.decision": "Decision · Organized by AI",
   "editing.invalid": "Check the note title, content and version, then retry.",
   "editing.revision_conflict": "This note changed elsewhere. Your draft is kept; compare it with the latest saved version before continuing.",
   "editing.request_conflict": "This request ID was already used for a different edit. Keep the draft and check the earlier save.",
@@ -1233,6 +1237,10 @@ export const zh: typeof en = {
   "native.wrong_runtime": "会话尚未就绪，请检查登录、执行器连接、模型和权限。",
 
   "work.blocked_dependencies": (tasks: unknown) => `前置未完成：${String(tasks)}`,
+  "writing.quote": "你的原话",
+  "writing.hypothesis": "猜想 · AI 整理",
+  "writing.interpretation": "AI 解读",
+  "writing.decision": "决定 · AI 整理",
   "editing.invalid": "请检查笔记标题、正文和版本后重试。",
   "editing.revision_conflict": "笔记已在其他地方修改。草稿已保留，请与最新保存版本比较后继续。",
   "editing.request_conflict": "这个请求编号已用于不同的修改。请保留草稿并核对之前的保存。",

@@ -131,6 +131,7 @@ export class KnowledgeCreationStore {
     }
     if (bytes && !bytes.equals(note.content)) conflict("NOTE_RECOVERY_CONFLICT");
     if (!bytes) {
+      if (hooks.origin?.citations) await hooks.validateNew?.();
       try { await saveNewNote(this.vault, note); }
       catch (cause) {
         let current: Buffer | undefined;

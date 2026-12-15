@@ -1,3 +1,5 @@
+import {useMaterials,InputReceipts} from "./input-progress.tsx";
+import type {FocusSnapshot} from "@lumio/schema";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
@@ -61,6 +63,9 @@ export function WhisperBar({
   const currentLocation = useRef(locationKey);
   currentLocation.current = locationKey;
   const [input, setInput] = useState("");
+  const materials=useMaterials(session,onCue);
+  type Retry={message:string;request_id:string;focus?:FocusSnapshot;conversation?:string;running?:true};
+  const [failed,setFailed]=useState<Retry>();
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<AbortController | null>(null);
   const mainReq = useRef<Promise<string> | undefined>(undefined);
@@ -117,13 +122,13 @@ export function WhisperBar({
   }
 
 
-  async function send(event: FormEvent) {
+  async function send(event: FormEvent,retry?:Retry) {
     event.preventDefault();
-    const message = input.trim();
+    const message = retry?.message ?? (input.trim() || (materials.files.length?t("Attachments submitted"):""));
     if (!message || busy || streamRef.current) return;
-    setInput("");
+    if(!retry)setInput("");
     const controller = new AbortController();
-    const request_id = newRequestId("chat");
+    const request_id = retry?.request_id??newRequestId("chat");
     const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
     const supportsScene = session.client.supportsDeskScene?.();
     const selectionText = selection
@@ -140,7 +145,7 @@ export function WhisperBar({
           selection: selectionText,
         })
       : undefined;
-    const scoped = supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
+    const scoped = retry?retry.focus:supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
 
     streamRef.current = controller;
     setBusy(true);
@@ -148,9 +153,12 @@ export function WhisperBar({
     onLiveChange({ question: message, text: "" });
     let acc = "";
     let terminal = false;
+    const record:Retry=retry??{request_id,message,focus:scoped};
 
     try {
-      const conversation = await ensureMain();
+      if(!retry)await materials.submit(request_id);
+      const conversation = record.conversation??await ensureMain();
+      if(!record.conversation){record.conversation=conversation;record.running=recovery.current?true:undefined}
       if (session.signal.aborted || controller.signal.aborted) return;
       recovery.current?.begin(request_id, controller);
       for await (const ev of client.assistantEvents(
@@ -160,7 +168,7 @@ export function WhisperBar({
           message,
           ...(scoped && { focus: scoped }),
           workbench_receipts: true,
-          ...(recovery.current && { keep_running: true as const }),
+          ...(record.running && { keep_running: true as const }),
         },
         controller.signal,
         true,
@@ -222,6 +230,9 @@ export function WhisperBar({
         onCue(errorText(cause));
       }
     } finally {
+      if(!terminal&&!controller.signal.aborted&&!session.signal.aborted)setFailed(record);
+      else if(retry)setFailed(undefined);
+      materials.update();
       recovery.current?.finish(controller, terminal);
       onLiveChange(undefined);
       setBusy(false);
@@ -287,7 +298,14 @@ export function WhisperBar({
         </div>
       ) : null}
 
-      <form onSubmit={e => void send(e)} className="pd-whisper-pill">
+      <InputReceipts session={session} revision={materials.revision} busy={busy} open={id=>onPullRef({kind:id.startsWith("task_")?"task":"note",id},t("Recent inputs"))} chat={onExpandChat} notify={onCue}/>
+      {materials.chips}
+      {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("Text files enter shared knowledge. PDF and image files are stored privately.")}</span>}
+      {failed&&!busy&&<button type="button" className="text-xs rounded-md bg-[var(--pd-paper)] p-1" onClick={e=>void send(e,failed)}>{t("Retry this message")} · {failed.message.slice(0,38)}</button>}
+      <form onSubmit={e => void send(e)} className="pd-whisper-pill"
+        onDragOver={e=>e.preventDefault()} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();if(!busy&&client.supportsSharedInput?.())materials.attach(e.dataTransfer.files)}}}
+        onPaste={e=>{if(!busy&&client.supportsSharedInput?.()&&e.clipboardData.files.length)materials.attach(e.clipboardData.files)}}>
+        {!busy&&client.supportsSharedInput?.()&&materials.button}
         <input
           value={input}
           onChange={e => setInput(e.target.value)}
@@ -322,7 +340,7 @@ export function WhisperBar({
         ) : (
           <button
             type="submit"
-            disabled={!input.trim()}
+            disabled={!input.trim()&&!materials.files.length}
             className="shrink-0 rounded-full bg-[var(--pd-ink)] px-3.5 py-1.5 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-40 transition-opacity"
           >
             开口
