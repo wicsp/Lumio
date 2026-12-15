@@ -8,19 +8,8 @@ import {
 } from "@lumio/schema";
 import { en as hubEn, zh as hubZh } from "./messages.ts";
 
-/** Lightweight hybrid token estimator (CJK ~0.75 tok/char, ASCII/Latin ~0.27 tok/char). */
-export function estimateTokens(text: string): number {
-  if (!text) return 0;
-  let cjk = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) {
-      cjk++;
-    }
-  }
-  const other = text.length - cjk;
-  return Math.max(1, Math.round(cjk * 0.75 + other * 0.27));
-}
+import { estimateRequestTokens as estimateTokens } from "@lumio/assistant";
+export { estimateTokens };
 
 function shortHash(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -127,6 +116,13 @@ function parseSystemBlocks(systemText: string): { stablePrefix: string; blocks: 
         bytes: byteLen(text),
         content: text,
       });
+    }
+    for (const [key, label] of [["context_plan", "Context budget"], ["recall", "Read-only recall"], ["observed_revisions", "Observed revisions"], ["displayed_suggestions", "Displayed suggestions"]] as const) {
+      if (tailJson[key] === undefined || (Array.isArray(tailJson[key]) && !tailJson[key].length)) continue;
+      const text = JSON.stringify(tailJson[key], null, 2);
+      blocks.push({ id: "tail:" + key, label, source: key === "recall" ? "history" : "focus",
+        cache_zone: "dynamic_tail", tokens: estimateTokens(JSON.stringify(tailJson[key])), bytes: byteLen(JSON.stringify(tailJson[key])), content: text });
+      delete tailJson[key];
     }
     const restFocus: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(tailJson)) {
@@ -258,7 +254,7 @@ export function inspectConversationContext(
       }
     });
 
-    const totalTokens = blocks.reduce((sum, b) => sum + b.tokens, 0);
+    const totalTokens = estimateTokens(JSON.stringify(parsed));
     const stablePrefixTokens = blocks
       .filter(b => b.cache_zone === "stable_prefix")
       .reduce((sum, b) => sum + b.tokens, 0);

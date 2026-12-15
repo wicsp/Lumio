@@ -80,3 +80,49 @@ export async function confirmPresentation(id: string, slot: "primary" | "referen
   } while (performance.now() < deadline);
   return "deferred" as const;
 }
+
+// Capture synchronously before opening the conversation or awaiting network IO.
+// Do not use the debounced scroll sample as evidence of what was visible at send.
+function panel(id: string | undefined, right: boolean) {
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-pd-loaded]")).find(node =>
+    node.dataset.pdLoaded === id && !!node.closest(".pd-pane.reference") === right &&
+    !node.closest(".collapsed,[aria-hidden=true]") && node.getBoundingClientRect().width > 0);
+}
+
+function onScreen(el: Element) {
+  const r = el.getBoundingClientRect();
+  const x = (Math.max(r.left, 0) + Math.min(r.right, innerWidth)) / 2;
+  const y = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;
+  return r.width > 0 && r.height > 0 && el.contains(document.elementFromPoint(x, y));
+}
+
+function visibleText(root?: HTMLElement) {
+  if (!root) return;
+  const text: string[] = [];
+  for (const line of root.querySelectorAll("[data-reading] :is(p,h1,h2,h3,li,blockquote),.cm-content .cm-line")) {
+    if (!onScreen(line) || line.querySelector("p,li")) continue;
+    text.push((line.textContent ?? "").trim());
+    if (text.join(" ").length >= 320) break;
+  }
+  return text.join(" ").replace(/\s+/gu, " ").slice(0, 320) || undefined;
+}
+
+export function observeDesk(base: FocusSnapshot | undefined, desk: string, revision: number, paper?: PaperRef) {
+  const primary = panel(base?.primary?.id, false);
+  const secondary = panel(paper?.id, true);
+  const right = paper && paper.id !== base?.primary?.id ? {
+    module: paper.kind === "note" ? "knowledge" : "work", id: paper.id, revision: secondary?.dataset.revision,
+  } : undefined;
+  const displayed = primary ? Array.from(primary.querySelectorAll<HTMLElement>("[data-suggestion]"))
+    .filter(onScreen).map(n => n.dataset.suggestion!).slice(0, 8) : [];
+  const scene = { desk, revision, captured_at: new Date().toISOString(),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", displayed,
+    viewport: visibleText(primary), right, right_viewport: right && visibleText(secondary),
+    draft: primary?.dataset.draft ? true : undefined };
+  const focus = { ...base, primary: base?.primary && { ...base.primary, revision: primary?.dataset.revision ?? base.primary.revision } };
+  for (const candidate of [scene, { ...scene, right_viewport: undefined, viewport: undefined }, { ...scene, right: undefined, right_viewport: undefined, viewport: undefined }]) {
+    const parsed = FocusSnapshot.safeParse({ ...focus, scene: candidate });
+    if (parsed.success) return parsed.data;
+  }
+  return withReference(base, paper);
+}

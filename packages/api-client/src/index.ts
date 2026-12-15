@@ -49,6 +49,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     if (status === undefined) { try { error.hubUrl = new URL(base).origin; } catch { /* invalid URL */ } }
     return error;
   }
+  let deskScene = false;
   async function request<T>(path: string, params: Record<string, string>, schema: { parse(value: unknown): T }, body?: unknown, method?: string, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
     let status: number | undefined;
     try {
@@ -65,6 +66,7 @@ export function createClient(options: { url: string; token?: string; language?: 
       const responseBody: unknown = await response.json();
       if (!response.ok) throw new ApiClientError(ApiError.parse(responseBody).error, response.status);
       const result = schema.parse(responseBody);
+      if (path === "/v2/desk" && body === undefined) deskScene = response.headers.get("X-Lumio-Desk-Scene") === "1";
       const offline = response.headers.get("X-Lumio-Offline-Targets");
       if (offline) options.onOfflineTargets?.(offline.split(",").map(target => target.trim()));
       return result;
@@ -320,6 +322,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     /** 主对话（ADR 0059，A1-3）：幂等，没有时由 Hub 创建。 */
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
     /** 纸面书桌状态（ADR 0103）：跨设备同步每张桌子摊开的主纸与当前书桌。 */
+    supportsDeskScene() { return deskScene; },
     deskState() { return request("/v2/desk", {}, DeskState); },
     saveDeskState(input: DeskStateUpdate) { return request("/v2/desk", {}, DeskState, validate(DeskStateUpdate, input), "PUT"); },
     /** 文本引用锚点覆盖层批注与收件箱意图路由（ADR 0104）。 */

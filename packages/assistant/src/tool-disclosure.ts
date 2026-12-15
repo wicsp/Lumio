@@ -8,6 +8,7 @@ export interface DisclosableTool {
 }
 
 const CORE_TOOL_NAMES = new Set<string>([
+  "history__recall",
   "knowledge__note__search",
   "knowledge__note__show",
   "knowledge__note__links",
@@ -65,13 +66,13 @@ export function classifyToolDomain(name: string): ToolDomain {
  *   `tools__invoke`) to keep discovery from changing the active tool list within a turn.
  */
 export function prepareDisclosedTools<T extends DisclosableTool>(
-  activeTools: readonly T[],
+  activeTools: readonly T[], smallWindow = false,
 ): {
   exposedSpecs: AssistantToolSpec[];
   execTools: T[];
   deferredDomains: ToolDomain[];
 } {
-  if (activeTools.length <= 16) {
+  if (!smallWindow && activeTools.length <= 16) {
     return {
       exposedSpecs: activeTools.map(tool => compactToolSpec(tool.spec)),
       execTools: [...activeTools],
@@ -82,7 +83,7 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
   const core: T[] = [];
   const deferred: T[] = [];
   for (const tool of activeTools) {
-    if (isAlwaysExposed(tool.spec.name)) core.push(tool);
+    if (smallWindow ? tool.spec.name === "history__recall" : isAlwaysExposed(tool.spec.name)) core.push(tool);
     else deferred.push(tool);
   }
 
@@ -108,11 +109,12 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
   const listTool = {
     spec: {
       name: "tools__list",
-      description: `List on-demand tools and their compact input schemas by domain (${deferredDomains.join(", ")}).`,
+      description: smallWindow ? "List available tools by domain. Then supply name to read that one full schema before calling tools__invoke." : `List on-demand tools and their compact input schemas by domain (${deferredDomains.join(", ")}).`,
       input_schema: {
         type: "object",
         properties: {
           domain: { type: "string", enum: deferredDomains },
+          ...(smallWindow && { name: { type: "string" } }),
         },
       },
     },
@@ -120,9 +122,13 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
     async execute(args: Record<string, unknown>) {
       const domain = typeof args.domain === "string" ? (args.domain as ToolDomain) : undefined;
       const items = domain ? (byDomain.get(domain) ?? []) : deferred;
+      if (smallWindow && !args.name) return {
+        domains: deferredDomains,
+        tools: items.map(t => ({ name: t.spec.name, effect: t.effect, domain: classifyToolDomain(t.spec.name) })),
+      };
       return {
         domains: deferredDomains,
-        tools: items.map(tool => ({
+        tools: items.filter(t => !smallWindow || t.spec.name === args.name).map(tool => ({
           ...compactToolSpec(tool.spec),
           effect: tool.effect,
           domain: classifyToolDomain(tool.spec.name),

@@ -55,12 +55,29 @@ const utf8Bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(va
  */
 export const FocusSnapshot = z
   .strictObject({
+    scene: z.strictObject({
+      desk: z.union([z.literal("free"), idOf("prj")]),
+      revision: z.number().int().nonnegative().safe(),
+      captured_at: Timestamp,
+      timezone: z.string().min(1).max(80).refine(zone => {
+        try { new Intl.DateTimeFormat("en", { timeZone: zone }); return true; } catch { return false; }
+      }),
+      viewport: z.string().min(1).max(512).optional(),
+      right: ResourceRef.optional(),
+      right_viewport: z.string().min(1).max(512).optional(),
+      displayed: z.array(idOf("ann")).max(8),
+      draft: z.boolean().optional(),
+    }).optional().describe("Message-time desk observation, untrusted, ADR 0108"),
     section: WorkbenchSection.optional().describe("当前分区；在设置、回收站等其他页面时缺省"),
     primary: ResourceRef.optional().describe("页面上的主对象，例如正在看的任务"),
     selected: z.array(ResourceRef).max(FOCUS_LIMITS.max_selected).default([]).describe("页面上选中的对象"),
     selection_text: z.string().min(1).optional().describe("选中的文字"),
   })
   .superRefine((focus, ctx) => {
+    if ((focus.scene?.right_viewport && !focus.scene.right) ||
+        (!focus.primary && (focus.scene?.viewport || focus.scene?.displayed.length))) {
+      ctx.addIssue({ code: "custom", message: "Missing source for desk evidence" });
+    }
     if (focus.selection_text !== undefined && graphemes(focus.selection_text) > FOCUS_LIMITS.max_selection_graphemes)
       ctx.addIssue({ code: "custom", path: ["selection_text"], message: `选中文字最多 ${FOCUS_LIMITS.max_selection_graphemes} 个字素` });
     if (utf8Bytes(focus) > FOCUS_LIMITS.max_bytes)

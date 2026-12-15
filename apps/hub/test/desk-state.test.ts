@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { ContextInspectorResponse, DeskBrief, DeskState, PaperAnnotation, WorkbenchAction } from "@lumio/schema";
 import { inspectConversationContext } from "../src/context-inspector.ts";
-import { buildHeuristicBrief, scopeDeskBrief, type DeskBriefInputs } from "../src/desk-brief.ts";
+import { readDeskBrief, buildHeuristicBrief, scopeDeskBrief, type DeskBriefInputs } from "../src/desk-brief.ts";
 import { DeskStore } from "../src/desk-store.ts";
 import { routeInboxIntent } from "../src/inbox-intent.ts";
 
@@ -240,4 +240,17 @@ test("desk brief isolates project snapshots and sorts by finish before limiting"
   expect(scoped.tasks.map(t => t.id)).toEqual(["ta"]);
   expect(scopeDeskBrief("free", { ...inputs, project: undefined }).jobs.map(j => j.spec.id)).toEqual(["11", "9"]);
   expect(() => scopeDeskBrief("b", inputs)).toThrow();
+});
+
+test("assistant rechecks the brief even if the user never opened the summary page", () => {
+  const db = setupDb();
+  const store = new DeskStore(db);
+  const owner = "act_01J00000000000000000000001";
+  const input = { tasks: [], jobs: [], papers: [{ kind: "note" as const, id: "n", title: "old-title" }] };
+  readDeskBrief(store, owner, "free", input);
+  input.papers[0]!.title = "fresh-title";
+  const fresh = readDeskBrief(store, owner, "free", input, false);
+  expect(fresh.summary).toContain("fresh-title");
+  expect(fresh.summary).not.toContain("old-title");
+  db.close();
 });

@@ -124,3 +124,13 @@ test("new contracts are registered for JSON Schema export", () => {
   for (const name of ["focus-snapshot", "workbench-action", "notice", "notice-list", "exploration", "exploration-command", "decision-gate-binding", "assistant-main"])
     expect(name in CONTRACTS).toBe(true);
 });
+
+test("desk scene is optional and separates selections from passive evidence within focus budget", () => {
+  const scene = { desk: project.id, revision: 4, timezone: "Asia/Singapore", captured_at: now, viewport: "passive", displayed: [], right: task };
+  expect(FocusSnapshot.parse({ primary: note, scene, selection_text: "chosen" }).scene).toEqual(scene);
+  expect(FocusSnapshot.parse({ primary: note }).scene).toBeUndefined();
+  for (const invalid of [{ timezone: "Not/AZone" }, { viewport: "x".repeat(513) }, { revision: -1 }, { right: undefined, right_viewport: "hidden" }]) {
+    expect(FocusSnapshot.safeParse({ primary: note, scene: { ...scene, ...invalid } }).success).toBe(false);
+  }
+  expect(FocusSnapshot.safeParse({ scene }).success).toBe(false);
+});

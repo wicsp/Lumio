@@ -978,6 +978,7 @@ export function PaperDeskApp({
       {/* Bottom Floating Whisper Bar (unified input for fuzzy selection, viewport context & whole desk) */}
       <WhisperBar
         session={session}
+        deskRevision={() => hubRevisionRef.current}
         focus={assistantFocus}
         deskId={activeDesk.id}
         reference={reference}

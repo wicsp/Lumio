@@ -31,11 +31,11 @@ function scenario(model: AssistantModel) {
   ];
   store.putConversation(AssistantConversation.parse({ id: main, owner, title: "Synthetic main", revision: 1, created: context.now().toISOString(), updated: context.now().toISOString() }));
   let service = new AssistantService(store, model, tools, context);
-  return { store, events, hidden,
+  return { store, events, hidden, context, advance(ms: number) { clock += ms; },
     restart() { service = new AssistantService(store, model, tools, context); },
-    async chat(message: string, primary: ResourceRef = task, selected: ResourceRef[] = []) {
+    async chat(message: string, primary: ResourceRef = task, selected: ResourceRef[] = [], scene?: unknown) {
       clock += 1000;
-      return service.chat({ conversation: main, request_id: `synthetic-topic-${++requests}`, message, focus: { section: primary.module === "knowledge" ? "knowledge" : "work", primary, selected } }, owner, { event: event => events.push(event) });
+      return service.chat({ conversation: main, request_id: `synthetic-topic-${++requests}`, message, focus: { section: primary.module === "knowledge" ? "knowledge" : "work", primary, selected, scene } }, owner, { event: event => events.push(event) });
     },
   };
 }
@@ -122,4 +122,67 @@ test("right reference is authorized separately without replacing the current pap
   run.hidden.add(note.id);
   await run.chat("Explain this", other, [reference]);
   expect(data(inputs[2]!).desk_index?.right_reference).toBeUndefined();
+});
+
+test("model requests pin the send-time desk across tools and recheck right-pane visibility", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(input);
+    f.hidden.add(note.id);
+    return inputs.length < 3 ? call("knowledge__note__show", { ref: task.id }) : reply("done");
+  } });
+  f.context.workbench!.deskContext = async (_owner, _agent, _signal, _scope, focus, pinned) => {
+    const now = pinned ?? { desk: inputs.length ? "wrong-desk" : focus!.scene!.desk, revision: 1 };
+    return { pinned: now, desk_index: now };
+  };
+  const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(),
+    viewport: "main excerpt", right: note, right_viewport: "right excerpt", displayed: [] };
+  await f.chat("看看这里", task, [], scene);
+  expect(inputs).toHaveLength(3);
+  expect(data(inputs[0]!).focus.scene.right_viewport).toBe("right excerpt");
+  for (const input of inputs.slice(1)) {
+    expect(data(input).desk_index.desk).toBe("free");
+    expect(data(input).focus.scene.viewport).toBe("main excerpt");
+    expect(data(input).focus.selection_text).toBeUndefined();
+    expect(input.messages[0]!.content).not.toContain("right excerpt");
+  }
+});
+
+test("local yesterday recalls the ordered exchange across a topic switch without changing the UI", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(input);
+    if (inputs.length === 1) return reply("1. 全文\n2. 层级检索");
+    if (input.messages.at(-1)?.content === "再核实原话") return call("history__recall", { query: "检索", resource: note.id });
+    return reply("done");
+  } });
+  const scene = () => ({ desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] });
+  await f.chat("比较检索方案", note, [], scene());
+  f.advance(23 * 3600_000);
+  for (let i = 0; i < 6; i++) await f.chat("其他话题", task, [], scene());
+  f.advance(2 * 3600_000);
+  f.restart();
+  await f.chat("昨天第二种方法呢？", task, [], scene());
+  const recalled = data(inputs.at(-1)!).recall;
+  expect(recalled.day).toBe("2026-11-13");
+  expect(recalled.entries[0]).toMatchObject({ question: "比较检索方案", reply: "1. 全文\n2. 层级检索", reasons: ["date", "ordered_options"] });
+  expect(data(inputs.at(-1)!).focus.primary.id).toBe(task.id);
+  await f.chat("再核实原话", task, [], scene());
+  expect(data(inputs.at(-1)!).recall.entries[0].reply).toContain("层级检索");
+  f.hidden.add(note.id);
+  await f.chat("再核实原话", task, [], scene());
+  expect(data(inputs.at(-1)!).recall.entries).toEqual([]);
+  expect(f.store.turns().flatMap(t => f.store.calls(t.id)).map(c => c.name)).toEqual(["history__recall", "history__recall"]);
+});
+
+test("a right-paper answer cannot leak into history after revocation even when the primary topic stays visible", async () => {
+  const requests: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) { requests.push(input); return reply("detail-from-the-reference"); } });
+  const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(),
+    right: note, right_viewport: "private-after-turn", displayed: [] };
+  await f.chat("a question", task, [], scene);
+  f.hidden.add(note.id);
+  await f.chat("继续之前的讨论", task);
+  expect(JSON.stringify(requests.at(-1))).not.toContain("private-after-turn");
+  expect(JSON.stringify(requests.at(-1))).not.toContain("detail-from-the-reference");
 });

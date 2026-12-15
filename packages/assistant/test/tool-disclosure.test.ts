@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compactToolSchema, prepareDisclosedTools, type DisclosableTool } from "../src/tool-disclosure.ts";
+import { compactToolSchema, compactToolSpec, prepareDisclosedTools, type DisclosableTool } from "../src/tool-disclosure.ts";
 
 function fakeTool(name: string, effect: "read" | "write" = "read"): DisclosableTool {
   return {
@@ -80,4 +80,15 @@ test("prepareDisclosedTools keeps core tools fixed and exposes deferred tools vi
   const invokeTool = execTools.find(t => t.spec.name === "tools__invoke")!;
   const result = await invokeTool.execute({ name: "work__project__create", args: { id: "proj_1" } }, undefined as never);
   expect(result).toEqual({ invoked: "work__project__create", args: { id: "proj_1" } });
+});
+
+test("small windows retain a tool index and can retrieve a single complete constrained schema", async () => {
+  const raw = [fakeTool("history__recall"), fakeTool("work__task__update", "write"), fakeTool("knowledge__note__show")];
+  const { exposedSpecs, execTools } = prepareDisclosedTools(raw, true);
+  expect(exposedSpecs.map(s => s.name)).toEqual(["history__recall", "tools__list", "tools__invoke"]);
+  const list = execTools.find(t => t.spec.name === "tools__list")!;
+  expect(JSON.stringify(await list.execute({}, undefined as never))).not.toContain("input_schema");
+  const result = await list.execute({ name: "work__task__update" }, undefined as never) as { tools: DisclosableTool["spec"][] };
+  expect(result.tools).toHaveLength(1);
+  expect(result.tools[0]?.input_schema).toEqual(compactToolSpec(raw[1]!.spec).input_schema);
 });

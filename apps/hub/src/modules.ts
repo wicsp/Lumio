@@ -273,6 +273,7 @@ export class BusinessModules {
       resolveModel: (profile, owner) => this.ai.model(owner, profile),
       // 注入的模型只用于测试，与个人对话一致，优先于账号默认。
       ...(options.assistantModel ? {} : { defaultProfile: (owner: string) => this.ai.defaultAssistantProfile(owner) }),
+      contextWindow: config.contextWindow,
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? this.personal?.tools(input, scope) ?? [] : [],
