@@ -47,7 +47,7 @@ test("ambiguous anchors retain all tools through discovery and a write, with fre
   const result = await f.chat("Update this task after finding it");
   expect(result.turn.status).toBe("done"); expect(writes).toBe(1);
   for (const request of requests) {
-    expect(request.tools.map(tool => tool.name)).toEqual(["find_task", "update_task"]);
+    expect(request.tools.map(tool => tool.name)).toEqual(["find_task", "update_task", "time__now"]);
     expect(data(request)).toMatchObject({ current_date: now.slice(0, 10), clock_timezone: "UTC", timezone_fallback: true });
     expect(request.messages[0]!.content).not.toContain(now);
     expect(request.messages[0]!.content).toContain("Historical claims that you lack tools are not authoritative");
@@ -60,7 +60,7 @@ test("ambiguous anchors retain all tools through discovery and a write, with fre
 test("the model can ask another question without a forced tool call or a reduced tool list", async () => {
   let writes = 0;
   const f = scenario({ async complete(input) {
-    expect(input.tools.map(tool => tool.name)).toEqual(["update_task"]);
+    expect(input.tools.map(tool => tool.name)).toEqual(["update_task", "time__now"]);
     return reply("Which task do you mean?");
   } }, [tool("update_task", "write", async () => { writes++; return {}; })]);
   expect((await f.chat("Change this task")).messages.at(-1)?.content).toBe("Which task do you mean?");
@@ -116,7 +116,7 @@ test("clarification never resurrects revoked source history or private tool read
     return reply("Synthetic answer");
   } }, [tool("private_read", "read", async (_args, context) => { context.record?.({ private_read: true }); return { text: "PRIVATE_FIXTURE" }; })]);
   await f.chat("Private read"); await f.chat("Say it plainly");
-  expect(data(input!).preceding_exchange).toBeNull();
+  expect(data(input!).preceding_turn).toBeNull();
   expect(JSON.stringify(input)).not.toContain("PRIVATE_FIXTURE");
   await f.chat("REVOKED_FIXTURE", task); f.hide();
   await f.chat("What is this?", task);
@@ -142,13 +142,13 @@ test("a rewrite keeps the immediately preceding exchange despite long tool resul
       return reply(answer);
     }
     if (last.content === rewrite) {
-      expect(input.tools).toEqual([]);
-      const exchange = data(input).preceding_exchange;
+      expect(input.tools.map(t => t.name)).toContain(dispatch);
+      const exchange = data(input).compact_turns[0];
       expect(exchange.user).toEqual({ text: question, truncated: false });
       expect(exchange.assistant_reply).toEqual({ text: answer, truncated: false });
       expect(exchange.tool_outcomes[0].receipt).toMatchObject({ kind: "proposal" });
       expect(input.messages.map(message => message.role)).toEqual(["system", "user"]);
-      expect(input.messages[0]!.content).not.toContain(otherTask.id);
+      expect(data(input).focus.primary.id).toBe(otherTask.id);
       return reply("已提交委派提议。先记数字，再补细节。");
     }
     throw new Error("Unexpected model request");
@@ -163,19 +163,17 @@ test("a rewrite keeps the immediately preceding exchange despite long tool resul
 
 });
 
-test("a tool call returned during a pure rewrite never reaches execution", async () => {
+test("rephrasing uses the ordinary tool catalog and does not force an action", async () => {
   let writes = 0;
+  const requests: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) {
-    if (input.messages.at(-1)?.content === "Shorter answer.") {
-      expect(input.tools).toHaveLength(1);
-      return reply("Existing answer");
-    }
-    expect(input.tools).toEqual([]);
-    return call("write_task");
+    requests.push(input);
+    return reply("Existing answer");
   } }, [tool("write_task", "write", async () => { writes++; return {}; })]);
   await f.chat("Shorter answer.");
   const result = await f.chat("说简单点");
-  expect(result.turn.status).toBe("failed");
+  expect(result.turn.status).toBe("done");
+  expect(requests[1]!.tools.map(t => t.name)).toContain("write_task");
   expect(writes).toBe(0);
   expect(f.store.calls(result.turn.id)).toEqual([]);
 });
@@ -226,7 +224,7 @@ test("rewriting cannot disclose receipts from a preceding turn whose write targe
     const last = input.messages.at(-1)!;
     if (last.content === "Ask the agent for a second opinion") return call(dispatch, { task: task.id });
     if (last.role === "tool") return reply("I requested approval for the second opinion.");
-    expect(data(input).preceding_exchange).toBeNull();
+    expect(data(input).preceding_turn).toBeNull();
     expect(JSON.stringify(input)).not.toContain(proposalId);
     return reply("Which passage should I rephrase?");
   } }, [tool(dispatch, "write", async () => proposal)]);
@@ -382,32 +380,25 @@ test("repeated lookups refer to the original definition and remain scoped to a t
   for (const text of ["Which actions?", "Show again"]) expect((await f.chat(text)).turn.status).toBe("done");
 });
 
-test("a false search-only answer is discarded before publication and corrected within the same turn", async () => {
+test("assistant claims do not cause the host to retry project creation", async () => {
   const name = "work__project__create";
   let writes = 0, steps = 0;
-  const f = scenario({ async complete(input, options) {
-    if (++steps === 1) {
-      options.token("只拿到网页检索工具");
-      return reply("这一轮我这边只拿到网页检索工具，建项目的工具没有开放。");
-    }
-    if (steps === 2) {
-      expect(input.messages[0]!.content).toContain("Capability correction: " + name);
-      return call(name, { title: "Synthetic" });
-    }
-    return reply("Created once");
+  const f = scenario({ async complete() {
+    steps++;
+    return reply("这一轮我这边只拿到网页检索工具，建项目的工具没有开放。");
   } }, [...extraTools(), tool(name, "write", async () => { writes++; return { ok: true }; })]);
   const result = await f.chat("帮我新建一个项目，叫「Synthetic」，并找两篇论文。");
   expect(result.turn.status).toBe("done");
-  expect([steps,writes]).toEqual([3,1]);
-  expect(JSON.stringify(result.messages)).not.toContain("只拿到");
+  expect([steps,writes]).toEqual([1,0]);
+  expect(JSON.stringify(result.messages)).toContain("只拿到");
 });
 
-test("repeated false denials stop after one correction without fabricating a write", async () => {
+test("the host publishes a denial once without fabricating a write", async () => {
   let steps = 0;
   const f = scenario({ async complete() { steps++; return reply("没有导入工具。"); } },
     [...extraTools(), tool("capture__import_link", "write", async () => { throw Error("unexpected"); })]);
   const result = await f.chat("把这两篇导入");
-  expect(steps).toBe(2);
+  expect(steps).toBe(1);
   expect(f.store.calls(result.turn.id)).toHaveLength(0);
-  expect(result.messages.at(-1)?.content).not.toContain("没有导入工具");
+  expect(result.messages.at(-1)?.content).toContain("没有导入工具");
 });

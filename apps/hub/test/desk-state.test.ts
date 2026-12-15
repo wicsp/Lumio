@@ -100,7 +100,7 @@ test("DeskStore persists TextQuote overlay annotations per owner and document", 
   db.close();
 });
 
-test("routeInboxIntent classifies task/reference/idea and supports pluggable custom evaluator", async () => {
+test("routeInboxIntent leaves captures unclassified unless a model evaluates them", async () => {
   const projects = [
     {
       schema_version: 2 as const,
@@ -120,11 +120,12 @@ test("routeInboxIntent classifies task/reference/idea and supports pluggable cus
   ];
 
   const taskRoute = await routeInboxIntent({ text: "下周开会需要准备论文写作 1 分钟发言稿" }, projects);
-  expect(taskRoute.intent).toBe("task");
-  expect(taskRoute.suggested_desk).toBe("prj_01J00000000000000000000001");
-
-  const refRoute = await routeInboxIntent({ text: "https://arxiv.org/abs/2401.00001" }, projects);
-  expect(refRoute.intent).toBe("reference");
+  expect(taskRoute).toMatchObject({ intent: "note", confidence: 0 });
+  expect(taskRoute.suggested_desk).toBeUndefined();
+  const url = "https://arxiv.org/abs/2401.00001";
+  expect(await routeInboxIntent({text: url}, projects)).toMatchObject({intent:"note", confidence:0});
+  expect(await routeInboxIntent({text:"开会", url}, projects, async () => { throw Error("offline"); }))
+    .toMatchObject({intent:"reference", confidence:0});
 
   const customRoute = await routeInboxIntent(
     { text: "随便一句" },

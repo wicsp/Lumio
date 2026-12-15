@@ -155,7 +155,7 @@ for (const [activeModel, clientSearch] of [
     expect(String(url)).toBe("https://api.deepseek.com/v1/chat/completions");
     const last = body.messages.at(-1);
     if (last.content === "简单点") {
-      expect(body.tools).toBeUndefined();
+      expect(body.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: "skill__load" }) }));
     } else {
       const tools = body.tools as { type: string; function?: { name: string } }[];
       const stable = tools.some(tool => tool.function?.name === "skill__load");
@@ -517,8 +517,8 @@ test("DeepSeek completes tool continuations and saved conversation history; HTTP
   } finally { await hub?.stop(); await rm(temp, { recursive: true, force: true }); }
 });
 
-test("Flash receives one callable catalog for project creation and imports, preserving observable search", async () => {
-  for (const [message, name] of [["帮我新建项目并查找论文","work__project__create"],["把这两篇导入","capture__import_link"]] as const) {
+test("Flash receives one callable catalog for stable mode and imports, preserving observable search", async () => {
+  for (const [message, name] of [["帮我新建项目并查找论文","skill__load"],["把这两篇导入","capture__import_link"]] as const) {
     let checked = false;
     const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" }, fake((_url, init) => {
       const body = JSON.parse(String(init?.body));

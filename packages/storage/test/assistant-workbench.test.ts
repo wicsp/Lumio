@@ -64,7 +64,7 @@ function containsToolPair(messages: AssistantModelMessage[], output: string): bo
   return index > 0 && (messages[index - 1]!.tool_calls?.some(call => call.id === messages[index]!.tool_call_id) ?? false);
 }
 
-test("focus, exact refs and visible titles select anchors as the assistant agent and snapshot only visible focus", async () => {
+test("focus, exact refs and structural selections select anchors as the assistant agent and snapshot only visible focus", async () => {
   const db = new Database(":memory:");
   const requests: AssistantModelRequest[] = [];
   try {
@@ -89,16 +89,16 @@ test("focus, exact refs and visible titles select anchors as the assistant agent
     });
     expect(f.events.filter(event => event.type === "topic").at(-1)).toEqual({ type: "topic", turn: second.turn.id, anchors: [paperRef] });
 
-    await f.chat("Continue from Synthetic prerequisite", paperRef, { focus: { selected: [taskRef, paperRef], primary: paperRef } });
+    await f.chat("Continue from lumio:" + taskRef.id, paperRef, { focus: { selected: [taskRef, paperRef], primary: paperRef } });
     expect(workbenchData(requests[2]!).anchors.map((entry: { ref: ResourceRef }) => entry.ref)).toEqual([taskRef]);
     await f.chat("这个怎么样", undefined, { focus: { primary: deniedRef, selected: [], selection_text: "PRIVATE SELECTION" } });
-    expect(requests[3]!.messages[0]!.content).toContain("Ask a short clarifying question");
+    expect(workbenchData(requests[3]!).anchors).toEqual([]);
     expect(requests[3]!.messages[0]!.content).not.toContain("PRIVATE");
     expect(requests[3]!.messages[0]!.content).not.toContain(deniedRef.id);
-    expect(requests[3]!.tools).toEqual([]);
+    expect(requests[3]!.tools.map(t => t.name)).toContain("time__now");
 
     await f.chat("这个呢", undefined, { focus: { selected: [taskRef, paperRef], primary: taskRef } });
-    expect(requests[4]!.messages[0]!.content).toContain("Ask a short clarifying question");
+    expect(workbenchData(requests[4]!).anchors.map((entry: { ref: ResourceRef }) => entry.ref)).toEqual([taskRef,paperRef]);
     await f.chat("对比这两个", undefined, { focus: { selected: [taskRef, paperRef] } });
     expect(workbenchData(requests[5]!).anchors.map((entry: { ref: ResourceRef }) => entry.ref)).toEqual([taskRef, paperRef]);
     expect(f.events.filter(event => event.type === "topic")).toHaveLength(4);
