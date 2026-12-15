@@ -281,7 +281,8 @@ export class BusinessModules {
       ...(options.assistantModel ? {} : { defaultProfile: (owner: string) => this.ai.defaultAssistantProfile(owner) }),
       contextWindow: config.contextWindow,
       skillMode: process.env.LUMIO_ASSISTANT_SKILLS === "legacy" ? "legacy"
-        : process.env.LUMIO_ASSISTANT_SKILLS === "examples" ? "examples" : "focused",
+        : process.env.LUMIO_ASSISTANT_SKILLS === "examples" ? "examples"
+        : process.env.LUMIO_ASSISTANT_SKILLS === "focused" ? "focused" : "stable",
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],

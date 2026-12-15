@@ -35,7 +35,7 @@ const cards = {
   },
 };
 type Skill = keyof typeof cards;
-export type SkillMode = "legacy" | "examples" | "focused";
+export type SkillMode = "stable" | "legacy" | "examples" | "focused";
 export function explicitlyCreatesProject(text: string) {
   return /(?:创建|新建|建(?!议)|(?<!打)开(?:个|一个|新)|添加|新增|建立).{0,20}项目|\b(?:create|start|new|add|make|set up)\b.{0,32}\bproject\b/iu.test(text);
 }
@@ -122,4 +122,40 @@ export function deniesAction(action: string, answer: string) {
     /(?:只(?:有|拿到|能用)|仅有).{0,15}(?:检索|搜索).{0,6}工具|only.{0,18}search tool/iu.test(line) ||
     (topic.test(line) && /工具|权限|能力|接口|tool|access|function/iu.test(line) &&
       /没(?:有|拿到|开放|提供|有权限)|未(?:开放|提供|启用|授权)|不可用|无权|无法使用|不能使用|未能使用|unavailable|not (?:available|enabled|provided)|no (?:access|tool)|(?:don't|do not|cannot|can't) (?:have|access|use)/iu.test(line)));
+}
+
+// This catalog has no message or focus input. Only the Agent selects a method.
+// The names and examples in a loaded method reflect this turn's real grants.
+export function onDemandPlan(specs: readonly AssistantToolSpec[]) {
+  const available = new Set(specs.map(s => s.name));
+  const catalog = (Object.keys(cards) as Skill[]).filter(key =>
+    cards[key].names.some(name => available.has(name)) || (key === "read" && available.has(importLink)));
+  function lookup(key: string) {
+    if (!catalog.includes(key as Skill)) return;
+    const skill = key as Skill;
+    const card = cards[skill];
+    const names = [...card.names, ...(skill === "read" ? [importLink] : [])].filter(name => available.has(name));
+    const name = skill === "desk" && names.includes(projectCreate) ? projectCreate :
+      skill === "read" && names.includes(importLink) ? importLink : names.find(n => skillExamples[n]);
+    const args = name === importLink ? { url: "<authorized paper URL>" } : name && skillExamples[name];
+    return { skill, names, guide: card.guide, ...(args && { example: { name, args } }) };
+  }
+  return { catalog, lookup, selected: [], instructions: "", independentQuestion: false,
+    direct: new Set(["web__search", recall, "skill__load"]) };
+}
+
+export function loadSkill(plan: ReturnType<typeof onDemandPlan>) {
+  return {
+    spec: { name: "skill__load", description: "Load a method, permitted names and a tools__invoke example. Never executes actions.",
+      input_schema: { type: "object", properties: { skill: { type: "string", enum: Object.keys(cards) } },
+        required: ["skill"], additionalProperties: false } },
+    effect: "read" as const,
+    async execute(args: Record<string, unknown>) {
+      if (typeof args.skill === "string" && Object.keys(args).length === 1) {
+        const card = plan.lookup(args.skill);
+        if (card) return card;
+      }
+      return { error: "Method unavailable", available: plan.catalog };
+    },
+  };
 }

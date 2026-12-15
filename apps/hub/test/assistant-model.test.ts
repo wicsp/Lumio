@@ -123,7 +123,7 @@ for (const [activeModel, clientSearch] of [
   const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com/v1", model: defaultModel, credential: () => "synthetic-key" }, fake((url, init) => {
     const body = JSON.parse(String(init?.body));
     if (body.stream !== true && String(url) === "https://api.deepseek.com/v1/chat/completions") {
-      expect(native && clientSearch).toBe(true);
+      expect(native).toBe(true);
       searches++;
       expect(body.model).toBe("deepseek-flash");
       expect(body.thinking).toEqual({ type: "enabled" });
@@ -158,13 +158,15 @@ for (const [activeModel, clientSearch] of [
       expect(body.tools).toBeUndefined();
     } else {
       const tools = body.tools as { type: string; function?: { name: string } }[];
-      expect(tools.some(tool => tool.type === "deepseek_web_search")).toBe(native);
+      const stable = tools.some(tool => tool.function?.name === "skill__load");
+      expect(tools.some(tool => tool.type === "deepseek_web_search")).toBe(native && !stable);
       expect(tools.some(tool => tool.function?.name === WEB_SEARCH_TOOL)).toBe(true);
-      expect(tools.some(tool => tool.function?.name === localTool)).toBe(true);
+      expect(tools.some(tool => tool.function?.name === localTool)).toBe(!stable);
+      const useClient = stable || clientSearch;
       if (last.role !== "tool") return streamed(chunk({ tool_calls: [
-        { index: 0, id: "fixture-call", type: "function", function: { name: executedTool, arguments: clientSearch ? '{"query":" synthetic release "}' : "{}" } },
+        { index: 0, id: "fixture-call", type: "function", function: { name: useClient ? WEB_SEARCH_TOOL : executedTool, arguments: useClient ? '{"query":" synthetic release "}' : "{}" } },
       ] }, "tool_calls") + "data: [DONE]\n\n");
-      if (!clientSearch) {
+      if (!useClient) {
         expect(JSON.parse(last.content)).toEqual([]);
         return streamed(chunk({ content: "合成版本已发布。" }) + chunk({
           annotations: [{ type: "url_citation", url_citation: { url: source, title: "发布公告" } }],
@@ -197,7 +199,7 @@ for (const [activeModel, clientSearch] of [
     hub.modules.assistantMain.bindMain(owner.id, first.conversation.id);
     await chat({ request_id: "fixture-search-main", conversation: first.conversation.id, message: "再联网查一次" });
     await chat({ request_id: "fixture-search-rewrite", conversation: first.conversation.id, message: "简单点" });
-    expect(searches).toBe(clientSearch ? 2 : 0);
+    expect(searches).toBe(clientSearch ? 2 : 1);
   } finally { await hub?.stop(); await rm(temp, { recursive: true, force: true }); }
 });
 
@@ -527,5 +529,24 @@ test("Flash receives one callable catalog for project creation and imports, pres
     await model.complete({ messages: [{role: "user", content: message}],
       tools: [WEB_SEARCH_TOOL,name].map(name => ({ name, description: "fixture", input_schema: {type:"object"} })) }, { token() {} });
     expect(checked).toBe(true);
+  }
+});
+
+test("DeepSeek stable desk protocol sends the same schema and unchanged system prefix across intents", async () => {
+  const requests: { tools: unknown[]; messages: { content: string }[] }[] = [];
+  const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" },
+    fake((_url, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return streamed(chunk({ content: "Synthetic" }, "stop") + "data: [DONE]\n\n");
+    }));
+  const tools = [WEB_SEARCH_TOOL,"history__recall","skill__load","tools__list","tools__invoke"].map(name =>
+    ({ name, description:"Synthetic", input_schema:{ type:"object" } }));
+  for (const content of ["今天深圳天气怎么样？","明天呢","今天我们聊过什么？","新建项目","导入论文"]) {
+    await model.complete({ tools, messages: [{role:"system",content:"fixed"}, {role:"user",content}] }, { token() {} });
+  }
+  for (const req of requests) {
+    expect(req.tools).toHaveLength(5);
+    expect(req.tools).toEqual(requests[0]!.tools);
+    expect(req.messages[0]!.content).toBe("fixed");
   }
 });

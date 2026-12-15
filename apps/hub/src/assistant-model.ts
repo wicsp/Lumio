@@ -79,7 +79,9 @@ export class ChatCompletionsModel implements AssistantModel {
     // Prefer client search on action turns. Its results have a Lumio receipt,
     // and the provider receives just one function catalog.
     const user = input.messages.findLast(message => message.role === "user");
-    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH &&
+    // Do not add a provider-specific schema or append instructions to the
+    // stable protocol. Its client search also supplies verifiable import URLs.
+    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH && !input.tools.some(t => t.name === "skill__load") &&
       input.tools.some(tool => tool.name === WEB_SEARCH_TOOL) && !guardedAction(user?.content ?? "", input.tools);
     const tools = [
       ...input.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })),
