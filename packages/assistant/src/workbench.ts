@@ -26,6 +26,8 @@ export interface AssistantAnchorResource {
 export interface AssistantWorkbenchContext {
   isMain(conversation: AssistantConversation): boolean;
   instructions?: string;
+  organizedNotes?(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[]):Promise<unknown[]>;
+  completed?(scope:AssistantWorkbenchScope,message:string,focus?:FocusSnapshot):void;
   /** The adapter must authorize the subject and each related resource as this agent. */
   readResource(ref: ResourceRef, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<AssistantAnchorResource | undefined>;
   pendingNotices?(owner: string, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<readonly ResourceSummary[]>;

@@ -958,6 +958,7 @@ export function PaperDeskApp({
       />
 
       <ContextInspectorModal
+        openNote={(id,title)=>{setInspectorOpen(false);addPrimary(activeDesk.id,{kind:"note",id,title});}}
         open={inspectorOpen}
         onClose={() => setInspectorOpen(false)}
         session={session}

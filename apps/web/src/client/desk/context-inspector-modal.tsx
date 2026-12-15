@@ -1,3 +1,4 @@
+import { VersionPanel } from "./version-panel.tsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ContextBlockSource, ContextCacheZone, ContextInspectorEntry } from "@lumio/schema";
 import { ChevronDown, ChevronRight, Layers, RefreshCw, X } from "lucide-react";
@@ -23,7 +24,7 @@ const ZONE_META: Record<ContextCacheZone, { label: string; color: string; bg: st
 };
 
 const blockLabels: Record<string, string> = {
-  "tail:context_plan": "上下文预算与取舍", "tail:recall": "只读回忆与原话",
+  "tail:working_notes":"按规则加载的工作记忆", "tail:context_plan": "上下文预算与取舍", "tail:recall": "只读回忆与原话",
   "tail:observed_revisions": "发言时与当前版本", "tail:displayed_suggestions": "已展示的建议",
 };
 
@@ -63,8 +64,9 @@ export function ContextInspectorModal({
   open,
   onClose,
   session,
-  conversationId,
+  conversationId, openNote,
 }: {
+  openNote?(id:string,title:string):void;
   open: boolean;
   onClose(): void;
   session: Session;
@@ -142,6 +144,7 @@ export function ContextInspectorModal({
             </h2>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {openNote && <VersionPanel session={session} openNote={openNote}/>}
             <button
               type="button"
               disabled={loading}

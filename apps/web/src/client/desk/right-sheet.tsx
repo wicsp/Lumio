@@ -195,6 +195,18 @@ function ApprovalSheetBody({
   );
 }
 
+function MessageNotes({session,message,onPullRef}:{session:Session;message:string;onPullRef(paper:PaperRef,sourceTitle:string):void}) {
+  const [open,setOpen]=useState(false);
+  const links=useResource(open?"notes:"+message:undefined,0,()=>session.client.messageNotes(message),open);
+  return <details className="mt-2 text-xs" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer text-[var(--pd-ink-3)]">{t("Notes from this message")}</summary>
+    {links.error!==undefined && <span>{errorText(links.error)}</span>}
+    {links.data?.length===0 && t("No linked notes yet.")}
+    {links.data?.map(row=><button key={row.note} className="block py-2 underline" onClick={()=>
+      onPullRef({kind:"note",id:row.note,title:row.title},t("Notes from this message"))}>{row.title}</button>)}
+  </details>;
+}
+
 function ChatSheetBody({
   session,
   conversationId,
@@ -266,6 +278,7 @@ function ChatSheetBody({
                   onPullRef({ kind: "note", id: targetNote }, "助手对话");
                 }}
               />
+              {msg.role==="user" && <MessageNotes session={session} message={msg.id} onPullRef={onPullRef}/>}
             </div>
           ))}
           {live && (

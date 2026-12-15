@@ -489,6 +489,12 @@ export class AssistantService {
           const calls = this.store.calls(state.id);
           const deskMeta = await workbench.deskContext?.(owner, agent, signal, scope, safeFocus, pinnedDesk).catch(() => undefined);
           pinnedDesk ??= deskMeta?.pinned;
+          if (recallEnabled && !request.glance && !state.idea && workbench.organizedNotes) {
+            const ids=[...anchors.map(a=>a.id),safeFocus?.primary?.id,safeFocus?.scene?.right?.id,pinnedDesk?.desk]
+              .filter((id):id is string=>!!id);
+            const notes=await workbench.organizedNotes(scope,agent,request.message,ids).catch(()=>[]);
+            if (notes.length) Object.assign(workbenchContext.data,{working_notes:notes});
+          }
           const secondary = focus?.selected[0]?.label === "Right reference" && safeFocus?.selected.length === 1 ? safeFocus.selected[0] : undefined;
           const reference = safeFocus?.scene?.right ?? (safeFocus?.primary && secondary && secondary.id !== safeFocus.primary.id ? secondary : undefined);
           const observed = [safeFocus?.primary, reference].filter((ref): ref is ResourceRef => !!ref);
@@ -616,6 +622,9 @@ export class AssistantService {
         if (!response.tool_calls.length) {
           state = { ...state, status: "done", finished: this.time() };
           this.store.putTurn(state);
+          if (workbench && recallEnabled && !ownerPrivate && !request.glance && !state.idea) {
+            try { workbench.completed?.(scope,turn.user.id,focus); } catch { /* A failed background enqueue cannot invalidate a saved reply. */ }
+          }
           const conversation = this.ownedConversation(state.conversation, owner);
           this.store.putConversation({ ...conversation, revision: conversation.revision + 1, updated: this.time() });
           const result = this.result(state, owner); emit({ type: "result", turn: state.id, messages: result.messages }); return result;

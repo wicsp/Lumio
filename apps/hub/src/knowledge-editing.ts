@@ -2,7 +2,7 @@ import type { SemanticSearch } from "./semantic-search.ts";
 import { assertNoteVisible } from "./trash.ts";
 import { Id, KnowledgeUpdateRequest, KnowledgeRelatedRequest, KnowledgeReferencesRequest } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
-import { KnowledgeEditingStore, noteById, fuseSearch, readKnowledgeDocument, relatedKnowledge, knowledgeReferences, updateIndex, openVaultGit } from "@lumio/storage";
+import { VersionStore, KnowledgeEditingStore, noteById, fuseSearch, readKnowledgeDocument, relatedKnowledge, knowledgeReferences, updateIndex, openVaultGit } from "@lumio/storage";
 import { HubError } from "./errors.ts";
 import { text as msg } from "./messages.ts";
 import type { HubStore, Identity } from "./store.ts";
@@ -80,7 +80,12 @@ export class KnowledgeEditing {
             }
             if (operation === "knowledge.document") {
                 assertNoteVisible(this.store.db, id);
-                const result = await readKnowledgeDocument(this.config.vault, id, options);
+                const result = await this.exclusive(async () => {
+                    assertNoteVisible(this.store.db, id);
+                    const doc = await readKnowledgeDocument(this.config.vault, id, options);
+                    await new VersionStore(this.store.db,this.config.vault,options).observe(doc.document.note.path);
+                    return doc;
+                });
                 this.store.audit(identity, operation, "allow");
                 return Response.json(result);
             }

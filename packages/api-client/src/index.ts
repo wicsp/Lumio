@@ -1,3 +1,4 @@
+import { VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
 import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
@@ -198,6 +199,19 @@ export function createClient(options: { url: string; token?: string; language?: 
       const body = new FormData();
       body.set("image", file);
       return request("/v2/knowledge/notes/" + encodeURIComponent(validate(Id, id)) + "/images", {}, ImageUploadResult, body, "POST", signal);
+    },
+    messageNotes(message:string) {
+      return request("/v2/knowledge/versions",{message:validate(Id,message)},VersionLinks);
+    },
+    noteVersions(note:string,older?:number) {
+      return request("/v2/knowledge/versions",{note:validate(Id,note),...(older?{older:String(older)}:{})},VersionPage);
+    },
+    revisionCommand(command:RevisionCommand) {
+      return request("/v2/knowledge/revision-commands",{},RevisionResult,validate(RevisionCommand,command));
+    },
+    noteMemory() { return request("/v2/assistant/note-memory",{},MemoryCatalog); },
+    setNoteMemory(setting:MemorySetting) {
+      return request("/v2/assistant/note-memory",{},MemoryCatalog,validate(MemorySetting,setting));
     },
     knowledgeEditHistory(id: string, olderThan?: number) {
       const cursor = olderThan === undefined ? "" : "?" + new URLSearchParams({ older_than: String(olderThan) });

@@ -111,7 +111,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 | [`design/work.md`](design/work.md) | 数据库项目与任务：任务模型、交接计划、通知、提问与验收、CLI |
 | [`design/execution.md`](design/execution.md) | 执行器与 Job、日志与托管文件、数据库 Routine |
 | [`design/assistant.md`](design/assistant.md) | 内置助手：对话、模型适配、显式记忆、工具状态 |
-| [`design/context.md`](design/context.md) | 发言现场、只读回忆、模型请求预算 |
+| [`design/context.md`](design/context.md) | 发言现场、只读回忆、模型请求预算、版本恢复与可编辑工作记忆 |
 | [`design/personal.md`](design/personal.md) | 个人日程、待办与生活日志契约（ADR 0080） |
 | [`design/hub.md`](design/hub.md) | Hub 的职责、运行数据存放与备份、部署与安装 |
 | [`design/web.md`](design/web.md) | Web 工作台 |

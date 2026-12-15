@@ -1,3 +1,5 @@
+import { VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "./revisions.ts";
+export * from "./revisions.ts";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "./image-hosting.ts";
 import { AIQuotaSnapshot, AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate, ClaudeQuotaBindings, ClaudeQuotaSample, ClaudeBackgroundResult } from "./ai-usage.ts";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIUsageBinding,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIConfiguration,AIConfigurationDelete,AIConfigurationDeleted,AIModel,AIRuntime,NativeAccountBinding,NativeConnectionAction,NativeConnectionView,NativeSession,NativeRuntimeView,NativeApproval,NativeAction,NativeCreate,NativeEventData,NativeEventRecord,NativeRuntimeCommand,NativeRuntimeMessage,NativeMCPRequest,NativeMCPResult} from "./ai.ts";
@@ -100,6 +102,8 @@ export const CONTRACTS = {
   "knowledge-graph-edge": KnowledgeGraphEdge,
   "knowledge-document": KnowledgeDocument,
   "knowledge-edit-history": KnowledgeEditHistory,
+  "knowledge-version-links": VersionLinks, "knowledge-versions": VersionPage, "knowledge-revision-command": RevisionCommand, "knowledge-revision-result": RevisionResult,
+  "memory-catalog": MemoryCatalog, "memory-setting": MemorySetting,
   "knowledge-update-request": KnowledgeUpdateRequest,
   "knowledge-update-result": KnowledgeUpdateResult,
   "knowledge-context": KnowledgeContext,

@@ -1,3 +1,5 @@
+import { VersionStore, type VersionOrigin } from "./versions.ts";
+import { parseFrontmatter } from "@lumio/knowledge";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
@@ -13,6 +15,7 @@ const digest = (value: string | Buffer) => createHash("sha256").update(value).di
 function conflict(code: string): never { throw new CoreError(code, { key: "create.could_not_create_note_check_that_vault_directory_exists_and_is_writa", args: [] }); }
 
 interface CreationHooks<Result> {
+  origin?: VersionOrigin;
   validateNew?(): Promise<void>;
   published?(result: Result): Promise<void>;
   validate?(note: NewNote): void;
@@ -147,6 +150,8 @@ export class KnowledgeCreationStore {
       await hooks.published?.(result);
       await hooks.finalize(result, note.content);
       this.db.transaction(() => {
+        const origin = hooks.origin ?? {actor, owner:actor, writer:"human" as const, reason:"create"};
+        new VersionStore(this.db,root).record(String(parseFrontmatter(row!.content).data.id),row!.path,null,row!.content,origin);
         hooks.audit(result);
         this.db.query("UPDATE knowledge_creations SET ready=1 WHERE actor=? AND request_id=?").run(actor, requestId);
       })();

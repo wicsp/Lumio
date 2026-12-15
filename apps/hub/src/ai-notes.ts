@@ -40,7 +40,7 @@ export class AiNotes {
     }
   }
 
-  async execute(input: KnowledgeAiNoteCommand, identity: Identity, conversation?: ConversationSource) {
+  async execute(input: KnowledgeAiNoteCommand, identity: Identity, conversation?: ConversationSource, guard?: () => Promise<void>) {
     const { operation, request_id } = input, actor = identity.actor.id;
     const currentSource = conversation?.message ?? identity.job;
     const validateSources = async (sources: readonly string[]) => {
@@ -62,6 +62,7 @@ export class AiNotes {
     };
     try {
       return await this.exclusive(async () => {
+        await guard?.();
         const evidence = operation.args.evidence ?? [];
         // Evidence pointers do not grant access. Only public knowledge documents can be cited.
         const ids = evidence.flatMap(item => item.sources.map(source => source.id));
@@ -69,18 +70,20 @@ export class AiNotes {
         if (operation.op === AI_NOTE_CAPABILITY_NAMES[1] && ids.includes(operation.args.note))
           throw new HubError("INVALID", { key: "editing.invalid", args: [] });
         const now = this.now();
+        const origin = { actor, owner:conversation?.owner, writer:"ai" as const, reason:"assistant", source:currentSource,
+          model:"model" in operation.args ? operation.args.model : undefined };
         const audit = (target: string) => this.store.audit(identity, operation.op, "allow", undefined, `applied:${target}`);
         if (operation.op === AI_NOTE_CAPABILITY_NAMES[0]) {
           await validateSources([...(operation.args.derived_from ?? []), ...(currentSource ? [currentSource] : [])]);
           return this.creations.createAiNote(actor, request_id, operation.args, { now, newId: prefix => newId(prefix, now, randomBytes), tz: "UTC" }, {
-            validateNew: () => this.validateEvidence(evidence),
+            origin, validateNew: async () => { await this.validateEvidence(evidence); await guard?.(); },
             finalize: (result, bytes) => finalize(result.note.path, bytes),
             audit: result => audit(result.note.id!),
           }, currentSource);
         }
         assertNoteVisible(this.store.db, operation.args.note);
         return this.edits.updateAiNote(actor, request_id, operation.args, {
-          now, validateSources, validateNew: () => this.validateEvidence(evidence),
+          now, validateSources, beforeWrite:guard, origin, validateNew: async () => { await this.validateEvidence(evidence); await guard?.(); },
           finalize: (document, bytes, writer) => finalize(document.note.path, bytes, writer),
           audit: (document, writer) => {
             if (writer === actor) audit(document.note.id!);

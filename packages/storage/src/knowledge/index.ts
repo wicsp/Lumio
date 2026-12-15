@@ -16,6 +16,7 @@ export * from "./editing.ts";
 
 export * from "./trash.ts";
 
-export { isOriginalPath, readOriginalFile, writeOriginal } from "./originals.ts";
+export { originalBytes, isOriginalPath, readOriginalFile, writeOriginal } from "./originals.ts";
 
 export * from "./index/semantic.ts";
+export * from "./versions.ts";

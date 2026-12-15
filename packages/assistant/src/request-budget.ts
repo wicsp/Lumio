@@ -12,7 +12,7 @@ export function estimateRequestTokens(text: string) {
 }
 
 const cost = (value: unknown) => estimateRequestTokens(JSON.stringify(value));
-const optional = ["topic_candidates", "notices", "related", "summaries", "desk_brief", "display_requests"];
+const optional = ["topic_candidates", "notices", "related", "summaries", "desk_brief", "display_requests", "working_notes"];
 
 /** Only the workbench has a structured data tail. Treat the current user message,
  * live tool pairs, explicit preferences and rules as indivisible. Never edit stored history. */

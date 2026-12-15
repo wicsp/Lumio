@@ -1,3 +1,5 @@
+import { RevisionCommand, MemorySetting, Id as NoteId } from "@lumio/schema";
+import { CoreError as RevisionError } from "@lumio/foundation";
 import type { Language } from "@lumio/platform";
 import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate, PaperAnnotationCreate, InboxIntentRequest, DeskBriefRefreshRequest } from "@lumio/schema";
 import { inspectConversationContext } from "./context-inspector.ts";
@@ -99,6 +101,10 @@ export const V2_ROUTES = [
   { operation: "delivery-setup.device", method: "POST", pattern: /^\/v2\/runtime\/project-operations\/github-credential$/, path: "/v2/runtime/project-operations/github-credential" },
   { operation: "work.read", method: "GET", pattern: /^\/v2\/work\/attention$/, path: "/v2/work/attention" },
   { operation: "work.plan_templates.read", method: "GET", pattern: /^\/v2\/work\/plan-templates$/, path: "/v2/work/plan-templates" },
+  { operation:"knowledge.history",method:"GET",pattern:/^\/v2\/knowledge\/versions$/,path:"/v2/knowledge/versions" },
+  { operation:"knowledge.update",method:"POST",pattern:/^\/v2\/knowledge\/revision-commands$/,path:"/v2/knowledge/revision-commands" },
+  { operation:"assistant.memory.read",method:"GET",pattern:/^\/v2\/assistant\/note-memory$/,path:"/v2/assistant/note-memory" },
+  { operation:"assistant.memory.command",method:"POST",pattern:/^\/v2\/assistant\/note-memory$/,path:"/v2/assistant/note-memory" },
   { operation: "assistant.memory.read", method: "GET", pattern: /^\/v2\/assistant\/memories$/, path: "/v2/assistant/memories" },
   { operation: "assistant.memory.command", method: "POST", pattern: /^\/v2\/assistant\/memory-commands$/, path: "/v2/assistant/memory-commands" },
   { operation: "work.read", method: "GET", pattern: /^\/v2\/work\/tasks$/, path: "/v2/work/tasks" },
@@ -149,6 +155,30 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if (route.operation==="knowledge.history" || route.operation==="knowledge.update" || route.path==="/v2/assistant/note-memory") {
+      if (identity.actor.role!=="human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
+      const invalid=()=>new HubError("INVALID",{key:"editing.invalid",args:[]});
+      const reply=(result:unknown)=>Response.json(result,{headers:{"Cache-Control":"no-store"}});
+      if (!modules.revisions || !modules.noteMemory) throw invalid();
+      try {
+        if (route.operation==="knowledge.history") {
+          const params=new URL(request.url).searchParams, older=params.get("older");
+          if (params.has("message")) return reply(await modules.revisions.links(NoteId.parse(params.get("message")),identity));
+          if (older!==null && (!Number.isSafeInteger(Number(older)) || Number(older)<1)) throw invalid();
+          return reply(await modules.revisions.page(NoteId.parse(params.get("note")),identity,older===null?undefined:Number(older)));
+        }
+        if (route.operation==="knowledge.update") {
+          server.timeout(request,60);
+          return reply(await modules.revisions.command(RevisionCommand.parse(await json(request)),identity,now));
+        }
+        return reply(request.method==="GET" ? await modules.noteMemory.catalog(identity)
+          : await modules.noteMemory.set(identity,MemorySetting.parse(await json(request))));
+      } catch(error) {
+        if (error instanceof RevisionError) throw new HubError("CONFLICT",{key:"editing.revision_conflict",args:[]});
+        if (error instanceof Error && error.name==="ZodError") throw invalid();
+        throw error;
+      }
+    }
     if (route.operation === "project-operation.policy") {
       const project = route.pattern.exec(new URL(request.url).pathname)![1]!;
       if (route.path.includes("project-deployments")) return Response.json(modules.projectOperations.deployment(project, identity, now));

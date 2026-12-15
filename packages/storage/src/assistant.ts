@@ -210,6 +210,16 @@ export class SqliteAssistantStore implements AssistantStore {
     const value = AssistantMessage.parse(input);
     this.db.query("INSERT INTO assistant_messages(id,conversation,turn,record) VALUES(?,?,?,?)").run(value.id, value.conversation, value.turn ?? null, JSON.stringify(value));
   }
+  anchorsForMessage(id:string):ResourceRef[] {
+    return this.db.query<{resource:string},[string]>("SELECT resource FROM assistant_message_anchors WHERE message=? ORDER BY position").all(id)
+      .map(row=>ResourceRef.parse(JSON.parse(row.resource)));
+  }
+  answerForTurn(conversation:string,turn:string) {
+    const row=this.db.query<{record:string},[string,string]>(
+      "SELECT record FROM assistant_messages WHERE conversation=? AND turn=? AND json_extract(record,'$.role')='assistant' ORDER BY rowid DESC LIMIT 1"
+    ).get(conversation,turn);
+    return row ? AssistantMessage.parse(JSON.parse(row.record)) : undefined;
+  }
   messageAnchors(conversation: string): ReadonlyMap<string, readonly ResourceRef[]> {
     const result = new Map<string, ResourceRef[]>();
     const rows = this.db.query<{ message: string; resource: string }, [string]>(`

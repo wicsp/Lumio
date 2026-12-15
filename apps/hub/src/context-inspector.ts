@@ -117,10 +117,10 @@ function parseSystemBlocks(systemText: string): { stablePrefix: string; blocks: 
         content: text,
       });
     }
-    for (const [key, label] of [["context_plan", "Context budget"], ["recall", "Read-only recall"], ["observed_revisions", "Observed revisions"], ["displayed_suggestions", "Displayed suggestions"]] as const) {
+    for (const [key, label] of [["working_notes","Working notes"],["context_plan", "Context budget"], ["recall", "Read-only recall"], ["observed_revisions", "Observed revisions"], ["displayed_suggestions", "Displayed suggestions"]] as const) {
       if (tailJson[key] === undefined || (Array.isArray(tailJson[key]) && !tailJson[key].length)) continue;
       const text = JSON.stringify(tailJson[key], null, 2);
-      blocks.push({ id: "tail:" + key, label, source: key === "recall" ? "history" : "focus",
+      blocks.push({ id: "tail:" + key, label, source: key === "working_notes" ? "memory" : key === "recall" ? "history" : "focus",
         cache_zone: "dynamic_tail", tokens: estimateTokens(JSON.stringify(tailJson[key])), bytes: byteLen(JSON.stringify(tailJson[key])), content: text });
       delete tailJson[key];
     }

@@ -1,3 +1,6 @@
+import { Revisions } from "./revisions.ts";
+import { NoteMemory } from "./note-memory.ts";
+import { VersionStore } from "@lumio/storage";
 import { AiNotes } from "./ai-notes.ts";
 import { VoiceIdeas } from "./voice-ideas.ts";
 import { KNOWLEDGE_ROUTES, KnowledgeAuthoring, type PaperFetch } from "./knowledge-authoring.ts";
@@ -129,7 +132,11 @@ async function startHubInstance(config: HubConfig, options: {
     modules.assistantConfig = assistantConfig;
     await modules.artifacts.recover();
     const writes = new WriteCoordinator();
-    vaultWatch = config.vault ? await startVaultWatch(config, { ...options.watch, log }) : {
+    const journal=config.vault ? new VersionStore(store.db,config.vault,{stateDir:config.stateDir}) : undefined;
+    vaultWatch = config.vault ? await startVaultWatch(config, { ...options.watch, log, onNote:async path=>{
+      await options.watch?.onNote?.(path);
+      await journal?.observe(path);
+    } }) : {
         exclusive: <T>(action: () => Promise<T>) => writes.exclusive(action),
         notify: (_path: string) => {}, issue: (_path: string, line: string) => log(line), drain: () => writes.drain(),
         status: async () => ({ watching: false, last_full_sync: null, pending_files: 0, issues: [] }), stop: () => writes.drain(),
@@ -151,6 +158,11 @@ async function startHubInstance(config: HubConfig, options: {
       action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inboxProxy, { ...options.inbox, titleModel: collectionModel },
       capture => modules!.notices.capture(capture), modules.glances, modules.artifacts);
     modules.trash = new Trash(config, store, modules, action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inbox);
+    if (config.vault) {
+      modules.revisions=new Revisions(config,store,modules,action=>watch.exclusive(action),collectionModel,decide);
+      modules.noteMemory=new NoteMemory(config,store,modules,collectionModel,now,decide);
+      await modules.revisions.recover();
+    }
     await modules.trash.sweep();
     modules.trash.start();
     const authoring = modules.collectionAuthoring = new KnowledgeAuthoring(config, store, action => watch.exclusive(action),
@@ -222,7 +234,7 @@ async function startHubInstance(config: HubConfig, options: {
           }
           if((url.pathname.startsWith("/v2/ai/") && url.pathname !== "/v2/ai/knowledge-bindings")||url.pathname.startsWith("/v2/assistant/native-sessions")){const response=await modules!.native.handle(request,identity!);store.audit(identity!,"assistant.config","allow",undefined,"applied");status=response.status;return response;}
           if (!route) throw new HubError("NOT_FOUND", { key: "server.endpoint_not_found", args: [] });
-          const knowledgeRoute = KNOWLEDGE_ROUTES.find(item => item.operation === route.operation);
+          const knowledgeRoute = !v2 && KNOWLEDGE_ROUTES.find(item => item.operation === route.operation);
           if (knowledgeRoute) {
             const response = await authoring.handle(request, knowledgeRoute.operation, identity!, decide, (options.now ?? (() => new Date()))());
             status = response.status; return response;
@@ -355,8 +367,8 @@ async function startHubInstance(config: HubConfig, options: {
     modules.inbox.start();
     modules.collections.start();
     modules.glances.start(() => modules!.voiceIdeas.recoverPending());
-  } catch (cause) { modules?.stop(); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox?.stop(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await vaultWatch?.stop(); store.close(); throw cause; }
-  return { server, store, modules: modules!, async stop() { modules?.stop(); await modules?.native.stop(); await server.stop(true); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox.stop(); await modules?.speech.drain(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await modules?.artifacts.drain(); await vaultWatch?.stop(); store.close(); } };
+  } catch (cause) { modules?.stop(); await modules?.noteMemory?.stop(); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox?.stop(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await vaultWatch?.stop(); store.close(); throw cause; }
+  return { server, store, modules: modules!, async stop() { modules?.stop(); await modules?.noteMemory?.stop(); await modules?.native.stop(); await server.stop(true); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox.stop(); await modules?.speech.drain(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await modules?.artifacts.drain(); await vaultWatch?.stop(); store.close(); } };
 }
 
 /** One Hub or offline migration owns a state directory. OS locks disappear on crashes, without deleting lock files. */

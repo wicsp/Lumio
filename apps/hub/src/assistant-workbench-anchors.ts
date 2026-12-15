@@ -15,6 +15,7 @@ import type { ConversationSource, Resources } from "./resources.ts";
 import type { HubStore, Identity } from "./store.ts";
 
 interface Modules {
+  noteMemory?:import("./note-memory.ts").NoteMemory;
   assistantStore: SqliteAssistantStore;
   capabilities: Capabilities;
   deskStore: DeskStore;
@@ -112,6 +113,15 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
     if (!this.main.isMain(scope.owner, scope.conversation)) return;
     const source = this.modules.resources.conversationSource(scope.owner, scope.turn);
     if (source?.conversation === scope.conversation) return source;
+  }
+
+  completed(scope:AssistantWorkbenchScope,message:string,focus?:FocusSnapshot) {
+    this.modules.noteMemory?.enqueue(scope.owner,message,focus);
+  }
+  async organizedNotes(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[]) {
+    const identity=this.identity(agent);
+    if (!identity || !this.source(scope)) return [];
+    return await this.modules.noteMemory?.load(scope.owner,identity,text,ids) ?? [];
   }
 
   async pendingNotices(owner: string, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope) {
