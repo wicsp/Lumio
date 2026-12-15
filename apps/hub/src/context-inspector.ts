@@ -117,7 +117,7 @@ function parseSystemBlocks(systemText: string): { stablePrefix: string; blocks: 
         content: text,
       });
     }
-    for (const [key, label] of [["working_notes","Working notes"],["context_plan", "Context budget"], ["recall", "Read-only recall"], ["observed_revisions", "Observed revisions"], ["displayed_suggestions", "Displayed suggestions"]] as const) {
+    for (const [key, label] of [["skill_plan","Skill selection"],["working_notes","Working notes"],["context_plan", "Context budget"], ["recall", "Read-only recall"], ["observed_revisions", "Observed revisions"], ["displayed_suggestions", "Displayed suggestions"]] as const) {
       if (tailJson[key] === undefined || (Array.isArray(tailJson[key]) && !tailJson[key].length)) continue;
       const text = JSON.stringify(tailJson[key], null, 2);
       blocks.push({ id: "tail:" + key, label, source: key === "working_notes" ? "memory" : key === "recall" ? "history" : "focus",
@@ -154,6 +154,7 @@ export function inspectConversationContext(
   owner: string,
   conversationId: string | undefined,
   limit = 12,
+  activity?: (turn: string) => ContextInspectorEntry["activity"],
 ): ContextInspectorResponse {
   if (!conversationId) return ContextInspectorResponse.parse({ entries: [] });
 
@@ -187,6 +188,7 @@ export function inspectConversationContext(
   let previousPrefix = "";
   let prevPrefixHash = "";
 
+  const latest = new Map(chronological.map(row => [row.turn, row.step]));
   for (const row of chronological) {
     let parsed: AssistantModelRequest;
     try {
@@ -270,6 +272,7 @@ export function inspectConversationContext(
 
     entries.push({
       turn: row.turn,
+      ...(activity && latest.get(row.turn) === row.step && { activity: activity(row.turn) }),
       step: row.step,
       created: row.created,
       ...(parsed.model ? { model: parsed.model } : {}),

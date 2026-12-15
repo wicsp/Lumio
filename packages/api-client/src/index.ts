@@ -355,8 +355,8 @@ export function createClient(options: { url: string; token?: string; language?: 
     /** L2 桌面工作记忆与开发期上下文透视（ADR 0105）。 */
     deskBrief(desk: string) { return request("/v2/desk/brief", { desk }, DeskBrief); },
     refreshDeskBrief(desk: string) { return request("/v2/desk/brief/refresh", {}, DeskBrief, validate(DeskBriefRefreshRequest, { desk })); },
-    deskContextInspector(conversation?: string, limit = 12) {
-      return request("/v2/desk/context-inspector", { ...(conversation ? { conversation } : {}), limit: String(limit) }, ContextInspectorResponse);
+    deskContextInspector(conversation?: string, limit = 12, activity = false) {
+      return request("/v2/desk/context-inspector", { ...(conversation ? { conversation } : {}), limit: String(limit), ...(activity ? { activity: "1" } : {}) }, ContextInspectorResponse);
     },
     stopAssistantChat(input: AssistantChatStopRequest) {
       return request("/v2/assistant/chat/stop", {}, AssistantTurn, validate(AssistantChatStopRequest, input));

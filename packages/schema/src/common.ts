@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const ToolCallStatus = z.enum(["prepared", "running", "succeeded", "failed", "unknown"]);
+export type ToolCallStatus = z.infer<typeof ToolCallStatus>;
+
 /** 每类实体的 ID 前缀。ID 形如 `pap_01J9Z3...`（前缀 + ULID）。 */
 export const ID_PREFIXES = {
   ai_connection: "aic",

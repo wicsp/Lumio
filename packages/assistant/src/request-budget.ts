@@ -16,7 +16,7 @@ const optional = ["topic_candidates", "notices", "related", "summaries", "desk_b
 
 /** Only the workbench has a structured data tail. Treat the current user message,
  * live tool pairs, explicit preferences and rules as indivisible. Never edit stored history. */
-export function budgetRequest(request: AssistantModelRequest, currentCount: number, window = 128000) {
+export function budgetRequest(request: AssistantModelRequest, currentCount: number, window = 128000, minimalDesk = false) {
   const first = request.messages[0]!;
   const split = first.content.lastIndexOf("\n") + 1;
   const prefix = first.content.slice(0, split);
@@ -43,7 +43,7 @@ export function budgetRequest(request: AssistantModelRequest, currentCount: numb
     delete data[key];
     used = measure();
   }
-  if (used > target && Array.isArray(data.anchors)) {
+  if ((minimalDesk || used > target) && Array.isArray(data.anchors)) {
     for (const item of data.anchors) if (item.content !== undefined) {
       delete item.content;
       item.read_by_id = true;

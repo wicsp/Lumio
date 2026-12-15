@@ -1,0 +1,72 @@
+import { test, expect } from "bun:test";
+import { CAPABILITIES, capabilityFromTool, toolName, WritingSave, WritingRead } from "@lumio/schema";
+import { prepareDisclosedTools, type DisclosableTool } from "../src/tool-disclosure.ts";
+import { projectCreate, skillExamples, skillPlan } from "../src/skills.ts";
+import { recallTool } from "../src/recall.ts";
+import { describeInput } from "../src/tool-recovery.ts";
+import { estimateRequestTokens } from "../src/request-budget.ts";
+
+const tools: DisclosableTool[] = CAPABILITIES.map(def => ({
+  spec: { name: toolName(def.name), description: def.summary.en, input_schema: def.args.toJSONSchema() },
+  effect: def.kind, async execute() { throw Error("Discovery must not execute"); },
+}));
+tools.push(recallTool(() => {}));
+for (const [name, schema] of [["writing__save", WritingSave], ["writing__read", WritingRead]] as const) {
+  tools.push({ spec: { name, description: name, input_schema: schema.toJSONSchema({ io: "input" }) },
+    effect: name === "writing__read" ? "read" : "write", async execute() {} });
+}
+
+test("minimum examples satisfy the current action contracts and read-only recall", async () => {
+  for (const [name, args] of Object.entries(skillExamples)) {
+    if (name === "history__recall") {
+      let query: unknown;
+      await recallTool(q => { query = q; }).execute(args);
+      expect(query).toEqual(args);
+    } else if (name === "writing__save") expect(args).toEqual(WritingSave.parse(args));
+    else expect(capabilityFromTool(name)!.args.parse(args)).toEqual(args);
+  }
+});
+
+test("scoped discovery offers one complete contract, includes direct tools, never invents authority", async () => {
+  const available = tools.filter(t => !t.spec.name.startsWith("writing") && !t.spec.name.includes("approval"));
+  const plan = skillPlan(available.map(t => t.spec), "新建一个项目，然后回顾上次读过的论文", false);
+  expect(plan.selected.map(item => item.skill)).toEqual(["desk","read","recall"]);
+  expect(plan.lookup("write")).toBeUndefined();
+  for (const small of [false, true]) {
+    const { exposedSpecs, execTools } = prepareDisclosedTools(available, small, plan);
+    expect(exposedSpecs.map(t => t.name)).toContain(projectCreate);
+    const list = (args: object) => execTools.find(t => t.spec.name === "tools__list")!.execute({ ...args }, undefined as never);
+    expect(JSON.stringify(await list({}))).not.toContain("input_schema");
+    expect(await list({ name: projectCreate })).toMatchObject({ tools: [{ name: projectCreate, input_schema: { properties: { goal: { type: "string" } } } }] });
+    expect(await list({ name: "approval__proposal__accept" })).toMatchObject({ tools: [] });
+    expect(await list({ skill: "write" })).toMatchObject({ error: "Method unavailable" });
+    expect(await list({ skill: "read" })).toMatchObject({ example: 'knowledge__note__search({"query":"RULER"})' });
+  }
+});
+
+test("field failures are actionable without disclosing invalid values", () => {
+  const def = capabilityFromTool(projectCreate)!;
+  for (const [raw, kind, path] of [[{}, "missing", "title"], [{ title: 5 }, "type", "title"],
+    [{ title: "ok", requestId: "secret" }, "unknown", "requestId"], [{ title: "ok", secret: "secret" }, "unknown", "$"]] as const) {
+    const parsed = def.args.safeParse(raw);
+    if (parsed.success) throw Error("Expected bad input");
+    const problem = describeInput(parsed.error.issues, def.args.toJSONSchema(), raw);
+    expect(problem).toMatchObject({ kind, path });
+    expect(JSON.stringify(problem)).not.toContain("secret");
+  }
+});
+
+test("fixed catalog comparison measures legacy, examples and focused methods on identical inputs", () => {
+  const rows = ["你好", "新建一个项目", "上次读的论文", "写入笔记", "读论文并记录猜想，明天提醒我"].map((message, index) => {
+    const pool = index < 3 ? tools.filter(t => !t.spec.name.startsWith("writing")) : tools;
+    const plan = skillPlan(pool.map(t => t.spec), message, false);
+    const estimates = (["legacy","examples","focused"] as const).map(mode => {
+      const methods = mode === "legacy" ? undefined : plan;
+      const { exposedSpecs } = prepareDisclosedTools(pool, false, methods, mode === "focused");
+      return estimateRequestTokens(JSON.stringify(exposedSpecs) + (methods?.instructions ?? ""));
+    });
+    expect(estimates[2]!).toBeLessThan(estimates[0]!);
+    return [message, ...estimates];
+  });
+  if (process.env.LUMIO_TEST_SKILL_COSTS) console.log(JSON.stringify(rows));
+});

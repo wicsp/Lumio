@@ -1,7 +1,7 @@
 import {NativeEventData} from "./ai.ts";
 import { z } from "zod";
 import { CapabilityChange, CapabilityName } from "./capabilities.ts";
-import { RequestId, Revision, Timestamp, idOf } from "./common.ts";
+import { RequestId, Revision, Timestamp, idOf, ToolCallStatus } from "./common.ts";
 import { ResourceRef } from "./work.ts";
 import { PersonalAssistantReceipt, PersonalAssistantReceipts, PersonalDateRange, PersonalEditTarget } from "./personal.ts";
 import { FocusSnapshot, Notice, WorkbenchAction, WorkbenchPresentation } from "./workbench.ts";
@@ -75,7 +75,7 @@ export const AssistantEvaluation = z.strictObject({
 });
 export type AssistantEvaluation = z.infer<typeof AssistantEvaluation>;
 
-export const ToolCallStatus = z.enum(["prepared", "running", "succeeded", "failed", "unknown"]);
+export { ToolCallStatus } from "./common.ts";
 
 /** 一次工具调用。同一个轮次可以有多个工具调用（并行或顺序）。 */
 export const AssistantToolCall = z.strictObject({
@@ -329,7 +329,7 @@ export type AssistantConversation = z.infer<typeof AssistantConversation>;
 export type AssistantMessage = z.infer<typeof AssistantMessage>;
 export type TurnStatus = z.infer<typeof TurnStatus>;
 export type AssistantTurn = z.infer<typeof AssistantTurn>;
-export type ToolCallStatus = z.infer<typeof ToolCallStatus>;
+
 export type AssistantToolCall = z.infer<typeof AssistantToolCall>;
 export type AssistantMemory = z.infer<typeof AssistantMemory>;
 export type AssistantChatRequest = z.infer<typeof AssistantChatRequest>;

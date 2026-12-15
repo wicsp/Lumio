@@ -24,6 +24,7 @@ const ZONE_META: Record<ContextCacheZone, { label: string; color: string; bg: st
 };
 
 const blockLabels: Record<string, string> = {
+  "tail:skill_plan": "Skill 选择与延后加载",
   "tail:working_notes":"按规则加载的工作记忆", "tail:context_plan": "上下文预算与取舍", "tail:recall": "只读回忆与原话",
   "tail:observed_revisions": "发言时与当前版本", "tail:displayed_suggestions": "已展示的建议",
 };
@@ -83,7 +84,7 @@ export function ContextInspectorModal({
     setLoading(true);
     setError("");
     try {
-      const res = await session.client.deskContextInspector(conversationId, 16);
+      const res = await session.client.deskContextInspector(conversationId, 16, true);
       setEntries(res.entries);
       setSelectedIdx(0);
     } catch (cause) {
@@ -308,6 +309,7 @@ export function ContextInspectorModal({
                 </div>
 
                 {requestDetails(active)}
+                <TurnActivity current={active} entries={entries} />
                 {/* Expandable Context Blocks */}
                 <div className="space-y-2">
                   {filteredBlocks.map(block => {
@@ -366,4 +368,44 @@ export function ContextInspectorModal({
       </div>
     </div>
   );
+}
+
+const skillNames: Record<string, string> = { desk: "书桌", read: "阅读", write: "写作", recall: "回忆" };
+const reasons: Record<string, string> = { message: "本轮发言", focus: "当前焦点", writing: "写作工具已开放" };
+const states = { prepared: "待执行", running: "执行中", succeeded: "已执行", failed: "失败", unknown: "结果待核实" };
+const problems = { unknown: "多余字段", missing: "缺少字段", type: "类型不符", constraint: "不符合约束" };
+const display = { presented: "已展示", deferred: "暂缓展示", stale: "展示已失效" };
+
+export function TurnActivity({ current, entries }: { current: ContextInspectorEntry; entries: ContextInspectorEntry[] }) {
+  const turn = entries.filter(entry => entry.turn === current.turn);
+  const calls = turn.find(entry => entry.activity)?.activity;
+  const previous = turn.find(entry => entry.step === current.step - 1);
+  const delta = previous && current.total_tokens - previous.total_tokens;
+  const raw = current.blocks.find(block => block.id === "tail:skill_plan")?.content;
+  let selection = "";
+  try {
+    if (raw) {
+      const plan = JSON.parse(raw);
+      const selected = plan.selected.map(({ skill, reason }: { skill: string; reason: string }) =>
+        skillNames[skill] + "（" + reasons[reason] + "）").join("、");
+      const skipped = plan.available.filter((key: string) => !plan.selected.some((item: { skill: string }) => item.skill === key));
+      selection = (selected || "未命中预选方法") + (skipped.length ? " · 按需查阅 " + skipped.map((key: string) => skillNames[key]).join("、") : "")
+        + " · " + (plan.small_window ? "小窗口，" : "") + plan.deferred + " 个工具按需加载";
+    }
+  } catch { /* Older snapshots have no selection metadata. */ }
+  if (!selection && !calls?.length) return null;
+  return <section className="space-y-1 text-xs leading-5 break-words text-[var(--pd-ink-2)]">
+    {selection && <p>本步 Skill · {selection}</p>}
+    {delta !== undefined && <p>较上步输入 {delta > 0 ? "+" : ""}{delta.toLocaleString()} tokens（估算）</p>}
+    {!!calls?.length && <details open={calls.some(call => call.status === "failed" || call.status === "unknown")}>
+      <summary className="cursor-pointer">本轮实际调用 · {calls.length} 次（含最后一次请求后的结果）</summary>
+      <ol className="list-decimal pl-5">{calls.map((call, i) => <li key={i}>
+        {call.name === "private" ? "私人操作" : call.name}
+        {call.fields.length > 0 && " (" + call.fields.join(", ") + ")"} · {states[call.status]}
+        {call.validation && <> · {problems[call.validation.kind]} {call.validation.path} · {["", "可按提示纠正", "已给出完整定义", "已停止重试"][call.validation.attempt]}</>}
+        {call.presentations?.map(state => " · " + display[state])}
+        {call.name.startsWith("ui__") && call.status === "succeeded" && !call.presentations?.length && " · 未确认展示"}
+      </li>)}</ol>
+    </details>}
+  </section>;
 }

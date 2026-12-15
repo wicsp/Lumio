@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
+import { ContextInspectorEntry, WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
 import { ASSISTANT_FRAGMENT_MAX_ATTEMPTS, AssistantError, type AssistantFragment, type AssistantFragmentSource, type AssistantStore } from "@lumio/assistant";
 import { StorageError } from "./errors.ts";
 
@@ -317,6 +317,34 @@ export class SqliteAssistantStore implements AssistantStore {
   recordPresentation(input: WorkbenchReceipt) {
     this.db.query("INSERT OR IGNORE INTO assistant_presentations(tool,client,outcome) VALUES(?,?,?)")
       .run(input.tool, input.client, input.outcome);
+  }
+
+  inspectorActivity(turn: string): NonNullable<ContextInspectorEntry["activity"]> {
+    const outcomes = new Map<string, WorkbenchReceipt["outcome"][]>();
+    for (const row of this.db.query<Pick<WorkbenchReceipt, "tool" | "outcome">, [string]>(
+      "SELECT DISTINCT tool,outcome FROM assistant_presentations JOIN assistant_calls ON tool=id WHERE turn=?"
+    ).all(turn)) {
+      const values = outcomes.get(row.tool) ?? [];
+      values.push(row.outcome);
+      outcomes.set(row.tool, values);
+    }
+    // Never expose arbitrary model keys, raw errors, tool output, or private action names.
+    const fields = new Set(["title","description","status","project","task","id","tags","patch","expected_revision",
+      "request_id","requestId","operation","args","name","query","ref","note","op","revision","changes","limit",
+      "day","offset","message","domain","skill","url","kind","sources","target","slot","section","text","to"]);
+    return this.calls(turn).map(call => {
+      const { status } = call;
+      if (call.private_read || call.name.startsWith("personal_")) return { name: "private", status, fields: [] };
+      const result = call.result as { code?: unknown; validation?: { path?: unknown; kind?: unknown }; attempt?: unknown } | undefined;
+      const issue = result?.validation;
+      const validation = status === "failed" && result?.code === "INVALID" && issue &&
+        typeof issue.path === "string" && /^[a-zA-Z0-9_.$]{1,256}$/.test(issue.path)
+        ? ContextInspectorEntry.shape.activity.unwrap().element.shape.validation.safeParse({
+            path: issue.path, kind: issue.kind, attempt: result.attempt,
+          }).data : undefined;
+      return { name: /^[a-zA-Z0-9_]{1,96}$/.test(call.name) ? call.name : "unknown", status,
+        fields: Object.keys(call.args).filter(key => fields.has(key)), validation, presentations: outcomes.get(call.id) };
+    });
   }
 
   evaluation(conversation: string, withPresentations = false): AssistantEvaluation {

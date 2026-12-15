@@ -350,7 +350,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
       const raw = Object.fromEntries([...url.searchParams].map(([key, value]) => [key, value === "true" ? true : value === "false" ? false : value]));
       const args = KnowledgeGraphArgs.safeParse(raw);
-      if (!args.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
+      if (!args.success) throw new HubError("INVALID", { key: "capability.invalid_args", args: [] });
       if (!modules.knowledge) throw new HubError("INVALID", { key: "server.no_knowledge_directory_configured_work_and_execution_are_available_i", args: [] });
       return Response.json(KnowledgeGraph.parse(await modules.knowledge.graph({ includePrivate: args.data.include_private, type: args.data.type })), { headers: { "Cache-Control": "no-store" } });
     }
@@ -583,7 +583,8 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const convParam = url.searchParams.get("conversation")?.trim();
         const limit = Number(url.searchParams.get("limit") ?? 12);
         const mainConv = convParam || modules.assistantMain.mainConversation(identity.actor.id);
-        const inspected = inspectConversationContext(store.db, identity.actor.id, mainConv, Number.isFinite(limit) ? limit : 12);
+        const inspected = inspectConversationContext(store.db, identity.actor.id, mainConv, Number.isFinite(limit) ? limit : 12,
+          url.searchParams.get("activity") === "1" ? turn => modules.assistantStore.inspectorActivity(turn) : undefined);
         return Response.json(inspected, { headers: { "Cache-Control": "no-store" } });
       }
       return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "X-Lumio-Desk-Scene": "1", "X-Lumio-Shared-Input":process.env.LUMIO_SHARED_INTAKE==="0"?"0":"1", "Cache-Control": "no-store" } });

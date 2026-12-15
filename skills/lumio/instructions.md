@@ -21,6 +21,10 @@ For AI notes, pass Markdown with `--file` and JSON arrays with `--tags` or `--so
 
 <!-- commands -->
 
+Search and inspect before writing. Only create a project on explicit request. These examples are independent.
+
+<!-- quick-examples -->
+
 Additional Work commands (generated from the same CLI definitions):
 
 <!-- workflow-commands -->

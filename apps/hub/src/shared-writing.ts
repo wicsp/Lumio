@@ -10,7 +10,7 @@ import {
 } from "@lumio/schema";
 import { referenceText, entityDirectory } from "@lumio/knowledge";
 import { readKnowledgeDocument, revisionHash, type VersionOrigin } from "@lumio/storage";
-import type { AssistantTool } from "@lumio/assistant";
+import { describeInput, ToolInputError, type AssistantTool } from "@lumio/assistant";
 import { conflict, denied, publicInput, type RevisionModules, type Revisions } from "./revisions.ts";
 import type { HubConfig } from "./config.ts";
 import type { HubStore } from "./store.ts";
@@ -96,7 +96,9 @@ export function writingTools(
       },
       execute: async (raw, ctx) => {
         await check(ctx, "knowledge.document");
-        const { index, offset = 0 } = AttachmentRead.safeParse(raw).data ?? invalid();
+        const parsed = AttachmentRead.safeParse(raw);
+        if (!parsed.success) throw new ToolInputError(describeInput(parsed.error.issues, AttachmentRead.toJSONSchema({ io: "input" }), raw));
+        const { index, offset = 0 } = parsed.data;
         if (!slots.includes(index) || decide(human.actor, { operation: "inbox.read" }).result !== "allow") denied();
         const row = hub.db
           .query<
@@ -134,7 +136,9 @@ export function writingTools(
       },
       execute: async (raw, ctx) => {
         await check(ctx, "inbox.create");
-        const { url } = ImportLink.safeParse(raw).data ?? invalid();
+        const parsed = ImportLink.safeParse(raw);
+        if (!parsed.success) throw new ToolInputError(describeInput(parsed.error.issues, ImportLink.toJSONSchema({ io: "input" }), raw));
+        const { url } = parsed.data;
         if (!urls.includes(url) || containsSensitiveText(url) || new URL(url).username || new URL(url).password) denied();
         const item = await m.inbox.submitMaterial(owner, {
           channel: "web",
@@ -175,7 +179,9 @@ export function writingTools(
     },
     execute: async (raw, ctx) => {
       await check(ctx, "knowledge.document");
-      const { note } = WritingRead.safeParse(raw).data ?? invalid();
+      const parsed = WritingRead.safeParse(raw);
+      if (!parsed.success) throw new ToolInputError(describeInput(parsed.error.issues, WritingRead.toJSONSchema({ io: "input" }), raw));
+      const { note } = parsed.data;
       const doc = await read(note);
       reads.set(note, doc);
       return { note: doc.document.note, body: doc.document.body, revision: doc.revision };
@@ -190,7 +196,9 @@ export function writingTools(
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {
-      const inputSave = WritingSave.safeParse(raw).data ?? invalid();
+      const parsed = WritingSave.safeParse(raw);
+      if (!parsed.success) throw new ToolInputError(describeInput(parsed.error.issues, WritingSave.toJSONSchema({ io: "input" }), raw));
+      const inputSave = parsed.data;
       const op = inputSave.op === "create" ? "knowledge.create" : "knowledge.update";
       await check(ctx, op);
       const request_id = "write:" + revisionHash(JSON.stringify([turn, inputSave]));
