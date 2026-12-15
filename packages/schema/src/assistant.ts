@@ -4,7 +4,7 @@ import { CapabilityChange, CapabilityName } from "./capabilities.ts";
 import { RequestId, Revision, Timestamp, idOf, ToolCallStatus } from "./common.ts";
 import { ResourceRef } from "./work.ts";
 import { PersonalAssistantReceipt, PersonalAssistantReceipts, PersonalDateRange, PersonalEditTarget } from "./personal.ts";
-import { FocusSnapshot, Notice, WorkbenchAction, WorkbenchPresentation } from "./workbench.ts";
+import { ContextInspectorEntry, ContextInspectorBlock, FocusSnapshot, Notice, WorkbenchAction, WorkbenchPresentation } from "./workbench.ts";
 
 /**
  * Assistant 模块契约 v2（ADR 0025 第 1、3、7 节，R0-1）。
@@ -74,6 +74,34 @@ export const AssistantEvaluation = z.strictObject({
   })),
 });
 export type AssistantEvaluation = z.infer<typeof AssistantEvaluation>;
+
+/** ADR 0115. Only the explicitly requested transcript may contain free text. */
+export const TurnDiagnosticsQuery = z.strictObject({
+  turns: z.string().regex(/^(?:[1-9]|1[0-9]|20)$/).default("7").transform(Number),
+  text: z.enum(["0", "1"]).default("0"),
+});
+export const TurnDiagnostics = z.strictObject({
+  format: z.literal("lumio.turn-diagnostics"), version: z.literal(1),
+  turns: z.array(z.strictObject({
+    turn: idOf("turn"), status: TurnStatus, created: Timestamp, finished: Timestamp.optional(),
+    transcript: z.enum(["off", "included", "omitted"]),
+    question: z.string().optional(), answer: z.string().optional(),
+    snapshots: z.number().int().nonnegative(),
+    steps: z.array(ContextInspectorEntry.omit({ turn: true, user_preview: true, activity: true }).extend({
+      blocks: z.array(ContextInspectorBlock.omit({ content: true, label: true }).extend({
+        recall_count: z.number().int().nonnegative().optional(),
+      })),
+    })),
+    calls: z.array(ContextInspectorEntry.shape.activity.unwrap().element.extend({
+      created: Timestamp, finished: Timestamp.optional(),
+      first_result_step: z.number().int().nonnegative().optional(),
+      recall_count: z.number().int().nonnegative().optional(),
+      skill: z.enum(["desk", "read", "write", "recall"]).optional(),
+      code: z.enum(["INVALID", "FORBIDDEN", "NOT_FOUND", "CONFLICT"]).optional(),
+    })),
+  })).max(20),
+});
+export type TurnDiagnostics = z.infer<typeof TurnDiagnostics>;
 
 export { ToolCallStatus } from "./common.ts";
 

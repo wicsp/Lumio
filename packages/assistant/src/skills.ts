@@ -22,7 +22,7 @@ const cards = {
     names: [projects, "work__project__show", projectCreate],
   },
   read: {
-    guide: "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued does not mean read. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
+    guide: "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Respect the exact requested number of papers. Omit unsolicited alternatives. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued does not mean imported or read. On ambiguous references ask for the exact links instead of retrying. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
     names: [search, "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
   },
   write: {

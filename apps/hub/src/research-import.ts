@@ -41,7 +41,19 @@ export function canonicalPaper(raw: string) {
   } catch { /* Not a recognized paper URL. */ }
 }
 
-export function recommendedPapers(answer: string) {
+// Only a standalone, explicitly labelled alternatives section can delimit a
+// primary list. Never satisfy a count by slicing an undifferentiated list.
+export function recommendedPapers(answer: string, count?: number) {
+  const heading = /^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?(?:(?:[一二两三四五\d]+[个篇])?(?:可替换的?)?备选(?:论文|方案)?|(?:optional )?alternatives?)(?:\*\*)?[ \t]*(?:（[^）\n]{0,48}）|\([^\n)]{0,48}\))?[：:]?[ \t]*$/imu.exec(answer);
+  if (!heading) return paperLinks(answer);
+  const primary = paperLinks(answer.slice(0, heading.index));
+  const tail = answer.slice(heading.index + heading[0].length);
+  if (!count || primary.length !== count || !paperLinks(tail).length ||
+      /^[ \t]*(?:#{1,6}\s|(?:\*\*[^*\n]+\*\*)[ \t]*$)/mu.test(tail)) return [];
+  return primary;
+}
+
+function paperLinks(answer: string) {
   const papers = new Set<string>();
   // Read the final answer only, never URL-shaped substrings inside arbitrary URLs.
   for (const match of answer.matchAll(/https?:\/\/[^\s<>"'，。！？；、）】]+|\barxiv\s*[:：]\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b|\bdoi\s*[:：]\s*(10\.\d{4,9}\/[^\s<>"'，。！？；、）】]+)/giu)) {

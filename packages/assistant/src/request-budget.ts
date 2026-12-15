@@ -23,6 +23,19 @@ export function budgetRequest(request: AssistantModelRequest, currentCount: numb
   const data = JSON.parse(first.content.slice(split)) as Record<string, unknown>;
   const reserve = Math.min(8192, Math.ceil(window * 0.2)) + Math.ceil(window * 0.05);
   const limit = window - reserve;
+  // Keep one freshly authorized copy of a day index, even after a redundant lookup.
+  // Do not redirect excerpts, other pages or results from earlier turns.
+  const index = data.recall as { day?: string; page?: number; next_page?: number } | undefined;
+  let referenced = false;
+  if (index?.day && index.page === 0) {
+    const serialized = JSON.stringify(index);
+    for (const message of request.messages.slice(-currentCount)) {
+      if (message.role !== "tool" || message.content !== serialized) continue;
+      message.content = JSON.stringify({ day: index.day, page: 0, next_page: index.next_page,
+        entries: [], see: "This page is already in recall.entries. Use those entries." });
+      referenced = true;
+    }
+  }
   const initial = cost(request);
   const removed: string[] = [];
   const trace = { window, reserve, initial, limit, tools: cost(request.tools), removed,
@@ -71,7 +84,7 @@ export function budgetRequest(request: AssistantModelRequest, currentCount: numb
   }
   for (const key of ["compact_turns", "recall", "desk_index", "focus_observation", "displayed_suggestions", "anchors"]) {
     if (used <= limit) break;
-    if (!data[key]) continue;
+    if (!data[key] || (key === "recall" && referenced)) continue;
     removed.push(key);
     if (key === "compact_turns" && Array.isArray(data.compact_turns) && history) {
       history.omitted_turns += data.compact_turns.length;

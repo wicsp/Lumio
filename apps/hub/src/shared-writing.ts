@@ -148,8 +148,9 @@ export function writingTools(
           const paper = canonicalPaper(url);
           if (!paper || submitted.size >= (intent.count ?? maxPapers) || submitted.has(paper)) denied();
           if (intent.source === "reply") {
-            const candidates = recommendedPapers(await previousReply() ?? "");
-            if ((intent.count && candidates.length !== intent.count) || !candidates.includes(paper)) denied();
+            const candidates = recommendedPapers(await previousReply() ?? "", intent.count);
+            if (!candidates.length || (intent.count && candidates.length !== intent.count) || !candidates.includes(paper))
+              throw new HubError("INVALID", { key: "editing.paper_selection", args: [] });
           } else if (!returnedBySearch(m.assistantStore.calls(turn), paper)) denied();
           ctx.signal?.throwIfAborted();
           submitted.add(paper);

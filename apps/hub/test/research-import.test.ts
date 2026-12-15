@@ -23,3 +23,14 @@ test("only recognized paper identities in the reply or actual public search resu
   for (const invalid of [{...call,name:"knowledge__note__show"},{...call,private_read:true},{...call,status:"failed" as const}])
     expect(returnedBySearch([invalid],url)).toBe(false);
 });
+
+test("an exact primary set excludes clearly marked alternatives and rejects ambiguous selections", () => {
+  const main = "arXiv:2401.12345、arXiv:2401.12346";
+  const alternatives = "\n**两个可替换的备选**（如果你想换口味）\n- arXiv:2401.12347\n- arXiv:2401.12348";
+  expect(recommendedPapers(main + alternatives, 2)).toEqual(recommendedPapers(main));
+  expect(recommendedPapers(main + alternatives, 1)).toEqual([]);
+  expect(recommendedPapers(main + alternatives, 4)).toEqual([]);
+  expect(recommendedPapers(main + alternatives)).toEqual([]);
+  expect(recommendedPapers(main + alternatives + "\n## More papers\narXiv:2401.12349", 2)).toEqual([]);
+  expect(recommendedPapers(main + "、arXiv:2401.12347", 2)).toHaveLength(3);
+});

@@ -385,6 +385,7 @@ test("daily recall covers older questions, excludes the desk, preserves parallel
   expect(evidence(parallel)).toEqual([["algae"],["starfruit"],[]]);
   expect(evidence(final)).toEqual([[],["starfruit"],[],[]]);
   expect(data(final).recall.entries).toHaveLength(6);
+  expect(final.messages.at(-1)!.content).toContain("Outside requested day");
   expect(JSON.stringify(result.messages.filter(m => m.role === "tool"))).not.toContain("starfruit");
 });
 
@@ -410,4 +411,49 @@ test("daily indices page chronologically and preserve incomplete attempts withou
   const next = JSON.parse(inputs.at(-1)!.messages.at(-1)!.content);
   expect(next.entries.map((e:{question:string}) => e.question)).toEqual(["entry 8","entry 9"]);
   expect(next.next_page).toBeUndefined();
+});
+
+test("standalone wording recall finds failed user text by topic and ID without passive context or drafts", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const original = "我想研究蓝藻的长期记忆";
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    const last = input.messages.at(-1)!;
+    if (last.content === original) throw Error("fixture interruption");
+    if (last.content.includes("我的原话")) {
+      const entry = data(input).recall.entries[0];
+      return call("history__recall", { message: entry.first_message });
+    }
+    return reply("fixture");
+  } });
+  f.context.skillMode = "stable";
+  f.context.workbench!.deskContext = async () => ({ desk_brief: "UNRELATED_DESK" });
+  await f.chat(original, task);
+  await f.chat("unrelated message", note);
+  await f.chat("我之前为什么想研究蓝藻的长期记忆？当时我的原话是什么？", note);
+  for (const input of inputs.slice(-2)) {
+    expect(JSON.stringify(input)).not.toMatch(/UNRELATED_DESK|unrelated message|fixture interruption/);
+    expect(data(input).recall.entries[0]).toMatchObject({ status: "failed", question: original });
+  }
+  const lookup = JSON.parse(inputs.at(-1)!.messages.at(-1)!.content);
+  expect(lookup.entries).toHaveLength(1);
+  expect(lookup.entries[0]).toMatchObject({ status: "failed", question: original });
+  expect(lookup.entries[0].reply).toBeUndefined();
+});
+
+test("a second request for the same day index points to the authorized page already in the prompt", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    if (input.messages.at(-1)!.content === "今天我们聊过什么？")
+      return call("history__recall", { day:"2026-11-13" });
+    return reply("done");
+  } });
+  f.context.skillMode = "stable";
+  const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] };
+  await f.chat("synthetic item", task, [], scene);
+  await f.chat("今天我们聊过什么？", task, [], scene);
+  expect(inputs.at(-1)!.messages.at(-1)!.content).toContain("recall.entries");
+  expect(JSON.stringify(inputs.at(-1))).toContain("synthetic item");
+  expect(JSON.stringify(inputs.at(-1)).split("synthetic item")).toHaveLength(2);
 });
