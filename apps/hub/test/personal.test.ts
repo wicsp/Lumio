@@ -431,7 +431,7 @@ test("owner workbench and saved Capture share one chat, authorization, and CalDA
   }, true, true);
 });
 
-test("paper follow-up accepts exactly the last two public recommendations, with independent receipts and no replay", async () => {
+test("paper follow-up resolves across a clarification and arbitrary headings, with independent receipts and no replay", async () => {
   const first = "https://arxiv.org/abs/2401.12345", second = "https://doi.org/10.1111/synthetic";
   const name = "capture__import_link";
   let step = 0;
@@ -443,7 +443,8 @@ test("paper follow-up accepts exactly the last two public recommendations, with 
     expect(initial.turn.status).toBe("done");
     expect(hub.modules.assistantStore.calls(initial.turn.id).map(c => c.name)).toEqual(["work__project__create"]);
     expect(hub.modules.work.projects().filter(p => p.title === "合成测试")).toHaveLength(1);
-    const imported = await send("把这两篇导入", "two");
+    expect((await send("把这两篇导入", "clarify")).turn.status).toBe("done");
+    const imported = await send("前两篇啊，备选不用管", "two");
     expect(imported.turn.status).toBe("done");
     const records = hub.modules.assistantStore.calls(imported.turn.id);
     expect(records.map(c => c.name)).toEqual(["skill__load",name,name,name]);
@@ -451,7 +452,7 @@ test("paper follow-up accepts exactly the last two public recommendations, with 
     expect(calls.map(c => c.status)).toEqual(["succeeded","succeeded","failed"]);
     expect(calls[0]?.result).toHaveProperty("capture");
     expect(calls[1]?.result).toHaveProperty("capture");
-    expect((await send("把这两篇导入", "two")).turn.id).toBe(imported.turn.id);
+    expect((await send("前两篇啊，备选不用管", "two")).turn.id).toBe(imported.turn.id);
     expect(step).toBe(6);
     const stale = await send("把这两篇导入", "three");
     expect(hub.modules.assistantStore.calls(stale.turn.id)[0]?.status).toBe("failed");
@@ -460,23 +461,26 @@ test("paper follow-up accepts exactly the last two public recommendations, with 
     expect(input.tools.map(t => t.name)).toContain("skill__load");
     expect(input.tools.some(t => t.name === name)).toBe(false);
     switch (++step) {
-      case 1: return reply("我只拿到网页检索工具，建项目的工具没有开放。");
-      case 2: return { content: "", tool_calls: [tool("tools__invoke", { name:"work__project__create", args:{ title:"合成测试" } })] };
-      case 3: return reply("推荐 A (arXiv:2401.12345) 和 [B](" + second + ")。\n\n**两个可替换的备选**（如果你想换口味）\n- arXiv:2401.99999\n- arXiv:2401.99998");
-      case 4: return { content:"", tool_calls:[tool("skill__load",{skill:"read"})] };
+      case 1: return { content: "", tool_calls: [tool("tools__invoke", { name:"work__project__create", args:{ title:"合成测试" } })] };
+      case 2: return reply("推荐 A (arXiv:2401.12345) 和 [B](" + second + ")。\n\n**备选补位**\n- arXiv:2401.99999\n- arXiv:2401.99998");
+      case 3: return reply("你想导入哪两篇？");
+      case 4:
+        expect(JSON.stringify(input.messages)).toContain("备选补位");
+        expect(JSON.stringify(input.messages)).toContain("2401.12345");
+        return { content:"", tool_calls:[tool("skill__load",{skill:"read"})] };
       case 5:
         expect(JSON.parse(input.messages.at(-1)!.content).names).toContain(name);
-        return { content: "", tool_calls: [first,second,"https://arxiv.org/abs/2401.99999"].map((url,i) => ({ ...tool("tools__invoke", { name, args: {url} }), id: "import-"+i })) };
+        return { content: "", tool_calls: [first,second,"https://arxiv.org/abs/2401.77777"].map((url,i) => ({ ...tool("tools__invoke", { name, args: {url} }), id: "import-"+i })) };
       case 6: return reply("已提交。");
-      case 7: return { content: "", tool_calls: [tool(name, { url: first })] };
+      case 7: return { content: "", tool_calls: [tool(name, { url: "https://arxiv.org/abs/2401.88888" })] };
       case 9: return { content:"", tool_calls:[tool("skill__load",{skill:"read"})] };
-      case 10: expect(JSON.parse(input.messages.at(-1)!.content).names).not.toContain(name);
+      case 10: expect(JSON.parse(input.messages.at(-1)!.content).names).toContain(name);
     }
     return reply("请明确要导入哪些论文。");
   }, false, true);
 });
 
-test("same-turn import is limited to returned paper URLs and the requested count", async () => {
+test("same-turn import is limited to returned paper URLs and rejects duplicate submissions", async () => {
   await setup(async ({ hub, request }) => {
     const first = "https://arxiv.org/abs/2401.12345", second = "https://arxiv.org/abs/2401.12346";
     const name = "capture__import_link";
@@ -486,7 +490,7 @@ test("same-turn import is limited to returned paper URLs and the requested count
       async complete() {
         if (++step === 1) return { content: "", tool_calls: [tool("web__search", { query: "Synthetic" })] };
         if (step === 2) return { content: "", tool_calls: [
-          tool(name, { url: "https://arxiv.org/abs/2401.00001" }), tool(name, { url: first }), tool(name, { url: second }),
+          tool(name, { url: "https://arxiv.org/abs/2401.00001" }), tool(name, { url: first }), tool(name, { url: second }), tool(name, { url: first }),
         ] };
         return reply("Done");
       },
@@ -494,8 +498,8 @@ test("same-turn import is limited to returned paper URLs and the requested count
     hub.modules.assistant.setModel(model);
     const { conversation } = AssistantMain.parse(await (await request("/v2/assistant/main",{ request_id: "paper-find-main-fixture" })).json());
     const result = AssistantChatResult.parse(await (await request("/v2/assistant/chat",
-      { conversation, request_id: "paper-find-import", message:"帮我搜索一篇论文并导入" })).json());
+      { conversation, request_id: "paper-find-import", message:"就按刚才说的办" })).json());
     expect(result.turn.status).toBe("done");
-    expect(hub.modules.assistantStore.calls(result.turn.id).map(c => c.status)).toEqual(["succeeded","failed","succeeded","failed"]);
+    expect(hub.modules.assistantStore.calls(result.turn.id).map(c => c.status)).toEqual(["succeeded","failed","succeeded","succeeded","failed"]);
   }, () => reply("unused"), false, true);
 });

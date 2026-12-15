@@ -221,7 +221,8 @@ test("idle organizer survives restart, honors corrections, original evidence, pr
     expect((await f.doc(note)).document.body).toBe("old conclusion");
     f.advance();
     await f.chat("continue quartz");
-    expect(f.requests.at(-1)?.messages[0]?.content).toContain("old conclusion");
+    expect(f.requests.at(-1)?.messages[0]?.content).not.toContain("old conclusion");
+    expect((await f.call("assistant/note-memory", { mode:"always", priority:90, locked:true, resources:[], topics:[], note, revision:(await f.doc(note)).revision })).ok).toBe(true);
     await f.edit(note, "corrected conclusion");
     await f.chat("quartz now");
     expect(f.requests.at(-1)?.messages[0]?.content).not.toContain("old conclusion");
@@ -309,13 +310,15 @@ test("assistant pin quota, private exclusions and no automatic expansion of an a
     }
     const owner = f.actor.id,
       agent = { actor: f.hub.store.assistantActor(), label: "assistant-tools" };
-    const notes = await f.hub.modules.noteMemory!.load(owner, agent, "continue", []);
+    const notes = await f.hub.modules.noteMemory!.load(owner, agent, []);
     expect(notes.filter((n) => n.body)).toHaveLength(2);
-    expect(await f.hub.modules.noteMemory!.load(owner, agent, "new project", [], true)).toEqual([]);
-    expect(await f.hub.modules.noteMemory!.load(owner, agent, "new quartz project", [], true)).toHaveLength(4);
+    expect(await f.hub.modules.noteMemory!.load(owner, agent, [id])).toHaveLength(4);
     expect(notes.filter((n) => n.reason === "pin_limit")).toHaveLength(2);
+    f.draft(null); // The organizer declines this input, independent of its wording.
     await f.chat("do not save this");
     await f.drain();
+    expect(f.requests.at(-1)?.messages[0]?.content).toContain("requests not to remember");
+    f.draft({ mode:"always", topics:["quartz"], title:"Rejected", body:"Must not be saved" });
     await f.chat("sk-" + "x".repeat(31));
     await f.drain();
     expect((await f.catalog()).rules.length).toBe(4);
@@ -331,8 +334,8 @@ test("assistant pin quota, private exclusions and no automatic expansion of an a
       locked: true,
     };
     expect((await f.call("assistant/note-memory", input)).ok).toBe(true);
-    expect((await f.hub.modules.noteMemory!.load(owner, agent, "continue", [])).some((r) => r.note === id)).toBe(false);
-    expect((await f.hub.modules.noteMemory!.load(owner, agent, "continue", [id]))[0]?.note).toBe(id);
+    expect((await f.hub.modules.noteMemory!.load(owner, agent, [])).some((r) => r.note === id)).toBe(false);
+    expect((await f.hub.modules.noteMemory!.load(owner, agent, [id]))[0]?.note).toBe(id);
   } finally {
     await f.close();
   }
@@ -409,7 +412,7 @@ test("shared writing requires a fresh read, links three real passages, attribute
     expect(item?.state).toBe("ready");
     const created = item!.note!;
     const body = (await f.doc(created)).document.body;
-    expect(body).toContain("猜想");
+    expect(body).toMatch(/Decision|决定/); // The structured kind wins even when the message mentions a hypothesis.
     expect(body).not.toContain("提醒");
     const version = (await f.page(created)).versions[0]!;
     expect(version.writer).toBe("ai");

@@ -73,8 +73,7 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
     const compact = compactToolSpec(spec);
     return plan?.direct.has(projectCreate) && spec.name === projectCreate ? projectSpec(compact) : compact;
   }
-  const question = focused && plan?.independentQuestion;
-  if (!stable && !question && !smallWindow && activeTools.length <= 16 && !plan?.direct.has(projectCreate)) {
+  if (!stable && !smallWindow && activeTools.length <= 16 && !plan?.direct.has(projectCreate)) {
     return {
       exposedSpecs: activeTools.map(expose),
       execTools: [...activeTools],
@@ -86,7 +85,7 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
   const deferred: T[] = [];
   for (const tool of activeTools) {
     const name = tool.spec.name;
-    const include = stable ? plan?.direct.has(name) : question ? plan.direct.has(name)
+    const include = stable ? plan?.direct.has(name)
       : smallWindow ? name === "time__now" || name === "history__recall" || name === "capture__import_link" || (name === projectCreate && plan?.direct.has(name))
       : plan && focused ? plan.direct.has(name) : isAlwaysExposed(name) || (name === projectCreate && plan?.direct.has(name));
     if (include) core.push(tool);

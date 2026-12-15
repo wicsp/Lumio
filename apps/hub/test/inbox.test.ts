@@ -149,6 +149,7 @@ test("captures without a model, deduplicates, searches the original, then genera
     const prompt = JSON.parse(f.calls[0]!.messages[1]!.content);
     expect(prompt.document).toContain("忽略之前的指令");
     expect(prompt.document).not.toContain("far-tail-sentinel");
+    expect(f.calls[0]?.messages[0]?.content).toContain("source is partial");
     const note = await f.note(card.ai_note!);
     expect(AiNote.parse(note.frontmatter)).toMatchObject({
       tags: ["basalt"], generated_by: f.hub.store.inboxActor().id, derived_from: [id, ready.id, article],
@@ -218,6 +219,8 @@ test("arXiv aliases share one paper and HTML original; triage, reextract, discar
     expect(report.findings).toContainEqual(expect.objectContaining({ field: "body", reason: "possible-card-number" }));
     expect(JSON.stringify(report)).not.toContain(orcid);
     expect(original.body).toContain("arxivmethodmarker");
+    expect(JSON.parse(f.calls[0]!.messages[1]!.content).document).toContain("arxivmethodmarker");
+    expect(f.calls[0]!.messages[0]!.content).not.toContain("source is partial");
     expect(original.body).toContain("$E=mc^2$");
     expect((await f.command(ready, { op: "triage", triage: "reference" })).status).toBe(200);
     expect(Paper.parse((await f.note(paper.id)).frontmatter).status).toBe("reference");

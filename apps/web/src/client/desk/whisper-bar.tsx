@@ -156,7 +156,7 @@ export function WhisperBar({
     onLiveChange({ question: message, text: "" });
     let acc = "";
     let terminal = false;
-    let handledProject = false;
+    let project: WorkProject | undefined;
     let searched = false;
     let original = false;
     const record:Retry=retry??{request_id,message,focus:scoped};
@@ -184,24 +184,13 @@ export function WhisperBar({
           terminal = true;
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
           if (last) {
-            const papers = /论文|papers?\b|arxiv\.org|doi\.org/iu.test(message + " " + last.content);
-            const hint = !papers || original ? "" : searched ? "本轮有检索记录，未确认获取原文 · " : "论文推荐，未见本轮检索或原文回执 · ";
+            const hint = searched && !original ? "本轮有检索记录 · " : "";
             onCue(hint + preview(last.content));
           }
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
           if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
-          const project = createdProject(ev.tool);
-          if (!project || retry || ev.turn !== ev.tool.turn || handledProject) continue;
-          handledProject = true;
-          const choice = projectArrival(message, currentLocation.current !== locationKey,
-            document.visibilityState !== "visible" || !document.hasFocus() ||
-            !!document.activeElement?.closest(".pd-editor-host, .pd-title-input, [contenteditable=true], [role=dialog]"));
-          const report = (outcome: "presented" | "deferred" | "stale") =>
-            client.recordPresentation(conversation, { tool: ev.tool.id, turn: ev.turn, client: newRequestId("display"), outcome }).catch(() => {});
-          if (choice !== "open") void report(choice);
-          else if (!onProjectCreated(project)) void report("deferred");
-          else void confirmPresentation(project.id, "primary", session.signal, undefined, 2000).then(report);
+          if (!retry && ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
         } else if (ev.type === "token") {
           acc += ev.delta;
           onLiveChange({ question: message, text: acc });
@@ -217,6 +206,16 @@ export function WhisperBar({
             client.recordPresentation(conversation, {
               tool: ev.tool, turn: ev.turn, client: newRequestId("display"), outcome,
             }).catch(() => {});
+          if (project && action.action === "navigate" && action.target?.id === project.id) {
+            const choice = projectArrival(currentLocation.current !== locationKey,
+              document.visibilityState !== "visible" || !document.hasFocus() ||
+              !!document.activeElement?.closest(".pd-editor-host, .pd-title-input, [contenteditable=true], [role=dialog]"));
+            if (choice !== "open") void receipt(choice);
+            else if (!onProjectCreated(project)) void receipt("deferred");
+            else void confirmPresentation(project.id, "primary", session.signal, undefined, 2000).then(receipt);
+            project = undefined;
+            continue;
+          }
           if (currentLocation.current !== locationKey || (action.action === "desk_place" && action.desk && action.desk !== deskId)) {
             void receipt("stale");
             continue;

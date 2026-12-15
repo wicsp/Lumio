@@ -124,11 +124,11 @@ test("closing yes/no questions and explicit A/B lists yield choices", () => {
   expect(questionChoices("Pick a plan?")).toEqual([]);
   expect(questionChoices("Would you prefer A or B?")).toEqual([]);
   expect(questionChoices("要在这里还是在 Mio 部署吗？")).toEqual([]);
-  expect(questionChoices("Would you like to continue?")).toEqual([{ label: "Yes" }, { label: "No" }]);
+  expect(questionChoices("Would you like to continue?")).toEqual([]);
   expect(questionChoices("You can choose.\n```\nWould you like to continue?")).toEqual([]);
   setLang("zh", false);
-  expect(questionChoices("你同意部署吗？")).toEqual([{ label: "是" }, { label: "否" }]);
-  expect(questionChoices("你是否同意部署？")).toEqual([{ label: "是" }, { label: "否" }]);
+  expect(questionChoices("你同意部署吗？")).toEqual([]);
+  expect(questionChoices("你是否同意部署？")).toEqual([]);
 });
 
 test("native choices are editable drafts until Send, and a failed send keeps the draft", async () => {

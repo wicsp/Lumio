@@ -48,9 +48,12 @@ test("an old discussion read from an unrelated page is recalled and re-anchored 
     const last = input.messages.at(-1)!;
     if (last.content === "聊聊教育") return call("knowledge__note__show", { ref: "synthetic-education-title" });
     if (last.content === "继续刚刚那个教育话题") {
-      const candidate = data(input).topic_candidates.find((topic: { ref: ResourceRef }) => topic.ref.id === note.id);
-      expect(candidate).toMatchObject({ title: "Synthetic education note", question: "聊聊教育" });
-      return call("ui__navigate", { section: "knowledge", target: candidate.ref });
+      expect(data(input).recall).toBeUndefined();
+      return call("history__recall", { query:"教育" });
+    }
+    if (last.role === "tool" && !JSON.parse(last.content).displayed && data(input).recall) {
+      expect(data(input).recall.entries[0].question).toBe("聊聊教育");
+      return call("ui__navigate", { section: "knowledge", target: note });
     }
     if (last.role === "tool" && JSON.parse(last.content).displayed) {
       expect(data(input).anchors.map((entry: { ref: ResourceRef }) => entry.ref.id)).toEqual([note.id]);
@@ -119,7 +122,7 @@ test("right reference is authorized separately without replacing the current pap
   expect(data(inputs[0]!).desk_index.right_reference).toEqual(note);
   expect(data(inputs[0]!).anchors.map((a: { ref: ResourceRef }) => a.ref)).toEqual([task]);
   await run.chat("Compare with the right paper", task, [reference]);
-  expect(data(inputs[1]!).anchors.map((a: { ref: ResourceRef }) => a.ref)).toEqual([task, note]);
+  expect(data(inputs[1]!).anchors.map((a: { ref: ResourceRef }) => a.ref)).toEqual([task]);
   run.hidden.add(note.id);
   await run.chat("Explain this", other, [reference]);
   expect(data(inputs[2]!).desk_index?.right_reference).toBeUndefined();
@@ -154,6 +157,7 @@ test("local yesterday recalls the ordered exchange across a topic switch without
   const f = scenario({ async complete(input) {
     inputs.push(input);
     if (inputs.length === 1) return reply("1. 全文\n2. 层级检索");
+    if (input.messages.at(-1)?.content === "昨天第二种方法呢？") return call("history__recall",{day:"2026-11-13"});
     if (input.messages.at(-1)?.content === "再核实原话") return call("history__recall", { query: "检索", resource: note.id });
     return reply("done");
   } });
@@ -166,14 +170,14 @@ test("local yesterday recalls the ordered exchange across a topic switch without
   await f.chat("昨天第二种方法呢？", task, [], scene());
   const recalled = data(inputs.at(-1)!).recall;
   expect(recalled.day).toBe("2026-11-13");
-  expect(recalled.entries[0]).toMatchObject({ question: "比较检索方案", reply: "1. 全文\n2. 层级检索", reasons: ["date", "ordered_options"] });
+  expect(recalled.entries[0]).toMatchObject({ question: "比较检索方案", reply: "1. 全文\n2. 层级检索", reasons: ["date"] });
   expect(data(inputs.at(-1)!).focus.primary.id).toBe(task.id);
   await f.chat("再核实原话", task, [], scene());
   expect(data(inputs.at(-1)!).recall.entries[0].reply).toContain("层级检索");
   f.hidden.add(note.id);
   await f.chat("再核实原话", task, [], scene());
   expect(data(inputs.at(-1)!).recall.entries).toEqual([]);
-  expect(f.store.turns().flatMap(t => f.store.calls(t.id)).map(c => c.name)).toEqual(["history__recall", "history__recall"]);
+  expect(f.store.turns().flatMap(t => f.store.calls(t.id)).map(c => c.name)).toEqual(["history__recall", "history__recall", "history__recall"]);
 });
 
 test("a right-paper answer cannot leak into history after revocation even when the primary topic stays visible", async () => {
@@ -188,30 +192,26 @@ test("a right-paper answer cannot leak into history after revocation even when t
   expect(JSON.stringify(requests.at(-1))).not.toContain("detail-from-the-reference");
 });
 
-test("independent creation can load zero topics, unrelated notices or desk memory without losing the recorded scene", async () => {
+test("creation and recall wording preserve the same structural focus, memory scope and authorized notices", async () => {
   const inputs: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) { inputs.push(input); return reply("Synthetic answer"); } });
   const selections: string[][] = [];
   f.context.workbench!.pendingNotices = async () => [{ ref: task, summary: "active notice" }, { ref: other, summary: "foreign notice" }];
-  f.context.workbench!.organizedNotes = async (_scope, _agent, _text, ids) => { selections.push(ids); return []; };
+  f.context.workbench!.organizedNotes = async (_scope, _agent, ids) => { selections.push(ids); return []; };
   for (let i = 0; i < 12; i++) await f.chat("old subject " + i, { ...task, id: "task_" + String(i+5).padStart(26,"0") });
   await f.chat("open task", task);
   expect(data(inputs.at(-1)!).notices.map((n: {summary: string}) => n.summary)).toEqual(["active notice"]);
   const result = await f.chat("帮我新建一个项目，叫「合成实验」，准备读几篇论文。", task);
   expect(result.turn.status).toBe("done");
   const request = inputs.at(-1)!;
-  expect(data(request)).toMatchObject({ notices: [], anchors: [], topic_candidates: [], summaries: [] });
-  expect(data(request).focus).toBeUndefined();
-  expect(request.messages.map(m => m.role)).toEqual(["system","user"]);
-  expect(selections.at(-1)).toEqual([]);
+  expect(data(request).focus.primary.id).toBe(task.id);
+  expect(selections.at(-1)).toContain(task.id);
   expect(JSON.parse(f.store.receipt(owner, result.turn.request_id)!.input).focus.primary.id).toBe(task.id);
-  await f.chat("回顾上次聊过的海藻繁殖", task);
-  expect(data(inputs.at(-1)!).topic_candidates).toEqual([]);
-  expect(data(inputs.at(-1)!).recall.entries).toEqual([]);
-  await f.chat("有哪些未读通知", task);
-  expect(data(inputs.at(-1)!).notices).toHaveLength(2);
-  await f.chat("帮我新建项目，研究上下文的长度", note, [note]);
-  expect(data(inputs.at(-1)!).focus).toBeUndefined();
+  for (const message of ["回顾上次聊过的海藻繁殖", "有哪些未读通知"]) {
+    await f.chat(message, task);
+    expect(data(inputs.at(-1)!).recall).toBeUndefined();
+    expect(data(inputs.at(-1)!).notices).toHaveLength(1);
+  }
   await f.chat("帮我新建项目，研究上下文的长度", note, [note, other]);
   expect(data(inputs.at(-1)!).focus.primary.id).toBe(note.id);
   await f.chat("根据当前页面新建一个项目", task);
@@ -230,7 +230,7 @@ test("the recommendation resolver rechecks visibility on every use and never ski
   expect(await resolve!()).toBeUndefined();
 });
 
-test("standalone questions use local date, no desk or historical payload, and an append-only search step", async () => {
+test("ordinary questions use local date, retained desk context, and an append-only search step", async () => {
   const inputs: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) {
     inputs.push(AssistantModelRequest.parse(input));
@@ -254,18 +254,17 @@ test("standalone questions use local date, no desk or historical payload, and an
   expect(data(first)).toMatchObject({ current_date: "2026-11-13", clock_timezone: "Asia/Singapore" });
   expect(data(first).recall).toBeUndefined();
   expect(data(first).skill_plan.selected).toEqual([]);
-  expect(first.tools.map(t => t.name)).toEqual(["web__search", "tools__list", "tools__invoke"]);
-  expect(JSON.stringify(first)).not.toMatch(/GPU|PASSIVE_FIXTURE|DESK_FIXTURE|SYNTHETIC_EDUCATION|T\d\d:\d\d:\d\d/);
+  expect(first.tools.map(t => t.name)).toContain("web__search");
+  expect(data(first).focus.primary.id).toBe(note.id);
+  expect(data(first).desk_brief).toBe("DESK_FIXTURE");
   expect(next.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(next.tools).toEqual(first.tools);
   expect(JSON.parse(f.store.receipt(owner, result.turn.request_id)!.input).focus.scene).toEqual(original);
   await f.chat("那明天呢？", note, [note], scene());
   expect(JSON.stringify(inputs.at(-1))).toContain("深圳晴");
-  expect(JSON.stringify(inputs.at(-1))).not.toMatch(/GPU|WEB_FIXTURE|DESK_FIXTURE|PASSIVE_FIXTURE/);
+  expect(JSON.stringify(inputs.at(-1))).not.toContain("WEB_FIXTURE");
   await f.chat("今天我们聊过什么？", note, [note], scene());
-  expect(data(inputs.at(-1)!).recall.entries.length).toBeGreaterThan(0);
-  await f.chat("今天深圳天气怎么样？", note, [{ ...task, label: "Right reference" }], { ...scene(), right: task });
-  expect(inputs.at(-2)!.messages[0]).toEqual(first.messages[0]!);
+  expect(data(inputs.at(-1)!).recall).toBeUndefined();
 });
 
 test("a clock lookup is live while relative reminders use the original utterance time", async () => {
@@ -282,28 +281,26 @@ test("a clock lookup is live while relative reminders use the original utterance
   expect(inputs[0]!.tools.map(t => t.name)).toContain("time__now");
   expect(inputs[1]!.messages.at(-1)?.content).toContain("2026-11-12T16:00:21.000Z");
   await f.chat("20 分钟后提醒我休息");
-  expect(data(inputs.at(-1)!).sent_at_utc).toBe("2026-11-12T16:00:22.000Z");
+  expect(data(inputs.at(-1)!).sent_at_utc).toBeUndefined();
+  expect(JSON.parse(inputs[1]!.messages.at(-1)!.content).sent_at_utc).toBe("2026-11-12T16:00:01.000Z");
 });
 
-test("dates alone do not recall, topical recall needs a match and explicit references win", async () => {
-  const inputs: AssistantModelRequest[] = [];
-  const f = scenario({ async complete(input) { inputs.push(input); return reply("done"); } });
-  const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] };
-  for (const message of ["昨天深圳天气怎么样", "2026-11-12 的汇率是多少", "What is the weather today?", "什么是梯度下降？"]) {
+test("free text never changes the initial protocol, scene, date or retrieval plan", async () => {
+  let baseline: unknown;
+  for (const message of ["昨天深圳天气怎么样", "今天我们聊过什么？", "What is the weather today?", "说简单点", "记为猜想", "不要导入", "新建项目", "前两篇啊", "Synthetic task"]) {
+    const inputs: AssistantModelRequest[] = [];
+    const f = scenario({ async complete(input) { inputs.push(input); return reply("done"); } });
+    f.context.skillMode = "stable";
+    const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] };
     await f.chat(message, note, [note], scene);
-    const request = inputs.at(-1)!;
-    expect(request.messages.map(m => m.role)).toEqual(["system","user"]);
+    const request = inputs[0]!;
+    expect(request.messages.at(-1)?.content).toBe(message);
     expect(data(request).recall).toBeUndefined();
-    expect(data(request).focus).toBeUndefined();
-  }
-  await f.chat("今天我们聊过海藻繁殖吗？", note, [], scene);
-  expect(data(inputs.at(-1)!).recall.entries).toEqual([]);
-  await f.chat("今天我们聊过什么？", note, [], scene);
-  expect(data(inputs.at(-1)!).recall.day).toBe("2026-11-13");
-  for (const message of ["这篇文章说的天气怎么样？", "Synthetic education note 的定义是什么？", note.id + " 天气"]) {
-    await f.chat(message, note, [note], scene);
-    expect(data(inputs.at(-1)!).focus.primary.id).toBe(note.id);
-    expect(data(inputs.at(-1)!).focus.scene.captured_at).toBeUndefined();
+    expect(data(request).focus.primary.id).toBe(note.id);
+    expect(data(request).focus.scene.captured_at).toBeUndefined();
+    const common = { tools:request.tools, messages:request.messages.slice(0,-1) };
+    baseline ??= common;
+    expect(baseline).toEqual(common);
   }
 });
 
@@ -353,15 +350,15 @@ test("stable protocol keeps schemas and instructions fixed from first use to des
   expect(inputs[4]!.messages[0]).toEqual(inputs[3]!.messages[0]!);
 });
 
-test("daily recall covers older questions, excludes the desk, preserves parallel results and rechecks visibility", async () => {
+test("explicit daily recall covers older questions, preserves parallel results and rechecks visibility", async () => {
   const inputs: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) {
     inputs.push(AssistantModelRequest.parse(input));
     if (input.messages.at(-1)!.content === "今天我们聊过什么？") return { content: "", tool_calls:
-      ["algae", "starfruit", "outside"].map((query,i) => ({ name:"history__recall", args:{query}, id:"parallel-"+i })) };
+      ["algae", "starfruit", "outside"].map((query,i) => ({ name:"history__recall", args:{query,day:"2026-11-14"}, id:"parallel-"+i })) };
     if (input.messages.at(-1)!.role === "tool" && input.messages.at(-2)!.role === "tool") {
       f.hidden.add(note.id);
-      return call("history__recall", { day: "2026-11-13" });
+      return call("history__recall", { day: "2026-11-14" });
     }
     return reply("fixture");
   } });
@@ -376,16 +373,14 @@ test("daily recall covers older questions, excludes the desk, preserves parallel
   const result = await f.chat("今天我们聊过什么？", task, [], scene());
   expect(result.turn.status).toBe("done");
   const [start, parallel, final] = inputs.slice(-3) as [AssistantModelRequest, AssistantModelRequest, AssistantModelRequest];
-  expect(start.messages.map(m => m.role)).toEqual(["system","user"]);
-  expect(data(start).recall.entries).toHaveLength(7);
-  expect(JSON.stringify(start)).not.toMatch(/PASSIVE_DESK|outside|Synthetic task/);
+  expect(data(start).recall).toBeUndefined();
   expect(parallel.messages[0]).toEqual(start.messages[0]!);
   const evidence = (input: AssistantModelRequest) => input.messages.filter(m => m.role === "tool").map(m =>
     JSON.parse(m.content).entries.map((e:{question:string}) => e.question));
   expect(evidence(parallel)).toEqual([["algae"],["starfruit"],[]]);
-  expect(evidence(final)).toEqual([[],["starfruit"],[],[]]);
-  expect(data(final).recall.entries).toHaveLength(6);
-  expect(final.messages.at(-1)!.content).toContain("Outside requested day");
+  expect(evidence(final).slice(0,3)).toEqual([[],["starfruit"],[]]);
+  expect(evidence(final)[3]).toHaveLength(6);
+  expect(evidence(final)[3]).not.toContain("outside");
   expect(JSON.stringify(result.messages.filter(m => m.role === "tool"))).not.toContain("starfruit");
 });
 
@@ -395,7 +390,8 @@ test("daily indices page chronologically and preserve incomplete attempts withou
     inputs.push(AssistantModelRequest.parse(input));
     const last = input.messages.at(-1)!;
     if (last.content === "attempt") throw Error("synthetic interruption");
-    if (last.content === "今天我们聊过什么？") return call("history__recall", { day:"2026-11-13", page:1 });
+    if (last.content === "今天我们聊过什么？") return call("history__recall", { day:"2026-11-13" });
+    if (last.role === "tool" && JSON.parse(last.content).next_page === 1) return call("history__recall", { day:"2026-11-13", page:1 });
     return reply("done");
   } });
   f.context.skillMode = "stable";
@@ -404,7 +400,7 @@ test("daily indices page chronologically and preserve incomplete attempts withou
   await f.chat("attempt", task, [], scene);
   for (let i = 1; i <= 9; i++) await f.chat("entry "+i, task, [], scene);
   await f.chat("今天我们聊过什么？", task, [], scene);
-  const index = data(inputs.at(-2)!).recall;
+  const index = JSON.parse(inputs.at(-2)!.messages.at(-1)!.content);
   expect(index.next_page).toBe(1);
   expect(index.entries[0]).toMatchObject({ question:"attempt", status:"failed" });
   expect(index.entries[0].reply).toBeUndefined();
@@ -413,15 +409,16 @@ test("daily indices page chronologically and preserve incomplete attempts withou
   expect(next.next_page).toBeUndefined();
 });
 
-test("standalone wording recall finds failed user text by topic and ID without passive context or drafts", async () => {
+test("standalone wording recall finds failed user text by topic and ID without drafts", async () => {
   const inputs: AssistantModelRequest[] = [];
   const original = "我想研究蓝藻的长期记忆";
   const f = scenario({ async complete(input) {
     inputs.push(AssistantModelRequest.parse(input));
     const last = input.messages.at(-1)!;
     if (last.content === original) throw Error("fixture interruption");
-    if (last.content.includes("我的原话")) {
-      const entry = data(input).recall.entries[0];
+    if (last.content.includes("我的原话")) return call("history__recall",{query:"蓝藻"});
+    if (last.role === "tool" && input.messages.filter(m => m.role === "tool").length === 1) {
+      const entry = JSON.parse(last.content).entries[0];
       return call("history__recall", { message: entry.first_message });
     }
     return reply("fixture");
@@ -432,8 +429,8 @@ test("standalone wording recall finds failed user text by topic and ID without p
   await f.chat("unrelated message", note);
   await f.chat("我之前为什么想研究蓝藻的长期记忆？当时我的原话是什么？", note);
   for (const input of inputs.slice(-2)) {
-    expect(JSON.stringify(input)).not.toMatch(/UNRELATED_DESK|unrelated message|fixture interruption/);
-    expect(data(input).recall.entries[0]).toMatchObject({ status: "failed", question: original });
+    expect(JSON.stringify(input)).not.toContain("fixture interruption");
+    expect(data(input).recall).toBeUndefined();
   }
   const lookup = JSON.parse(inputs.at(-1)!.messages.at(-1)!.content);
   expect(lookup.entries).toHaveLength(1);
@@ -441,7 +438,7 @@ test("standalone wording recall finds failed user text by topic and ID without p
   expect(lookup.entries[0].reply).toBeUndefined();
 });
 
-test("a second request for the same day index points to the authorized page already in the prompt", async () => {
+test("a day index is only appended on demand", async () => {
   const inputs: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) {
     inputs.push(AssistantModelRequest.parse(input));
@@ -453,7 +450,6 @@ test("a second request for the same day index points to the authorized page alre
   const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] };
   await f.chat("synthetic item", task, [], scene);
   await f.chat("今天我们聊过什么？", task, [], scene);
-  expect(inputs.at(-1)!.messages.at(-1)!.content).toContain("recall.entries");
-  expect(JSON.stringify(inputs.at(-1))).toContain("synthetic item");
-  expect(JSON.stringify(inputs.at(-1)).split("synthetic item")).toHaveLength(2);
+  expect(data(inputs.at(-2)!).recall).toBeUndefined();
+  expect(JSON.parse(inputs.at(-1)!.messages.at(-1)!.content).entries).toMatchObject([{question:"synthetic item"}]);
 });

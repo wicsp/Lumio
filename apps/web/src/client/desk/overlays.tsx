@@ -324,7 +324,7 @@ export function CornerTrayPopover({
       } else {
         setDropError(errorText(capRes.reason));
       }
-      if (routeRes.status === "fulfilled") {
+      if (routeRes.status === "fulfilled" && routeRes.value.evaluator === "model") {
         setRoutedIntent({ rawText: raw, captureNoteId, result: routeRes.value });
       }
       onRefresh();

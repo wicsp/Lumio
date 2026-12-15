@@ -1,4 +1,3 @@
-import { recallTerms, isRecall } from "./recall.ts";
 import {
   MODULE_ID_PREFIXES, ResourceRef, toolName, WorkbenchAction,
   type AssistantConversation, type AssistantMessage, type AssistantModelMessage, type AssistantModelRequest, type FocusSnapshot,
@@ -27,7 +26,7 @@ export interface AssistantAnchorResource {
 export interface AssistantWorkbenchContext {
   isMain(conversation: AssistantConversation): boolean;
   instructions?: string;
-  organizedNotes?(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[],independent?:boolean):Promise<unknown[]>;
+  organizedNotes?(scope:AssistantWorkbenchScope,agent:string,ids:string[]):Promise<unknown[]>;
   completed?(scope:AssistantWorkbenchScope,message:string,focus?:FocusSnapshot):void;
   /** The adapter must authorize the subject and each related resource as this agent. */
   readResource(ref: ResourceRef, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<AssistantAnchorResource | undefined>;
@@ -78,7 +77,7 @@ const budgets = {
   noticeBytes: 2 * 1024,
   summaryInputBytes: 32 * 1024,
   summaryOutputBytes: 1500,
-  recentTurns: 1,
+  recentTurns: 3,
   anchorTurns: 4,
   anchors: 8,
 } as const;
@@ -291,18 +290,6 @@ interface Resolution {
   clarify: boolean;
 }
 
-const pointsToObject = /\b(?:this|that|these|those|it)\b|这个|那个|这些|那些|它|该任务|该笔记/iu;
-const requestsMultiple = /\b(?:compare|both|these|those|all)\b|对比|比较|这[些俩两]|那[些俩两]|这几个|那几个/u;
-const changesTopic = /\b(?:switch topics?|another topic|change (?:the )?subject)\b|换[个一]?(?:话题|主题)|接下来聊|转而聊/iu;
-
-function mentionsTitle(message: string, rawTitle: string): boolean {
-  const title = rawTitle.trim().toLowerCase();
-  if (title.length < 2) return false;
-  if (/[^\x00-\x7F]/u.test(title)) return message.includes(title);
-  const words = new Set(message.split(/[^a-z0-9]+/u));
-  return /^[a-z0-9]+$/u.test(title) ? words.has(title) : message.includes(title);
-}
-
 export class WorkbenchResources {
   private readonly reads = new Map<string, Promise<AssistantAnchorResource | undefined>>();
 
@@ -333,35 +320,6 @@ export class WorkbenchResources {
     if (refs.length > 32) return false;
     const resources = await Promise.all(refs.map(ref => this.read(ref)));
     return resources.every(value => value !== undefined);
-  }
-
-  /** Bounded recall index, not a second conversation or a source of action authority. */
-  async topics(history: readonly HistoricalTurn[], query: string) {
-    const groups = new Map<string, { ref: ResourceRef; turn: HistoricalTurn }>();
-    for (const turn of [...history].reverse()) {
-      for (const ref of discussedRefs(turn)) if (!groups.has(ref.id)) groups.set(ref.id, { ref, turn });
-    }
-    const terms = recallTerms(query);
-    if (!terms.length) return [];
-    const candidates = [...groups.values()].map(({ ref, turn }) => {
-      const question = turn.records[0]?.content.toLowerCase() ?? "";
-      const score = terms.filter(term => question.includes(term)).length;
-      return { ref, turn, score };
-    }).filter(candidate => candidate.score > 0).sort((a,b) => b.score - a.score).slice(0, 8);
-    const topics = [];
-    const seen = new Set<string>();
-    for (const { ref, turn } of candidates) {
-      if (!(await this.visible(sourceRefs(turn)))) continue;
-      const resource = await this.read(ref);
-      if (!resource) continue;
-      const reply = turn.records.findLast(message => message.role === "assistant" && message.content.trim());
-      if (seen.has(turn.records[0]!.id)) continue;
-      seen.add(turn.records[0]!.id);
-      topics.push({ ref, title: excerpt(resource.title, 200), last_discussed_at: turn.records[0]!.created,
-        first_message: turn.records[0]!.id, last_message: turn.records.at(-1)!.id,
-        question: excerpt(turn.records[0]!.content, 220), reply: reply && excerpt(reply.content, 260) });
-    }
-    return takeWithin(topics.slice(0, 3), 2400);
   }
 
   async observation(focus: FocusSnapshot | undefined, previous: FocusSnapshot | undefined, previousAt?: string) {
@@ -401,44 +359,23 @@ export class WorkbenchResources {
       const ambiguous = anchors.length !== explicit.length || anchors.length > budgets.anchors;
       return { explicit: true, anchors: ambiguous ? [] : anchors, focus: safeFocus, clarify: ambiguous };
     }
-    const titled = candidates.filter(ref => {
-      const resource = visible.get(ref.id);
-      return resource && mentionsTitle(message.toLowerCase(), resource.title);
-    });
-    if (titled.length === 1 || (titled.length > 1 && requestsMultiple.test(message) && titled.length <= budgets.anchors)) {
-      return { explicit: true, anchors: titled, focus: safeFocus, clarify: false };
-    }
-    if (titled.length) return { explicit: true, anchors: [], focus: safeFocus, clarify: true };
     const preferFocus = focusChanged || !previous.length;
     // A single auxiliary selection beside a primary paper is a comparison
     // target. It must not silently become the primary topic on an ordinary turn.
     if (comparison || (primary && focus?.selected.length === 1 && focus.selected[0]?.label === "Right reference" && focus.selected[0].id !== primary.id)) {
-      const reference = comparison ? right : selected[0];
-      if (requestsMultiple.test(message) || /\b(?:on the right|right(?:[- ]hand)? (?:paper|side|reference|document))\b|右[侧边面]|右[文图]/iu.test(message)) {
-        return { anchors: reference ? primary ? [primary, reference] : [reference] : [], focus: safeFocus, clarify: !reference };
-      }
       if (primary && preferFocus) return { anchors: [primary], focus: safeFocus, clarify: false };
     }
     if (preferFocus && focus?.selected.length) {
-      const ambiguous = !selectedVisible || selected.length > budgets.anchors || (selected.length > 1 && !requestsMultiple.test(message));
+      const ambiguous = !selectedVisible || selected.length > budgets.anchors;
       return { anchors: ambiguous ? [] : selected, focus: safeFocus, clarify: ambiguous };
     }
     if (preferFocus && focus?.primary) return { anchors: primary ? [primary] : [], focus: safeFocus, clarify: !primary };
-    if (changesTopic.test(message)) return { anchors: [], focus: safeFocus, clarify: true };
-
     const anchors = available(previous);
-    const clarify = anchors.length !== previous.length || (pointsToObject.test(message) &&
-      (!anchors.length || (anchors.length > 1 && !requestsMultiple.test(message))));
+    const clarify = anchors.length !== previous.length;
     return { anchors: clarify ? [] : anchors, focus: safeFocus, clarify };
   }
 
-  async precedingExchange(history: readonly HistoricalTurn[], turn: string | undefined) {
-    const preceding = turn && history.find(entry => entry.records[0]!.turn === turn);
-    if (!preceding || !(await this.visible(sourceRefs(preceding)))) return;
-    return compactTurn({ ...preceding, index: 0 }, true);
-  }
-
-  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string, query = "", independent = false, followUp = false) {
+  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string) {
     const anchors = [];
     const related = [];
     const contentLimit = Math.min(budgets.anchorContentBytes, Math.floor(budgets.anchorBytes / Math.max(1, resolution.anchors.length)) - 900);
@@ -472,11 +409,8 @@ export class WorkbenchResources {
     }
     const summaries = takeWithin(summarized, budgets.summaryBytes);
     const byRecency = history.map((turn, index) => ({ turn, index })).reverse();
-    // Preserve unresolved writes even when starting independent work.
-    const recent = independent
-      ? [...byRecency.filter(({ turn }) => turn.status === "unknown").slice(0, 1),
-        ...byRecency.filter(({ turn }) => followUp && turn.records[0]?.turn === precedingTurn)]
-      : byRecency.slice(0, budgets.recentTurns);
+    const recent = [...byRecency.filter(({turn}) => turn.status === "unknown").slice(0,1),
+      ...byRecency.slice(0, budgets.recentTurns)];
     const matching = active.size === 0 ? [] : byRecency.filter(({ turn, index }) => matches(discussedRefs(turn)) &&
       !summaries.some(summary => summary.start <= index && index <= summary.end)).slice(0, budgets.anchorTurns);
     const eligible = [];
@@ -484,16 +418,14 @@ export class WorkbenchResources {
       if (!await this.visible(sourceRefs(turn))) continue;
       eligible.push({ ...turn, index });
     }
-    // A return to an earlier topic can precede its background summary.
-    // Restore evidence only from matching, unsummarized exchanges.
-    const restoreTools = isRecall(query) ? new Set(matching.map(item => item.index)) : undefined;
-    const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn, restoreTools);
+    // Restore older evidence only when returning to an anchor outside the recent window.
+    const restore = new Set(matching.filter(({ index }) => index < history.length - budgets.recentTurns).map(({ index }) => index));
+    const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn, restore);
     const precedingAvailable = precedingTurn !== undefined && eligible.some(entry => entry.records[0]!.turn === precedingTurn);
-    const requested = /通知|提醒列表|待处理|未读|有哪些提醒|\b(notices?|notifications?|alerts?|unread)\b/iu.test(query);
-    const notices = requested || active.size
+    const notices = active.size
       ? await this.adapter.pendingNotices?.(this.scope.owner, this.actor, this.signal, this.scope) ?? [] : [];
     const visibleNotices = [];
-    for (const notice of notices.slice(0, 20)) if ((requested || active.has(notice.ref.id)) && await this.read(notice.ref)) visibleNotices.push(compactSummary(notice));
+    for (const notice of notices.slice(0, 20)) if (active.has(notice.ref.id) && await this.read(notice.ref)) visibleNotices.push(compactSummary(notice));
     return {
       messages: included.messages,
       data: {

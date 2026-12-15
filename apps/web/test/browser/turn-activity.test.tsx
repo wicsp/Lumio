@@ -37,11 +37,9 @@ test("only confirmed new projects switch desks and explicit or busy users keep t
   expect(createdProject({ ...call, private_read: true })).toBeUndefined();
   expect(createdProject({ ...call, status: "failed" })).toBeUndefined();
   expect(createdProject({ ...call, change: { ...call.change, target: actor } })).toBeUndefined();
-  expect(projectArrival("新建项目", false, false)).toBe("open");
-  expect(projectArrival("新建项目", true, false)).toBe("stale");
-  expect(projectArrival("新建项目", false, true)).toBe("deferred");
-  for (const message of ["只创建，不要打开", "先别切换", "留在这里", "create a project without switching"])
-    expect(projectArrival(message, false, false)).toBe("deferred");
+  expect(projectArrival(false, false)).toBe("open");
+  expect(projectArrival(true, false)).toBe("stale");
+  expect(projectArrival(false, true)).toBe("deferred");
 });
 
 test("one turn shows appends once and flags a changed block without reusing removed content", () => {

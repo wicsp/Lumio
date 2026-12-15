@@ -3,14 +3,7 @@ import { t } from "./i18n.ts";
 
 interface Choice { label: string; description?: string }
 
-function binaryQuestion(line: string): boolean {
-  if (/[?？].+[?？]/.test(line) || /还是|或是|或者|\bor\b/i.test(line)) return false;
-  return /^.{1,239}吗[?？]$/.test(line)
-    || /^(?:请问)?(?:你|您)?(?:是否|要不要|能不能|可不可以|同不同意|愿不愿意).{1,220}[?？]$/.test(line)
-    || /^(?:do|does|did|is|are|was|were|have|has|had|can|could|would|will|should|shall|may)\b.{1,233}\?$/i.test(line);
-}
-
-/** Read a closing yes/no question or its explicit lettered options. */
+/** Only explicit, contiguous lettered options are presented. */
 export function questionChoices(source = ""): Choice[] {
   const lines = source.trimEnd().split(/\r\n?|\n/);
   const choices: Choice[] = [];
@@ -35,9 +28,7 @@ export function questionChoices(source = ""): Choice[] {
     else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
   }
   if (fence) return [];
-  if (choices.length) return choices;
-  const question = line.trim().replace(/^\*\*(.*)\*\*$/, "$1");
-  return binaryQuestion(question) ? [{ label: t("Yes") }, { label: t("No") }] : [];
+  return choices;
 }
 
 /** Selecting a choice only edits the existing answer. Any notes in a multiline draft are kept. */
