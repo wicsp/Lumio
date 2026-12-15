@@ -22,6 +22,7 @@ function scenario(model: AssistantModel) {
       async readResource(ref) { return hidden.has(ref.id) ? undefined : { title: ref.id === note.id ? "Synthetic education note" : "Synthetic task", summary: "Public fixture" }; } },
   };
   const tools: AssistantTool[] = [
+    { spec: { name: "web__search", description: "Synthetic search", input_schema: {} }, effect: "read", async execute() { return { result: "WEB_FIXTURE" }; } },
     { spec: { name: "knowledge__note__show", description: "Synthetic read", input_schema: {} }, effect: "read", async execute() { return { note: { id: note.id }, body: "SYNTHETIC_EDUCATION_DECISION" }; } },
     { spec: { name: "ui__navigate", description: "Synthetic navigation", input_schema: {} }, effect: "read", async execute(args) {
       const target = args.target as ResourceRef;
@@ -227,4 +228,99 @@ test("the recommendation resolver rechecks visibility on every use and never ski
   expect(await resolve!()).toBe("Synthetic recommendation");
   f.hidden.add(task.id);
   expect(await resolve!()).toBeUndefined();
+});
+
+test("standalone questions use local date, no desk or historical payload, and an append-only search step", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    const last = input.messages.at(-1)!;
+    if (last.content === "GPU 任务怎么用？") return call("knowledge__note__show", { ref: note.id });
+    if (last.content === "今天深圳天气怎么样？") {
+      f.advance(3600_000);
+      return call("web__search", { query: "深圳天气" });
+    }
+    return reply(last.role === "tool" && last.content.includes("WEB_FIXTURE") ? "深圳晴" : "done");
+  } });
+  const scene = () => ({ desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(),
+    viewport: "PASSIVE_FIXTURE", displayed: [] });
+  f.context.workbench!.deskContext = async () => ({ desk_brief: "DESK_FIXTURE" });
+  await f.chat("GPU 任务怎么用？", note, [note], scene());
+  const original = scene();
+  const result = await f.chat("今天深圳天气怎么样？", note, [note], original);
+  expect(result.turn.status).toBe("done");
+  const [first, next] = inputs.slice(-2) as [AssistantModelRequest, AssistantModelRequest];
+  expect(first.messages.map(m => m.role)).toEqual(["system", "user"]);
+  expect(data(first)).toMatchObject({ current_date: "2026-11-13", clock_timezone: "Asia/Singapore" });
+  expect(data(first).recall).toBeUndefined();
+  expect(data(first).skill_plan.selected).toEqual([]);
+  expect(first.tools.map(t => t.name)).toEqual(["web__search", "tools__list", "tools__invoke"]);
+  expect(JSON.stringify(first)).not.toMatch(/GPU|PASSIVE_FIXTURE|DESK_FIXTURE|SYNTHETIC_EDUCATION|T\d\d:\d\d:\d\d/);
+  expect(next.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(next.tools).toEqual(first.tools);
+  expect(JSON.parse(f.store.receipt(owner, result.turn.request_id)!.input).focus.scene).toEqual(original);
+  await f.chat("那明天呢？", note, [note], scene());
+  expect(JSON.stringify(inputs.at(-1))).toContain("深圳晴");
+  expect(JSON.stringify(inputs.at(-1))).not.toMatch(/GPU|WEB_FIXTURE|DESK_FIXTURE|PASSIVE_FIXTURE/);
+  await f.chat("今天我们聊过什么？", note, [note], scene());
+  expect(data(inputs.at(-1)!).recall.entries.length).toBeGreaterThan(0);
+  await f.chat("今天深圳天气怎么样？", note, [{ ...task, label: "Right reference" }], { ...scene(), right: task });
+  expect(inputs.at(-2)!.messages[0]).toEqual(first.messages[0]!);
+});
+
+test("a clock lookup is live while relative reminders use the original utterance time", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    if (input.messages.at(-1)?.content === "现在几点？") {
+      f.advance(20_000);
+      return call("time__now", {});
+    }
+    return reply("done");
+  } });
+  await f.chat("现在几点？");
+  expect(inputs[0]!.tools.map(t => t.name)).toContain("time__now");
+  expect(inputs[1]!.messages.at(-1)?.content).toContain("2026-11-12T16:00:21.000Z");
+  await f.chat("20 分钟后提醒我休息");
+  expect(data(inputs.at(-1)!).sent_at_utc).toBe("2026-11-12T16:00:22.000Z");
+});
+
+test("dates alone do not recall, topical recall needs a match and explicit references win", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) { inputs.push(input); return reply("done"); } });
+  const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] };
+  for (const message of ["昨天深圳天气怎么样", "2026-11-12 的汇率是多少", "What is the weather today?", "什么是梯度下降？"]) {
+    await f.chat(message, note, [note], scene);
+    const request = inputs.at(-1)!;
+    expect(request.messages.map(m => m.role)).toEqual(["system","user"]);
+    expect(data(request).recall).toBeUndefined();
+    expect(data(request).focus).toBeUndefined();
+  }
+  await f.chat("今天我们聊过海藻繁殖吗？", note, [], scene);
+  expect(data(inputs.at(-1)!).recall.entries).toEqual([]);
+  await f.chat("今天我们聊过什么？", note, [], scene);
+  expect(data(inputs.at(-1)!).recall.day).toBe("2026-11-13");
+  for (const message of ["这篇文章说的天气怎么样？", "Synthetic education note 的定义是什么？", note.id + " 天气"]) {
+    await f.chat(message, note, [note], scene);
+    expect(data(inputs.at(-1)!).focus.primary.id).toBe(note.id);
+    expect(data(inputs.at(-1)!).focus.scene.captured_at).toBeUndefined();
+  }
+});
+
+test("a tool step crossing midnight keeps the date until the next utterance", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(input);
+    if (inputs.length === 1) {
+      f.advance(60_000);
+      return call("web__search", { query: "weather" });
+    }
+    return reply("done");
+  } });
+  f.advance(86400_000 - 30_000);
+  const scene = () => ({ desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] });
+  await f.chat("今天深圳天气怎么样", note, [], scene());
+  await f.chat("今天深圳天气怎么样", note, [], scene());
+  expect(inputs.map(i => data(i).current_date)).toEqual(["2026-11-13","2026-11-13","2026-11-14"]);
+  expect(inputs[1]!.messages[0]).toEqual(inputs[0]!.messages[0]!);
 });

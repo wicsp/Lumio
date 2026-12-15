@@ -1,4 +1,4 @@
-import { recallTerms } from "./recall.ts";
+import { recallTerms, isRecall } from "./recall.ts";
 import {
   MODULE_ID_PREFIXES, ResourceRef, toolName, WorkbenchAction,
   type AssistantConversation, type AssistantMessage, type AssistantModelMessage, type AssistantModelRequest, type FocusSnapshot,
@@ -78,7 +78,7 @@ const budgets = {
   noticeBytes: 2 * 1024,
   summaryInputBytes: 32 * 1024,
   summaryOutputBytes: 1500,
-  recentTurns: 3,
+  recentTurns: 1,
   anchorTurns: 4,
   anchors: 8,
 } as const;
@@ -285,6 +285,7 @@ export function fragmentMessages(fragment: AssistantFragmentSource, history: rea
 export const fragmentSummary = (value: string): string => excerpt(value.trim(), budgets.summaryOutputBytes);
 
 interface Resolution {
+  explicit?: boolean;
   anchors: ResourceRef[];
   focus?: FocusSnapshot;
   clarify: boolean;
@@ -363,11 +364,11 @@ export class WorkbenchResources {
     return takeWithin(topics.slice(0, 3), 2400);
   }
 
-  async observation(focus: FocusSnapshot | undefined, capturedAt: string, previous: FocusSnapshot | undefined, previousAt?: string) {
+  async observation(focus: FocusSnapshot | undefined, previous: FocusSnapshot | undefined, previousAt?: string) {
     const prior = previous && (await this.resolve("", [], previous, true)).focus;
-    return { captured_at: capturedAt, source: "client_message_snapshot", live: false,
+    return { source: "client_message_snapshot", live: false,
       change: !previousAt ? "first_observation" : sameWorkbenchFocus(prior, focus) && prior?.section === focus?.section ? "unchanged" : "changed",
-      previous: previousAt ? { captured_at: previousAt, focus: prior } : undefined };
+      previous: prior ? { focus: { section: prior.section, primary: prior.primary, right: prior.scene?.right } } : undefined };
   }
 
   async resolve(message: string, previous: readonly ResourceRef[], focus: FocusSnapshot | undefined, focusChanged: boolean): Promise<Resolution> {
@@ -398,16 +399,16 @@ export class WorkbenchResources {
     if (explicit.length) {
       const anchors = available(explicit);
       const ambiguous = anchors.length !== explicit.length || anchors.length > budgets.anchors;
-      return { anchors: ambiguous ? [] : anchors, focus: safeFocus, clarify: ambiguous };
+      return { explicit: true, anchors: ambiguous ? [] : anchors, focus: safeFocus, clarify: ambiguous };
     }
     const titled = candidates.filter(ref => {
       const resource = visible.get(ref.id);
       return resource && mentionsTitle(message.toLowerCase(), resource.title);
     });
     if (titled.length === 1 || (titled.length > 1 && requestsMultiple.test(message) && titled.length <= budgets.anchors)) {
-      return { anchors: titled, focus: safeFocus, clarify: false };
+      return { explicit: true, anchors: titled, focus: safeFocus, clarify: false };
     }
-    if (titled.length) return { anchors: [], focus: safeFocus, clarify: true };
+    if (titled.length) return { explicit: true, anchors: [], focus: safeFocus, clarify: true };
     const preferFocus = focusChanged || !previous.length;
     // A single auxiliary selection beside a primary paper is a comparison
     // target. It must not silently become the primary topic on an ordinary turn.
@@ -437,7 +438,7 @@ export class WorkbenchResources {
     return compactTurn({ ...preceding, index: 0 }, true);
   }
 
-  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string, query = "", independent = false) {
+  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string, query = "", independent = false, followUp = false) {
     const anchors = [];
     const related = [];
     const contentLimit = Math.min(budgets.anchorContentBytes, Math.floor(budgets.anchorBytes / Math.max(1, resolution.anchors.length)) - 900);
@@ -472,15 +473,21 @@ export class WorkbenchResources {
     const summaries = takeWithin(summarized, budgets.summaryBytes);
     const byRecency = history.map((turn, index) => ({ turn, index })).reverse();
     // Preserve unresolved writes even when starting independent work.
-    const recent = independent ? byRecency.filter(({ turn }) => turn.status === "unknown").slice(0, 1)
+    const recent = independent
+      ? [...byRecency.filter(({ turn }) => turn.status === "unknown").slice(0, 1),
+        ...byRecency.filter(({ turn }) => followUp && turn.records[0]?.turn === precedingTurn)]
       : byRecency.slice(0, budgets.recentTurns);
-    const matching = byRecency.filter(({ turn, index }) => matches(discussedRefs(turn)) &&
+    const matching = active.size === 0 ? [] : byRecency.filter(({ turn, index }) => matches(discussedRefs(turn)) &&
       !summaries.some(summary => summary.start <= index && index <= summary.end)).slice(0, budgets.anchorTurns);
     const eligible = [];
     for (const { turn, index } of new Map([...recent, ...matching].map(item => [item.index, item])).values()) {
-      if (await this.visible(sourceRefs(turn))) eligible.push({ ...turn, index });
+      if (!await this.visible(sourceRefs(turn))) continue;
+      eligible.push({ ...turn, index });
     }
-    const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn);
+    // A return to an earlier topic can precede its background summary.
+    // Restore evidence only from matching, unsummarized exchanges.
+    const restoreTools = isRecall(query) ? new Set(matching.map(item => item.index)) : undefined;
+    const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn, restoreTools);
     const precedingAvailable = precedingTurn !== undefined && eligible.some(entry => entry.records[0]!.turn === precedingTurn);
     const requested = /通知|提醒列表|待处理|未读|有哪些提醒|\b(notices?|notifications?|alerts?|unread)\b/iu.test(query);
     const notices = requested || active.size
@@ -496,7 +503,8 @@ export class WorkbenchResources {
         } : null,
         history: { complete: included.included === history.length && !included.compact_turns.length,
           included_turns: included.included, compacted_turns: included.compact_turns.length, omitted_turns: history.length - included.included },
-        focus: resolution.focus,
+        focus: resolution.focus && { ...resolution.focus,
+          scene: resolution.focus.scene && { ...resolution.focus.scene, captured_at: undefined } },
         anchors: takeWithin(anchors, budgets.anchorBytes),
         related: takeWithin([...new Map(related.map(value => [value.ref.id, value])).values()], budgets.relatedBytes),
         summaries: summaries.map(({ firstMessage, lastMessage, summary }) => ({ firstMessage, lastMessage, summary })),
