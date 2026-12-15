@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 
-stage=$1 version=$2 digest=$3
+version=$1 digest=$2 peak_kib=$3
+staging=/var/lib/lumio-mio-trial-staging
 config=/etc/lumio-mio-trial
 hub=lumio-mio-trial.service
 runtime=lumio-mio-runtime.service
@@ -13,8 +14,26 @@ base=http://127.0.0.1:17420
 public_url=$(systemctl cat "$hub" | sed -n 's/^Environment=LUMIO_PUBLIC_URL=//p')
 test -n "$public_url"
 
-exec 9>/var/lib/lumio-mio-trial-staging/deployment.lock
+exec 9>"$staging/deployment.lock"
 flock -n 9 || { echo "Mio already has a deployment in progress." >&2; exit 1; }
+# Mio stores the upload, Nix store, runtime updates and database on one
+# filesystem. Use unprivileged free space, since the Hub runs without root.
+check_space() {
+  local available
+  read -r _ _ _ available _ < <(df -Pk "$staging" | tail -n 1)
+  if [[ ! "$available" =~ ^[0-9]+$ ]] || (( available < $1 )); then
+    echo "Insufficient space on Mio: available $available KiB, need $1 KiB before proceeding. Keeping the running Hub." >&2
+    exit 1
+  fi
+}
+reserve=$((512 * 1024))
+backup_kib=$(du -sk --apparent-size --exclude=updates "$db" | cut -f1)
+check_space "$((peak_kib + backup_kib + reserve))"
+stage=$(mktemp -d "$staging/deploy.XXXXXXXX")
+echo "Mio deployment and backup: $stage"
+trap 'if (( $? != 0 )); then echo "Mio staging: $stage" >&2; fi; rm -rf -- "$stage/deploy.tar.gz" "$stage/lumio" "$stage/updates"' EXIT
+cat > "$stage/deploy.tar.gz"
+
 read -r loader flag libs _ < <(systemctl cat "$hub" | sed -n 's/^ExecStart=//p')
 test "$flag" = --library-path
 
@@ -101,6 +120,7 @@ if [ ! -d "$updates/$version" ]; then
   chown -R --reference="$db" "$incoming"
   mv -T "$incoming" "$updates/$version"
 fi
+check_space "$reserve"
 jq -n --arg current "$version" --arg previous "$old_version" '{current:$current,previous:$previous}' > "$updates/.versions.new"
 chown --reference="$db" "$updates/.versions.new"
 mv -Tf "$updates/.versions.new" "$updates/versions.json"
@@ -131,5 +151,4 @@ for folder in "$updates"/*; do
     rm -rf -- "$folder"
   fi
 done
-rm -rf -- "$stage/deploy.tar.gz" "$stage/lumio" "$stage/updates"
 echo "Verified $version at $public_url with a fresh Mio Runtime heartbeat."

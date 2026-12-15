@@ -52,6 +52,8 @@ bun run scripts/deploy-local.ts --mio
 
 Mio 用现有的 Nix 动态加载器和 systemd 单元运行 Hub、Mio Runtime 与 HTTPS 代理。应用部署持部署锁，校验传输哈希并验证业务快照，等 Hub 助手和 Mio Runtime 空闲，切换到新程序。脚本核对回环和公网 HTTPS 的版本与资源，并等待 Mio Runtime 上报新版本。失败时恢复旧程序和期望版本并重新验收。Mio 的部署备份在 `/var/lib/lumio-mio-trial-staging/` 下，各次部署使用独立目录。
 
+上传前，脚本在部署锁内按本机构建大小和 Mio 数据目录估算峰值空间，并为非特权服务预留 512 MiB。切换版本前再次核对余量。不足时保持现有版本。正常退出或报错退出时只移除本次传输和解压的安装文件，保留业务备份和旧更新索引。
+
 受管执行器独立连接 Mio，由设备管理员用 `lumio runtime trust-build-key` 核对并信任开发机的构建公钥后，设备按现有机制更新。用 `--mio --desktop` 可同时在开发机签名安装 Lumio Capture，需 Xcode 和已有的签名身份。程序更新使用上述部署命令，系统配置变更按 NixOS 的系统流程处理。
 
 ## 在 Web 设置资料抓取代理（I1-3b）

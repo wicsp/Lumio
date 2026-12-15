@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSigningKey, managedPlatforms, publishBuildUpdates } from "./build-updates.ts";
@@ -56,6 +56,13 @@ export function fetchMioMain(directory: string, expected?: string): string {
   return current;
 }
 
+// Pass trusted script text as one shell argument, leaving stdin for the bundle.
+export function mioActivation(version: string, digest: string, peakKiB: number) {
+  const script = readFileSync(join(import.meta.dir, "deploy-mio.sh"), "utf8");
+  return ["bash", "-c", script, "deploy-mio", version, digest, String(peakKiB)]
+    .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(" ");
+}
+
 export async function deployMio(desktop: boolean, expectedMain?: string) {
   if (desktop && process.platform !== "darwin") throw new Error("Lumio Capture builds require macOS.");
   const approved = expectedMain === undefined ? undefined : fetchMioMain(import.meta.dir, expectedMain);
@@ -95,12 +102,10 @@ export async function deployMio(desktop: boolean, expectedMain?: string) {
     const bundle = join(work, "deploy.tar.gz");
     run(["tar", "-czf", bundle, "-C", work, "lumio", "updates"]);
     const digest = run(["shasum", "-a", "256", bundle]).split(/\s+/, 1)[0]!;
-    const stage = run([...ssh, "umask 077; mktemp -d /var/lib/lumio-mio-trial-staging/deploy.XXXXXXXX"]);
-    if (!/^\/var\/lib\/lumio-mio-trial-staging\/deploy\.[a-zA-Z0-9]+$/.test(stage)) throw new Error("Unexpected staging path on Mio.");
-    console.log(`Mio deployment and backup: ${stage}`);
-    run([...ssh, `cat > ${stage}/deploy.tar.gz`], { stdin: Bun.file(bundle) });
-    const remoteScript = Bun.file(join(import.meta.dir, "deploy-mio.sh"));
-    console.log(run([...ssh, `bash -s -- ${stage} ${version} ${digest}`], { stdin: remoteScript }));
+    // Reserve upload, extracted and installed copies. The update archives are
+    // already compressed and each set fits inside the bundle plus headroom.
+    const peakKiB = Math.ceil((3 * statSync(bundle).size + 2 * statSync(candidate).size) / 1024);
+    console.log(run([...ssh, mioActivation(version, digest, peakKiB)], { stdin: Bun.file(bundle) }));
     if (desktop) {
       const result = Bun.spawnSync([process.execPath, "run", "desktop:build", "--install"], { cwd: build, stdout: "inherit", stderr: "inherit" });
       if (!result.success) throw new Error("Mio was deployed and verified. Lumio Capture installation failed.");
