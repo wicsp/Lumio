@@ -42,14 +42,14 @@ export function conflict(): never {
   throw new HubError("CONFLICT", { key: "editing.revision_conflict", args: [] });
 }
 
-export function publicInput(modules: RevisionModules, owner: string, id: string) {
+export function publicInput(modules: RevisionModules, owner: string, id: string, userEvidence = false) {
   const db = modules.assistantStore;
   const message = db.message(id);
   if (!message?.turn || message.role !== "user" || db.trash(message.conversation)) return;
   const conversation = db.conversation(message.conversation);
   if (conversation?.owner !== owner || conversation.native_session) return;
   const turn = db.turn(message.turn);
-  if (!turn || turn.idea || db.calls(turn.id).some((c) => c.private_read)) return;
+  if (!turn || turn.idea || (!userEvidence && db.calls(turn.id).some((c) => c.private_read))) return;
   const receipt = db.receipt(owner, turn.request_id);
   if (receipt?.turn !== turn.id) return;
   const parsed = AssistantChatRequest.safeParse(JSON.parse(receipt.input));
@@ -101,7 +101,7 @@ export class Revisions {
         evidence.push(ref);
         continue;
       }
-      const input = publicInput(this.modules, identity.actor.id, ref.id);
+      const input = publicInput(this.modules, identity.actor.id, ref.id, true);
       if (!input || !(await Promise.all(input.ids.map(visible))).every(Boolean)) denied();
       evidence.push({
         ...ref,
@@ -137,7 +137,7 @@ export class Revisions {
   }
   async links(message: string, identity: Identity) {
     const links: VersionLinks = [];
-    if (!publicInput(this.modules, identity.actor.id, message)) return links;
+    if (!publicInput(this.modules, identity.actor.id, message, true)) return links;
     for (const row of this.journal.linked(message, identity.actor.id)) {
       try {
         if (links.some((link) => link.note === row.note)) continue;
@@ -185,7 +185,24 @@ export class Revisions {
   }
   private async run(row: VersionRow, identity: Identity) {
     if (row.state !== "pending") return;
+    const origin: VersionOrigin = JSON.parse(row.origin);
     const guard = async () => {
+      if (origin.writer === "ai" && origin.actor !== identity.actor.id) {
+        const actor = this.hub.assistantActor();
+        if (actor.id !== origin.actor || this.decide(actor, { operation: "show" }).result !== "allow") denied();
+        const agent = { actor, label: "assistant-tools" };
+        if ((await this.modules.resources.resolve(row.note, agent)).status !== "visible") denied();
+        const source = origin.source && publicInput(this.modules, identity.actor.id, origin.source, true);
+        if (!source) denied();
+        for (const id of source.ids) if ((await this.modules.resources.resolve(id, agent)).status !== "visible") denied();
+        for (const citation of origin.citations ?? []) {
+          if (
+            (await this.modules.resources.resolve(citation.id, { actor, label: "assistant-tools" })).status !== "visible" ||
+            revisionHash((await this.journal.read(citation.id)).raw) !== citation.revision
+          )
+            conflict();
+        }
+      }
       if (this.decide(identity.actor, { operation: "knowledge.update" }).result !== "allow") denied();
       await this.check(row, identity);
     };
@@ -197,9 +214,15 @@ export class Revisions {
         const git = await openVaultGit(this.config.vault);
         if (git) {
           await git.add(path, bytes);
-          await git.commit([path], "lumio: restore knowledge revision", { "Lumio-Actor": identity.actor.id });
+          await git.commit([path], "lumio: restore knowledge revision", { "Lumio-Actor": origin.actor ?? identity.actor.id });
         }
-        this.hub.audit(identity, "knowledge.update", "allow", undefined, "version:" + row.seq);
+        this.hub.audit(
+          origin.actor ? this.hub.recoveryIdentity(origin.actor) : identity,
+          "knowledge.update",
+          "allow",
+          undefined,
+          "version:" + row.seq,
+        );
       },
       guard,
     );
@@ -250,11 +273,11 @@ export class Revisions {
       ],
     });
   }
-  async command(input: RevisionCommand, identity: Identity, now: Date) {
+  async command(input: RevisionCommand, identity: Identity, now: Date, writing?: Map<string, VersionOrigin>) {
     if (input.op === "preview") return this.preview(input.seq, identity);
     const owner = identity.actor.id,
       group = input.request_id,
-      fingerprint = revisionHash(JSON.stringify(input));
+      fingerprint = revisionHash(JSON.stringify(writing ? [input, ...writing.values()] : input));
     return this.exclusive(async () => {
       let rows = this.journal.batch(owner, group);
       if (
@@ -347,6 +370,7 @@ export class Revisions {
                 writer: input.op === "apply" && input.basis ? "ai" : "human",
                 reason: input.op,
                 source: plan.source,
+                ...writing?.get(plan.note),
               },
               now,
               plan.original,

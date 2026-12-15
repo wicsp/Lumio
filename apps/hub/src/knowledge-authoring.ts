@@ -110,17 +110,18 @@ export class KnowledgeAuthoring {
     return this.editing.update(identity, id, input, now);
   }
 
-  async create(identity: Identity, input: KnowledgeCreateRequest, now: Date): Promise<KnowledgeCreateResult> {
+  async create(identity: Identity, input: KnowledgeCreateRequest, now: Date, writing?: { origin: import("@lumio/storage").VersionOrigin; guard():Promise<void> }): Promise<KnowledgeCreateResult> {
     if (!this.creations || identity.actor.role !== "human") throw new HubError("INVALID", { key: "knowledge.no_vault", args: [] });
     try {
-      return await this.exclusive(() => this.creations!.create(identity.actor.id, input, { now, newId: prefix => newId(prefix, now, randomBytes), tz: "UTC" }, {
+      return await this.exclusive(() => this.creations!.create(writing?.origin.actor ?? identity.actor.id, input, { now, newId: prefix => newId(prefix, now, randomBytes), tz: "UTC" }, {
+        origin:writing?.origin, validateNew:writing?.guard,
         finalize: async (note, bytes) => {
           await updateIndex(this.config.vault, { stateDir: this.config.stateDir });
           const git = await openVaultGit(this.config.vault);
-          if (git) try { await git.add(note.path, bytes); await git.commit([note.path], "lumio: create knowledge note", { "Lumio-Actor": identity.actor.id }); }
+          if (git) try { await git.add(note.path, bytes); await git.commit([note.path], "lumio: create knowledge note", { "Lumio-Actor": writing?.origin.actor ?? identity.actor.id }); }
           catch { this.issue(note.path, msg("knowledge.commit_failed")); }
         },
-        audit: note => this.store.audit(identity, "knowledge.create", "allow", undefined, `created:${note.id}`),
+        audit: note => this.store.audit(writing?.origin.actor ? this.store.recoveryIdentity(writing.origin.actor) : identity, "knowledge.create", "allow", undefined, `created:${note.id}`),
       }));
     } catch (cause) {
       if (cause instanceof HubError) throw cause;

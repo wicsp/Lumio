@@ -649,7 +649,8 @@ export class AssistantService {
         };
         this.store.transaction(() => { for (const call of calls) this.store.putCall(recorded(call)); });
         messages.push({ role: "assistant", content: response.content,continuation:response.continuation, tool_calls: response.tool_calls.map(({ name, args }, i) => ({ id: calls[i]!.id, name, args })) });
-        for (let call of calls) {
+        // Independent writes proposed in one response finish before any private result is read.
+        for (let call of [...calls].sort((a,b)=>Number(!!lookup(a.name)?.ownerPrivate)-Number(!!lookup(b.name)?.ownerPrivate))) {
           signal.throwIfAborted();
           const tool = lookup(call.name);
           call = { ...call, status: "running" }; this.store.putCall(recorded(call)); emit({ type: "tool", turn: state.id, tool: recorded(call) });

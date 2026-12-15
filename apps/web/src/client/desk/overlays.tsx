@@ -407,7 +407,7 @@ export function CornerTrayPopover({
             }`}
           >
             <Inbox className="h-3 w-3" />
-            收件箱
+            {t("Received material")}
           </button>
           <button
             type="button"
@@ -480,7 +480,7 @@ export function CornerTrayPopover({
 
         {tab === "inbox" && (
           <>
-            <form onSubmit={e => void submitDrop(e)} className="flex items-center gap-1.5">
+            {session.client.supportsSharedInput?.() ? <p className="text-xs">{t("Use the input below to add material.")}</p> : <form onSubmit={e => void submitDrop(e)} className="flex items-center gap-1.5">
               <input
                 value={dropText}
                 onChange={e => setDropText(e.target.value)}
@@ -495,7 +495,7 @@ export function CornerTrayPopover({
               >
                 投入
               </button>
-            </form>
+            </form>}
             {dropError && (
               <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-2.5 py-1.5 text-xs text-[var(--pd-crimson)]">
                 {dropError}
@@ -541,7 +541,7 @@ export function CornerTrayPopover({
               <p className="py-3 text-center text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>
             )}
             {!loadingInbox && captures.length === 0 && (
-              <p className="py-4 text-center text-xs text-[var(--pd-ink-3)]">收件托盘是空的。粘贴链接或想法即可直接丢进来。</p>
+              <p className="py-4 text-center text-xs text-[var(--pd-ink-3)]">{t("No material yet.")}</p>
             )}
             {captures.map(item => {
               const title = item.entity?.title || item.title || item.url || "未命名收集";

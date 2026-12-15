@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { parseFrontmatter } from "@lumio/knowledge";
 import { newId } from "@lumio/foundation";
 import {
-  AIConnection, AIProfile, AiNote, AssistantMain, Capture, CaptureCreate, CaptureCreateResult, CaptureList, KnowledgeAIBinding,
+  InputProgress, SharedReading, AIConnection, AIProfile, AiNote, AssistantMain, Capture, CaptureCreate, CaptureCreateResult, CaptureList, KnowledgeAIBinding,
   VersionPage, RevisionResult, KnowledgeOriginal, NoteDetail, NoticeList, ORIGINAL_CAPABILITY_NAME, Paper, SearchResult, SecurityReviewResult, Source, TrashListResult, TrashRestoreResult,
   Collection, CollectionSubmit, ExecutionOverview, Glance, GlanceCreate, Job, JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
 } from "@lumio/schema";
@@ -632,6 +632,11 @@ test("all collection entries use an Agent title and keep the page title in sourc
       }
       expect(result).toMatchObject({ state: "completed", material: { title: sourceTitle } });
       await checkSaved(result.outcomes[0]!.capture!);
+      const projection=InputProgress.parse(await (await f.api("/v2/desk/inputs")).json()).find(row=>row.request_id===input.request_id);
+      const live=Collection.parse(await (await f.api("/v2/collections/"+result.id)).json());
+      expect(projection?.items[0]).toMatchObject({capture:live.outcomes[0]!.capture,state:"ready",note:live.outcomes[0]!.resource!.id});
+      const reading=SharedReading.parse(await (await f.api("/v2/desk/reading?note="+projection!.items[0]!.note)).json());
+      expect(reading.original?.body).toContain("xenolithmarker");
     }
     await checkSaved((await f.create(`${article}/direct-inbox`)).capture.id);
     expect(requests.slice(0, entries.length).map(request => request.entry)).toEqual([...entries]);

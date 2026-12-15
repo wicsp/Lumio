@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
+  InputProgress, AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
   PersonalWorkLink, PersonalView, PersonalChatResult, PersonalProposal, PersonalJournalEntry, PersonalCommandResult, PersonalSettings, WorkCommandResult,
   type AssistantModelRequest, type AssistantModelResponse,
 } from "@lumio/schema";
@@ -85,7 +85,7 @@ async function setup(run: (context: {
         owner, timezone, connection: "fixture",
         remotes: { event: calendar.remote("events"), todo: calendar.remote("todos") },
       } : undefined,
-    }, { now: () => time, log() {}, assistantModel: { complete: async input => model(input) } });
+    }, { now: () => time, log() {}, inbox:{network:{timeoutMs:8,lookup:async()=>["1.1.1.1"],request:async(_url,_address,signal)=>{await Bun.sleep(30);signal.throwIfAborted();throw new Error("fixture")}}}, assistantModel: { complete: async input => model(input) } });
     const request = (path: string, body?: unknown, actor: keyof typeof tokens = "owner", stream = false) =>
       fetch(`http://127.0.0.1:${hub.server.port}${path}`, {
         method: body === undefined ? "GET" : path === "/v2/personal/settings" ? "PUT" : "POST",
@@ -102,6 +102,44 @@ async function setup(run: (context: {
 
 const tool = (name: string, args: Record<string, unknown>) => ({ id: name, name, args });
 const reply = (content: string): AssistantModelResponse => ({ content, tool_calls: [] });
+
+test("one mixed request records a hypothesis once, queues only its URL and keeps the reminder private",async()=>{
+ let steps=0;
+ const url="https://example.org/paper";
+ await setup(async({hub,calendar,request})=>{
+   await hub.modules.personal!.drain();
+   const main=AssistantMain.parse(await (await request("/v2/assistant/main",{request_id:"main-mixed-fixture"})).json());
+   const input={request_id:"mixed-input-test-once",conversation:main.conversation,message:"这个和昨晚第二种可以一起试。先记下是个猜想，明天下午六点提醒我进行私人验证。还有这篇 "+url+" 也看一下。"};
+   for(let n=0;n<2;n++)expect((await request("/v2/assistant/chat",input)).status).toBe(200);
+   const progress=async()=>InputProgress.parse(await (await request("/v2/desk/inputs")).json());
+   await Bun.sleep(100);
+   const groups=await progress();
+   expect(groups).toHaveLength(1);
+   const items=groups[0]!.items;
+   expect(items.find(i=>i.kind==="schedule")?.state).toBe("approval");
+   expect(items.find(i=>i.kind==="link")).toMatchObject({state:"failed",detail:"timeout"});
+   const note=items.find(i=>i.kind==="note");
+   expect(note).toMatchObject({state:"ready",detail:"hypothesis"});
+   const text=await (await request("/v2/knowledge/notes/"+note!.note+"/document")).text();
+   expect(text).toContain("检索");
+   expect(text).not.toContain("私人验证");
+   expect(JSON.stringify(groups)).not.toContain("私人验证");
+   expect(await (await request("/v2/desk/inputs",undefined,"stranger")).json()).toEqual([]);
+   expect(calendar.writes).toBe(0);
+   expect(steps).toBe(2);
+   const proposal=items.find(i=>i.kind==="schedule")!.proposal!;
+   expect((await request("/v2/personal/decisions",{proposal,decision:"approve"})).status).toBe(200);
+   await hub.modules.personal!.drain();
+   expect((await progress())[0]!.items.find(item=>item.kind==="schedule")?.state).toBe("ready");
+   expect(calendar.writes).toBe(1);
+   expect((await request("/v2/assistant/chat",input)).status).toBe(200);
+   expect(calendar.writes).toBe(1);
+ },()=>++steps>1?reply("已记录"):{content:"",tool_calls:[
+   tool("personal_event_create",{title:"私人验证",schedule:{kind:"timed",start:eventStart,end:eventEnd,timezone}}),
+   tool("writing__save",{op:"create",title:"检索实验",text:"比较两种检索方法",kind:"hypothesis"}),
+   tool("capture__import_link",{url})
+ ]},true,true);
+});
 
 test("owner chat proposes, explicit approval writes, and Apple transitions append exactly two journal facts", async () => {
   await setup(async ({ hub, calendar, request, now }) => {

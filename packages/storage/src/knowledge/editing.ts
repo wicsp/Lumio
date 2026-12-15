@@ -6,13 +6,13 @@ import type { Database } from "bun:sqlite";
 import { AiNote, KnowledgeAiNoteUpdateArgs, KnowledgeAiNoteResult, RequestId, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult, type NoteDetail } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
 import { editableMetadata, editKnowledgeDocument, parseFrontmatter, lexicalTerms, searchableText, rankRelated, referenceText, entityDirectory, aiNoteSources, type KnowledgeMetadataEdits } from "@lumio/knowledge";
-import { withIndex, noteRef, type NoteRow, type IndexOptions } from "./index/store.ts";
+import { readIndex, withIndex, noteRef, type NoteRow, type IndexOptions } from "./index/store.ts";
 import { vaultFileAt } from "./vault.ts";
 import { writeFileAtomic } from "./write.ts";
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 function fail(code: string): never { throw new CoreError(code, { key: "write.file_changed_during_processing_run_again", args: [] }); }
-async function indexed(root: string, id: string, options: IndexOptions): Promise<NoteRow> {
-    return withIndex(root, options, db => { const rows = db.query<NoteRow, [
+async function indexed(root: string, id: string, options: IndexOptions & {readOnly?:boolean}): Promise<NoteRow> {
+    return (options.readOnly ? readIndex : withIndex)(root, options, db => { const rows = db.query<NoteRow, [
         string
     ]>("SELECT * FROM notes WHERE id=?").all(id); if (rows.length !== 1 || rows[0]!.private)
         fail("NOTE_NOT_EDITABLE"); return rows[0]!; });
@@ -29,7 +29,7 @@ function document(row: NoteRow, bytes: Buffer): KnowledgeDocument {
         fail("NOTE_NOT_EDITABLE");
     return KnowledgeDocument.parse({ document: { note: { ...noteRef(row), title: parsed.data.title }, frontmatter: parsed.data, body: parsed.body.toString("utf8") }, revision: hash(bytes) });
 }
-export async function readKnowledgeDocument(root: string, id: string, options: IndexOptions = {}): Promise<KnowledgeDocument> {
+export async function readKnowledgeDocument(root: string, id: string, options: IndexOptions & {readOnly?:boolean} = {}): Promise<KnowledgeDocument> {
     const row = await indexed(root, id, options);
     return document(row, await bytesAt(root, row.path));
 }

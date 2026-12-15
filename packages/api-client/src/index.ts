@@ -1,3 +1,4 @@
+import {DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
 import { VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
 import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
@@ -50,7 +51,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     if (status === undefined) { try { error.hubUrl = new URL(base).origin; } catch { /* invalid URL */ } }
     return error;
   }
-  let deskScene = false;
+  let deskScene = false, sharedInput=false;
   async function request<T>(path: string, params: Record<string, string>, schema: { parse(value: unknown): T }, body?: unknown, method?: string, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
     let status: number | undefined;
     try {
@@ -68,6 +69,7 @@ export function createClient(options: { url: string; token?: string; language?: 
       if (!response.ok) throw new ApiClientError(ApiError.parse(responseBody).error, response.status);
       const result = schema.parse(responseBody);
       if (path === "/v2/desk" && body === undefined) deskScene = response.headers.get("X-Lumio-Desk-Scene") === "1";
+      if (path==="/v2/desk"&&body===undefined)sharedInput=response.headers.get("X-Lumio-Shared-Input")==="1";
       const offline = response.headers.get("X-Lumio-Offline-Targets");
       if (offline) options.onOfflineTargets?.(offline.split(",").map(target => target.trim()));
       return result;
@@ -203,6 +205,11 @@ export function createClient(options: { url: string; token?: string; language?: 
     messageNotes(message:string) {
       return request("/v2/knowledge/versions",{message:validate(Id,message)},VersionLinks);
     },
+    sharedReading(note:string){return request("/v2/desk/reading",{note:validate(Id,note)},SharedReading)},
+    submitMaterial(file:DeskFile){return request("/v2/desk/material",{},InputItem,validate(DeskFile,file))},
+    deskFile(id:string,index:number){return request("/v2/desk/material",{request:id,index:String(index)},DeskFile)},
+    inputProgress(){return request("/v2/desk/inputs",{},InputProgress)},
+    retryCollection(id:string){return request(`/v2/collections/${validate(idOf("col"),id)}/retry`,{},Collection,{})},
     noteVersions(note:string,older?:number) {
       return request("/v2/knowledge/versions",{note:validate(Id,note),...(older?{older:String(older)}:{})},VersionPage);
     },
@@ -336,6 +343,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     /** 主对话（ADR 0059，A1-3）：幂等，没有时由 Hub 创建。 */
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
     /** 纸面书桌状态（ADR 0103）：跨设备同步每张桌子摊开的主纸与当前书桌。 */
+    supportsSharedInput(){return sharedInput},
     supportsDeskScene() { return deskScene; },
     deskState() { return request("/v2/desk", {}, DeskState); },
     saveDeskState(input: DeskStateUpdate) { return request("/v2/desk", {}, DeskState, validate(DeskStateUpdate, input), "PUT"); },

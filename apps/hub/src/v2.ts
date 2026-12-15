@@ -126,6 +126,10 @@ export const V2_ROUTES = [
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations$/, path: "/v2/assistant/conversations" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/assistant/conversations/<id>" },
   { operation: "assistant.main", method: "POST", pattern: /^\/v2\/assistant\/main$/, path: "/v2/assistant/main" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/reading$/,path:"/v2/desk/reading" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/inputs$/,path:"/v2/desk/inputs" },
+  { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/material$/,path:"/v2/desk/material" },
+  { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/material$/,path:"/v2/desk/material" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk$/, path: "/v2/desk" },
   { operation: "desk.write", method: "PUT", pattern: /^\/v2\/desk$/, path: "/v2/desk" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/annotations$/, path: "/v2/desk/annotations" },
@@ -155,6 +159,10 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if(["/v2/desk/reading","/v2/desk/material","/v2/desk/inputs"].includes(route.path)){
+      try{return await modules.shared.handle(request,identity)}
+      catch(e){if(e instanceof SyntaxError||e instanceof TypeError||e instanceof Error&&e.name==="ZodError")throw new HubError("INVALID",{key:"editing.invalid",args:[]});throw e}
+    }
     if (route.operation==="knowledge.history" || route.operation==="knowledge.update" || route.path==="/v2/assistant/note-memory") {
       if (identity.actor.role!=="human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
       const invalid=()=>new HubError("INVALID",{key:"editing.invalid",args:[]});
@@ -578,7 +586,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const inspected = inspectConversationContext(store.db, identity.actor.id, mainConv, Number.isFinite(limit) ? limit : 12);
         return Response.json(inspected, { headers: { "Cache-Control": "no-store" } });
       }
-      return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "X-Lumio-Desk-Scene": "1", "Cache-Control": "no-store" } });
+      return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "X-Lumio-Desk-Scene": "1", "X-Lumio-Shared-Input":process.env.LUMIO_SHARED_INTAKE==="0"?"0":"1", "Cache-Control": "no-store" } });
     }
     if (route.operation === "desk.write") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });

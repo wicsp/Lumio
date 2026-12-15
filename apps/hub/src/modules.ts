@@ -1,3 +1,5 @@
+import {SharedInput} from "./shared-input.ts";
+import {writingTools} from "./shared-writing.ts";
 import { GitHubOwner } from "./github-owner.ts";
 import { GitHubAccount } from "./github-account.ts";
 import { readFileSync } from "node:fs";
@@ -100,6 +102,7 @@ export class BusinessModules {
   readonly instanceGitHub: InstanceGitHub;
   readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
+  readonly shared:SharedInput;
   readonly assistantMain: AssistantMainConversations;
   readonly deskStore: DeskStore;
   readonly workbench: WorkbenchTools;
@@ -263,6 +266,7 @@ export class BusinessModules {
     this.speech = new SpeechConfiguration(new SqliteSpeechStore(store.db), this.ai.store, this.funAsr,
       () => this.work.projects().map(project => project.title), now);
     this.native=new NativeAssistant(this.ai.store,this,store,config,{ fetch: options.quotaFetch, now });
+    this.shared=new SharedInput(config,store,this,options.authorize??authorize,now);
     const assistantContext: AssistantContext = {
       text: msg, now, id, toolActor: store.assistantActor(),
       glance: {
@@ -278,7 +282,7 @@ export class BusinessModules {
       contextWindow: config.contextWindow,
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope) =>
-        this.assistantMain.isMain(scope.owner, scope.conversation) ? this.personal?.tools(input, scope) ?? [] : [],
+        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...writingTools(config,store,this,options.authorize??authorize,now,input,scope),...(this.personal?.tools(input, scope) ?? [])] : [],
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
         run: this.native.run,

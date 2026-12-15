@@ -8,10 +8,21 @@ import { join } from "node:path";
 import { authorize } from "../src/authorize.ts";
 import { startHub } from "../src/server.ts";
 import { readConfig } from "../src/config.ts";
-import { MemoryCatalog, RevisionResult, VersionPage, KnowledgeDocument, type AssistantModelRequest } from "@lumio/schema";
+import {
+  InputProgress,
+  SharedReading,
+  InputItem,
+  DeskFile,
+  MemoryCatalog,
+  RevisionResult,
+  VersionPage,
+  KnowledgeDocument,
+  type AssistantModelRequest,
+} from "@lumio/schema";
 
 const id = "idea_00000000000000000000000004";
-async function fixture() {
+type Calls = { name: string; args: Record<string, unknown> }[];
+async function fixture(plan: (() => Promise<Calls>)[] = []) {
   const root = await mkdtemp(join(tmpdir(), "lumio-version-")),
     vault = join(root, "vault");
   await cp(new URL("../../../fixtures/query-vault", import.meta.url), vault, { recursive: true });
@@ -37,6 +48,8 @@ async function fixture() {
       assistantModel: {
         async complete(request) {
           requests.push(request);
+          if (plan.length && request.tools.length)
+            return { content: "", tool_calls: (await plan.shift()!()).map((v, i) => ({ ...v, id: "id" + i })) };
           const system = request.messages[0]!.content;
           if (system.startsWith("Organize")) await beforeDraft?.();
           return {
@@ -85,6 +98,7 @@ async function fixture() {
     root,
     vault,
     actor,
+    main,
     other,
     ids,
     requests,
@@ -366,6 +380,154 @@ test("a direct external append survives a disjoint group undo, and a creation go
     expect((await f.command(undo)).items[0]?.state).toBe("trashed");
     expect((await f.command(undo)).items[0]?.state).toBe("trashed");
     expect((await f.catalog()).rules.length).toBe(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("shared writing requires a fresh read, links three real passages, attributes hypotheses and replays once", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const read = () => Promise.resolve([{ name: "writing__read", args: { note: id } }]);
+    const save = () =>
+      Promise.resolve([
+        {
+          name: "writing__save",
+          args: { op: "create", kind: "decision", title: "Working theory", sources: [id], text: "Both can work together." },
+        },
+      ]);
+    plan.push(read, save);
+    const input = { request_id: randomUUID(), conversation: f.main, message: "先记下是个猜想，明天下午三点提醒我验证。" };
+    for (let n = 0; n < 2; n++) expect((await f.call("assistant/chat", input)).status).toBe(200);
+    const progress = async () => InputProgress.parse(await (await f.call("desk/inputs")).json());
+    const first = (await progress())[0]!;
+    const item = first?.items.find((i) => i.kind === "note");
+
+    expect(item?.state).toBe("ready");
+    const created = item!.note!;
+    const body = (await f.doc(created)).document.body;
+    expect(body).toContain("猜想");
+    expect(body).not.toContain("提醒");
+    const version = (await f.page(created)).versions[0]!;
+    expect(version.writer).toBe("ai");
+    expect(version.evidence.find((v) => v.text)?.text).toBe(input.message);
+    for (const [i, note] of f.ids.slice(1).entries())
+      expect((await f.edit(note, "argument " + i + " [[Main]]")).status).toBe(200);
+    const passages = async () => SharedReading.parse(await (await f.call("desk/reading?note=" + id)).json()).passages;
+    expect(
+      (await passages()).filter((p) => p.excerpt.includes("argument") || p.excerpt.includes("Both can work")),
+    ).toHaveLength(3);
+    const base = (await f.doc(id)).revision;
+    const edit = () =>
+      Promise.resolve([
+        {
+          name: "writing__save",
+          args: { op: "edit", changes: [{ note: id, revision: base, text: "AI draft", kind: "interpretation" }] },
+        },
+      ]);
+    plan.push(read, async () => {
+      await f.edit(id, "later human edit");
+      return edit();
+    });
+    await f.chat("修改笔记");
+    expect((await f.doc(id)).document.body).toContain("later human edit");
+    expect((await passages()).find((p) => p.note === created)?.stale).toBe(true);
+    plan.push(read, async () => [
+      {
+        name: "writing__save",
+        args: {
+          op: "edit",
+          changes: [
+            {
+              note: id,
+              revision: (await f.doc(id)).revision,
+              replace: "later human edit",
+              text: "corrected",
+              kind: "interpretation",
+            },
+          ],
+        },
+      },
+    ]);
+    await f.chat("替换原有内容");
+    expect((await f.doc(id)).document.body).toContain("corrected");
+    expect((await f.page(id)).versions[0]?.writer).toBe("ai");
+  } finally {
+    await f.close();
+  }
+});
+test("two assistant edits share a recoverable group, unread targets and invented quotes are refused", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const ids = f.ids.slice(0, 2);
+    const edit = async () => [
+      {
+        name: "writing__save",
+        args: {
+          op: "edit",
+          changes: await Promise.all(
+            ids.map(async (note) => ({
+              note,
+              revision: (await f.doc(note)).revision,
+              kind: "interpretation",
+              text: "grouped interpretation",
+            })),
+          ),
+        },
+      },
+    ];
+    plan.push(edit);
+    await f.chat("请修改两篇笔记");
+    expect((await f.doc(id)).document.body).not.toContain("grouped interpretation");
+    plan.push(async () => ids.map((note) => ({ name: "writing__read", args: { note } })), edit);
+    await f.chat("请更新两篇笔记");
+    const group = (await f.page(id)).versions[0]!.group;
+    for (const note of ids) {
+      expect((await f.doc(note)).document.body).toContain("grouped interpretation");
+      expect((await f.page(note)).versions[0]!.group).toBe(group);
+    }
+    await f.edit(id, "a later correction");
+    await f.command({ op: "undo", group, request_id: randomUUID() });
+    expect((await f.doc(id)).document.body).toContain("a later correction");
+    plan.push(async () => [
+      { name: "writing__save", args: { op: "create", title: "invented", kind: "quote", text: "no such quote" } },
+    ]);
+    await f.chat("记下我的原话");
+    const progress = InputProgress.parse(await (await f.call("desk/inputs")).json());
+    expect(progress[0]!.items[0]!.state).toBe("failed");
+  } finally {
+    await f.close();
+  }
+});
+
+test("material slots keep owner-only originals, isolate failures and deduplicate retries", async () => {
+  const f = await fixture();
+  try {
+    const request_id = randomUUID();
+    const file = { name: "paper.pdf", data: Buffer.from("%PDF-1.7\n").toString("base64"), index: 0, request_id };
+    const path = "desk/material";
+    const get = path + "?request=" + request_id + "&index=0";
+    const upload = async () => InputItem.parse(await (await f.call(path, file)).json());
+    expect((await upload()).state).toBe("stored");
+    expect((await upload()).state).toBe("stored");
+    expect(DeskFile.parse(await (await f.call(get)).json())).toEqual(file);
+    expect((await f.call(get, undefined, f.other)).status).toBe(403);
+    expect((await f.call(path, { ...file, name: "changed.pdf" })).status).toBe(409);
+    expect((await f.call(path, { ...file, index: 1, name: "invalid.exe" })).status).toBe(400);
+    const txt = {
+      ...file,
+      index: 1,
+      name: "notes.txt",
+      data: Buffer.from("A short synthetic article about quartz.").toString("base64"),
+    };
+    const one = InputItem.parse(await (await f.call(path, txt)).json());
+    expect(one.capture).toBeDefined();
+    expect(InputItem.parse(await (await f.call(path, txt)).json()).capture).toBe(one.capture);
+    const inputs = InputProgress.parse(await (await f.call("desk/inputs")).json());
+    expect(inputs[0]!.items).toHaveLength(2);
+    expect(await (await f.call("desk/inputs", undefined, f.other)).json()).toEqual([]);
   } finally {
     await f.close();
   }

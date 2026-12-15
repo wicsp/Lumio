@@ -21,6 +21,7 @@ export interface VersionOrigin {
   writer: NoteVersion["writer"];
   reason: string;
   source?: string;
+  citations?: {id:string;revision:string}[];
   model?: string;
 }
 export interface VersionRow {
@@ -46,6 +47,7 @@ export function versionEvidence(row: VersionRow) {
   const origin: VersionOrigin = JSON.parse(row.origin);
   const refs = new Map<string, string | undefined>();
   if (origin.source && Id.safeParse(origin.source).success) refs.set(origin.source, undefined);
+  for (const citation of origin.citations ?? []) refs.set(citation.id, citation.revision);
   for (const raw of [row.base, row.target]) {
     if (!raw) continue;
     const { data } = parseFrontmatter(raw);
@@ -182,7 +184,7 @@ export class VersionStore {
     if (origin.owner) {
       const seq = Number(inserted.lastInsertRowid);
       for (const { id } of versionEvidence(this.get(seq)!))
-        if (id.startsWith("amsg_")) this.db.query("INSERT OR IGNORE INTO note_version_sources VALUES(?,?)").run(id, seq);
+        this.db.query("INSERT OR IGNORE INTO note_version_sources VALUES(?,?)").run(id, seq);
     }
   }
   async read(note: string, original?: string) {

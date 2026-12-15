@@ -82,6 +82,9 @@ export class Collections {
     }, 4);
   }
 
+  recent(owner:string):StoredCollection[]{
+    return this.hub.db.query<{record:string},[string]>("SELECT record FROM capture_collections WHERE owner=? ORDER BY created DESC LIMIT 20").all(owner).map(row=>JSON.parse(row.record));
+  }
   start(): void { this.worker.wake(); }
   stop(): Promise<void> { return this.worker.stop(); }
 
@@ -89,7 +92,11 @@ export class Collections {
     const owner = identity.actor.id;
     const response = (view: Collection, status = 200) => {
       const outcomes = view.outcomes.map(outcome => {
-        if (outcome.state !== "pending" || !outcome.capture) return outcome;
+        if(outcome.personal&&this.modules.personal?.owner===owner){
+          const personal=this.modules.personal.receipts(view.id).find(item=>item.result.request_id===outcome.personal?.request_id)?.result;
+          if(personal)return {...outcome,personal,state:personal.status==="confirmed"?"ready":personal.status==="unverified"||personal.status==="conflict"?"failed":"pending"};
+        }
+        if (!outcome.capture) return outcome;
         const capture = this.modules.inbox.collectionCapture(outcome.capture, owner);
         return capture.state === "ready" ? { ...outcome, state: "ready", resource: { module: "knowledge", id: capture.entity!.id } }
           : capture.state === "failed" ? { ...outcome, state: "failed" } : outcome;

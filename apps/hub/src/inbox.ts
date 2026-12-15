@@ -80,6 +80,14 @@ export class Inbox {
     this.schedule();
   }
 
+  recent(owner:string){return this.state.list(owner,{untriaged:false,limit:20}).captures}
+  async submitMaterial(owner:string,input:CaptureCreate) {
+    if (!this.config.vault) throw invalid("knowledge.no_vault");
+    const result=await this.exclusive(async()=>this.create(owner,CaptureCreate.parse(input)));
+    this.schedule();
+    return result.capture;
+  }
+
   collectionCapture(id: string, owner: string): Capture { return this.state.get(id, owner).capture; }
 
   async saveCollection(owner: string, request_id: string, source: CollectionSubmit, material: CollectionMaterial, displayTitle?: string): Promise<Capture> {

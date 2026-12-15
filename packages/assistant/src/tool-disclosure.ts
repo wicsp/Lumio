@@ -11,6 +11,7 @@ const CORE_TOOL_NAMES = new Set<string>([
   "history__recall",
   "knowledge__note__search",
   "knowledge__note__show",
+  "writing__read", "writing__save",
   "knowledge__note__links",
   "knowledge__ainote__create",
   "knowledge__ainote__update",

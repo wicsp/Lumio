@@ -79,8 +79,8 @@ export async function showOriginal(root: string, reference: string, options: Ind
   return KnowledgeOriginal.parse({ note, path, ...original });
 }
 
-export async function noteById(root: string, id: string, options: QueryOptions = {}): Promise<NoteRef | undefined> {
-  return withIndex(root, options, db => {
+export async function noteById(root: string, id: string, options: QueryOptions & {readOnly?:boolean} = {}): Promise<NoteRef | undefined> {
+  return (options.readOnly ? readIndex : withIndex)(root, options, db => {
     const rows = db.query<NoteRow, [string, number]>("SELECT * FROM notes WHERE id=? AND (private=0 OR ?=1) LIMIT 2")
       .all(id, Number(options.includePrivate ?? false));
     return rows.length === 1 ? noteRef(rows[0]!) : undefined;
