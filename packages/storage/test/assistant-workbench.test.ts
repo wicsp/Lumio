@@ -326,3 +326,19 @@ test("a fragment has three paid summary attempts across restarts and then keeps 
     db.close();
   }
 });
+
+test("read-only recall can find an owner's prior plain API conversation, never another owner's or trash", async () => {
+  const db = new Database(":memory:");
+  try {
+    const f = scenario(db, { async complete() { return { content: "old reply", tool_calls: [] }; } });
+    const earlier = "conv_00000000000000000000000008";
+    f.store.putConversation(AssistantConversation.parse({ id: earlier, title: "Earlier", owner, revision: 1, created: task.created, updated: task.updated }));
+    const result = await f.service.chat({ conversation: earlier, request_id: "fixture-old-question", message: "needle 选项" }, owner);
+    expect(result.turn.status).toBe("done");
+    expect(f.store.otherExchanges(owner, main, "needle")[0]?.map(m => m.content)).toEqual(["needle 选项", "old reply"]);
+    expect(f.store.otherExchanges(agent.id, main, "needle")).toEqual([]);
+    expect(f.store.otherExchanges(owner, earlier, "needle")).toEqual([]);
+    f.service.trash(earlier, owner);
+    expect(f.store.otherExchanges(owner, main, "needle")).toEqual([]);
+  } finally { db.close(); }
+});

@@ -225,6 +225,8 @@ export function NoteSheet({
   return (
     <div
       ref={scrollRef}
+      data-revision={doc.data?.revision ?? display?.revision}
+      data-draft={paper.current?.writer.dirty ? "true" : undefined}
       data-pd-loaded={display && !flipped && !note.error ? noteId : undefined}
       className="pd-pane-content"
       onScroll={() => {
@@ -375,7 +377,7 @@ export function NoteSheet({
                     </div>
                   ) : display.body?.trim() ? (
                     <div
-                      ref={proseRef}
+                      ref={proseRef} data-reading=""
                       className="pd-markdown"
                       onDoubleClick={event => {
                         if (editable) {
@@ -426,7 +428,7 @@ export function NoteSheet({
                     {annotations.map(ann => (
                       <div
                         key={ann.id}
-                        data-pd-annotation={noteId}
+                        data-pd-annotation={noteId} data-suggestion={ann.author === "ai" ? ann.id : undefined}
                         data-pd-body={ann.body}
                         className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors space-y-1.5"
                       >

@@ -12,13 +12,14 @@ import {
   type SnappedSelection,
   type ViewportExcerpt,
 } from "./fuzzy-selection.ts";
-import { confirmPresentation, withReference } from "./paper-context.ts";
+import { confirmPresentation, observeDesk, withReference } from "./paper-context.ts";
 import type { PaperRef } from "./state.ts";
 
 export function WhisperBar({
   session,
   focus,
   deskId,
+  deskRevision,
   reference,
   selection,
   viewport,
@@ -38,6 +39,7 @@ export function WhisperBar({
   session: Session;
   focus?: ResourceRef;
   deskId: string;
+  deskRevision(): number;
   reference?: PaperRef;
   selection?: SnappedSelection;
   viewport?: ViewportExcerpt;
@@ -123,9 +125,10 @@ export function WhisperBar({
     const controller = new AbortController();
     const request_id = newRequestId("chat");
     const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
+    const supportsScene = session.client.supportsDeskScene?.();
     const selectionText = selection
       ? activeSelectionText(selection)
-      : viewport?.excerpt
+      : !supportsScene && viewport?.excerpt
         ? `[视口可见段落] ${viewport.excerpt}`
         : undefined;
     const baseFocus = focus
@@ -137,7 +140,7 @@ export function WhisperBar({
           selection: selectionText,
         })
       : undefined;
-    const scoped = withReference(baseFocus, reference);
+    const scoped = supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
 
     streamRef.current = controller;
     setBusy(true);

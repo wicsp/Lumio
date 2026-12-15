@@ -27,6 +27,21 @@ export function scopeDeskBrief(deskId: string, input: DeskBriefInputs): DeskBrie
   return { project, tasks, jobs: jobs.slice(0, 5), papers };
 }
 
+export function briefInputsFor(desk: string, work: { projects(): readonly WorkProject[]; tasks(): readonly WorkTask[] },
+  runs: { list(): readonly Job[] }, papers: readonly DeskPaperRef[]) {
+  const project = desk === "free" ? undefined : work.projects().find(p => p.id === desk);
+  if (!project && desk !== "free") return;
+  return scopeDeskBrief(desk, { project, tasks: work.tasks(), jobs: runs.list(), papers });
+}
+
+export function readDeskBrief(store: import("./desk-store.ts").DeskStore, owner: string, desk: string, input: DeskBriefInputs, cache = true) {
+  const key = briefFingerprint(input);
+  const current = store.getBrief(owner, desk, key);
+  if (current) return current;
+  const fresh = buildHeuristicBrief(desk, input);
+  return cache ? store.putBrief(owner, fresh, key) : fresh;
+}
+
 export function briefFingerprint(input: DeskBriefInputs) {
   const { project, tasks, jobs, papers } = input;
   return createHash("sha256").update(JSON.stringify([

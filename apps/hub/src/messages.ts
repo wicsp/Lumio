@@ -4,6 +4,7 @@ const locale = new AsyncLocalStorage<Language>();
 export const withLanguage = <T>(lang: Language, action: () => T): T => locale.run(lang, action);
 
 export const en = {
+  "index.context_budget_exceeded": "The current input and required tool exchanges exceed the context budget. Shorten the input or split the task.",
   "personal.invalid_config": "Provide an owner, two distinct HTTPS CalDAV collections on the same host, credentials, and a valid time zone.",
   "personal.unavailable": "Personal scheduling is unavailable for this account.",
   "personal.invalid_cursor": "The personal list cursor is invalid.",
@@ -305,7 +306,7 @@ export const en = {
   "notices.watchdog": "Watchdog report",
   "notices.important": "Important Lumio reminder",
   "notices.exploration": "Exploration finished",
-  "config.invalid_workbench": "LUMIO_WATCHDOG_INTERVAL_MINUTES must be 0–1440, LUMIO_EXPLORATION_MAX_TOKENS 1000–5000000 and LUMIO_EXPLORATION_MAX_MINUTES 1–720.",
+  "config.invalid_workbench": "LUMIO_DESK_CONTEXT_WINDOW must be 8192–10000000, LUMIO_WATCHDOG_INTERVAL_MINUTES must be 0–1440, LUMIO_EXPLORATION_MAX_TOKENS 1000–5000000 and LUMIO_EXPLORATION_MAX_MINUTES 1–720.",
   "explorations.invalid": "Invalid exploration request.",
   "explorations.target_unavailable": "The assistant can't read this item, so it can't explore it.",
   "explorations.not_active": "This exploration has already finished.",
@@ -1052,6 +1053,7 @@ ${String(p0)}${String(p1)}`,
   "Run tailscale serve status to check": "Run tailscale serve status to check",
 };
 export const zh: typeof en = {
+  "index.context_budget_exceeded": "当前输入和必要工具记录超过上下文预算，请缩短输入或拆分任务。",
   "personal.invalid_config": "请设置所有者、同一主机上的两个 HTTPS CalDAV 集合、凭据和有效时区。",
   "personal.unavailable": "当前账号的个人日程不可用。",
   "personal.invalid_cursor": "个人列表游标无效。",
@@ -1353,7 +1355,7 @@ export const zh: typeof en = {
   "notices.watchdog": "巡检报告",
   "notices.important": "Lumio 重要提醒",
   "notices.exploration": "探索已完成",
-  "config.invalid_workbench": "LUMIO_WATCHDOG_INTERVAL_MINUTES 须在 0–1440 之间，LUMIO_EXPLORATION_MAX_TOKENS 在 1000–5000000 之间，LUMIO_EXPLORATION_MAX_MINUTES 在 1–720 之间。",
+  "config.invalid_workbench": "LUMIO_DESK_CONTEXT_WINDOW 须在 8192–10000000 之间，LUMIO_WATCHDOG_INTERVAL_MINUTES 须在 0–1440 之间，LUMIO_EXPLORATION_MAX_TOKENS 在 1000–5000000 之间，LUMIO_EXPLORATION_MAX_MINUTES 在 1–720 之间。",
   "explorations.invalid": "探索请求无效。",
   "explorations.target_unavailable": "助手读不到这个对象，无法探索。",
   "explorations.not_active": "这次探索已经结束。",

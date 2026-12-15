@@ -16,6 +16,7 @@ interface ResourceSummary {
 }
 
 export interface AssistantAnchorResource {
+  revision?: string;
   title: string;
   summary: string;
   content?: string;
@@ -31,7 +32,9 @@ export interface AssistantWorkbenchContext {
   /** Projects an authorized read result for chained recall. Related resources must contain only IDs and summaries. */
   expandReadResult?(tool: string, args: Record<string, unknown>, result: unknown, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<unknown>;
   /** Progressive L0 desk index + L2 pre-computed project brief (ADR 0105). Never includes full document bodies. */
-  deskContext?(owner: string, actor: string, signal: AbortSignal): Promise<{ desk_index?: unknown; desk_brief?: unknown } | undefined>;
+  deskContext?(owner: string, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope, focus?: FocusSnapshot,
+    pinned?: { desk: string; revision: number }): Promise<{ desk_index?: unknown; desk_brief?: unknown; displayed_suggestions?: unknown;
+      pinned?: { desk: string; revision: number } } | undefined>;
 }
 
 export interface AssistantFragmentSource {
@@ -127,14 +130,25 @@ export function workbenchMemories(values: readonly string[]): string[] {
   return takeWithin([...values].reverse(), budgets.memoryBytes).reverse();
 }
 
+// Keep send-time sources separate from topic selection. A reply based on the
+// right-hand paper cannot be replayed after that paper becomes inaccessible.
+const evidenceLabel = "desk-source";
+export function messageSources(anchors: ResourceRef[], focus?: FocusSnapshot) {
+  if (!focus?.scene) return anchors;
+  const extra = [focus.primary, focus.scene.right].filter((ref): ref is ResourceRef =>
+    !!ref && !anchors.some(anchor => anchor.id === ref.id));
+  return [...anchors, ...unique(extra).map(ref => ({ ...ref, label: evidenceLabel }))];
+}
+
 interface HistoricalTurn extends Pick<HistoryEntry, "status" | "calls"> {
   records: AssistantMessage[];
+  evidence: ResourceRef[];
   anchors: readonly ResourceRef[];
   messages: AssistantModelMessage[];
 }
 
 /** Resources actually discussed/read, including old turns whose original page anchor was unrelated. */
-function discussedRefs(turn: HistoricalTurn): ResourceRef[] {
+function discussedRefs(turn: HistoricalTurn, all = false): ResourceRef[] {
   const refs: ResourceRef[] = [], effects: ResourceRef[] = [];
   for (const call of turn.calls) {
     if (call.status !== "succeeded" || call.private_read) continue;
@@ -156,7 +170,18 @@ function discussedRefs(turn: HistoricalTurn): ResourceRef[] {
     if (shown) refs.push(shown);
   }
   for (const message of turn.records) if (message.role !== "tool") refs.push(...referencedIds(message.content));
-  return unique([...unique([...refs, ...turn.anchors]).slice(0, budgets.anchors), ...effects]);
+  const checked = unique([...refs, ...turn.anchors, ...effects]);
+  return all ? unique([...checked, ...turn.evidence]) : checked;
+}
+
+export function sourceRefs(turn: HistoricalTurn) {
+  return discussedRefs(turn, true);
+}
+
+export function recallSources(history: readonly HistoricalTurn[], other: AssistantMessage[][]) {
+  return [...history.filter(t => t.status === "done" && !t.calls.some(c => c.private_read))
+    .map(t => ({ records: t.records, refs: discussedRefs(t, true) })),
+    ...other.map(records => ({ records, refs: unique(records.flatMap(m => referencedIds(m.content))) }))];
 }
 
 export function navigatedTopic(name: string, args: Record<string, unknown>): ResourceRef | undefined {
@@ -182,8 +207,9 @@ export function workbenchTurns(
   return [...turns.entries()].flatMap(([id, entries]) => {
     const user = entries[0]!;
     if (user.role !== "user" || !settled.has(id)) return [];
-    const latest = entries.findLast(entry => anchors.get(entry.id)?.length);
-    return [{ records: entries, anchors: anchors.get(latest?.id ?? user.id) ?? [], messages: history(entries), ...(facts?.(id) ?? { status: "done" as const, calls: [] }) }];
+    const latest = entries.findLast(entry => anchors.get(entry.id)?.some(ref => ref.label !== evidenceLabel));
+    const evidence = unique(entries.flatMap(entry => (anchors.get(entry.id) ?? []).filter(ref => ref.label === evidenceLabel)));
+    return [{ records: entries, evidence, anchors: (anchors.get(latest?.id ?? user.id) ?? []).filter(ref => ref.label !== evidenceLabel), messages: history(entries), ...(facts?.(id) ?? { status: "done" as const, calls: [] }) }];
   });
 }
 
@@ -193,7 +219,8 @@ function sameAnchors(left: readonly ResourceRef[], right: readonly ResourceRef[]
 
 /** Only a changed primary or selected object set is a topic signal. */
 export function sameWorkbenchFocus(left?: FocusSnapshot, right?: FocusSnapshot): boolean {
-  return left?.primary?.id === right?.primary?.id &&
+  return left?.scene?.desk === right?.scene?.desk && left?.scene?.right?.id === right?.scene?.right?.id &&
+    left?.primary?.id === right?.primary?.id &&
     sameAnchors(unique(left?.selected ?? []), unique(right?.selected ?? []));
 }
 
@@ -234,6 +261,12 @@ function summaryMessages(messages: readonly AssistantModelMessage[]) {
   if (workbenchBytes(transcript) <= budgets.summaryInputBytes / 2) return transcript;
   // Oversized turns still get a fragment. Preserve their user's question and final assistant response.
   return [transcript[0]!, transcript.at(-1)!];
+}
+
+export function fragmentRefs(fragment: AssistantFragmentSource, history: readonly HistoricalTurn[]) {
+  const start = history.findIndex(turn => turn.records[0]!.id === fragment.firstMessage);
+  const end = history.findIndex(turn => turn.records.at(-1)!.id === fragment.lastMessage);
+  return unique(history.slice(start, end + 1).flatMap(sourceRefs));
 }
 
 export function fragmentMessages(fragment: AssistantFragmentSource, history: readonly HistoricalTurn[]): ReturnType<typeof summaryMessages> {
@@ -293,6 +326,7 @@ export class WorkbenchResources {
   }
 
   async visible(refs: readonly ResourceRef[]): Promise<boolean> {
+    if (refs.length > 32) return false;
     const resources = await Promise.all(refs.map(ref => this.read(ref)));
     return resources.every(value => value !== undefined);
   }
@@ -315,7 +349,7 @@ export class WorkbenchResources {
     const candidates = [...groups.values()].sort((a, b) => score(b.turn) - score(a.turn)).slice(0, 16);
     const topics = [];
     for (const { ref, turn } of candidates) {
-      if (!(await this.visible(discussedRefs(turn)))) continue;
+      if (!(await this.visible(sourceRefs(turn)))) continue;
       const resource = await this.read(ref);
       if (!resource) continue;
       const reply = turn.records.findLast(message => message.role === "assistant" && message.content.trim());
@@ -335,7 +369,8 @@ export class WorkbenchResources {
 
   async resolve(message: string, previous: readonly ResourceRef[], focus: FocusSnapshot | undefined, focusChanged: boolean): Promise<Resolution> {
     const explicit = referencedIds(message);
-    const candidates = unique([...(focus?.selected ?? []), ...(focus?.primary ? [focus.primary] : []), ...previous, ...explicit.slice(0, budgets.anchors)]);
+    const comparison = focus?.scene?.right;
+    const candidates = unique([...(comparison ? [comparison] : []), ...(focus?.selected ?? []), ...(focus?.primary ? [focus.primary] : []), ...previous, ...explicit.slice(0, budgets.anchors)]);
     const visible = new Map<string, AssistantAnchorResource>();
     for (const ref of candidates) {
       const resource = await this.read(ref);
@@ -345,9 +380,14 @@ export class WorkbenchResources {
     const primary = focus?.primary && available([focus.primary])[0];
     const selected = available(focus?.selected ?? []);
     const selectedVisible = selected.length === unique(focus?.selected ?? []).length;
+    const right = comparison && visible.has(comparison.id) ? { ...bare(comparison), revision: comparison.revision } : undefined;
     const safeFocus: FocusSnapshot | undefined = focus && {
       section: focus.section,
-      primary,
+      primary: primary && focus.primary?.revision ? { ...primary, revision: focus.primary.revision } : primary,
+      ...(focus.scene && { scene: {
+        ...focus.scene, right, right_viewport: right ? focus.scene.right_viewport : undefined,
+        viewport: primary ? focus.scene.viewport : undefined, displayed: primary ? focus.scene.displayed : [],
+      } }),
       selected,
       selection_text: primary && selectedVisible ? focus.selection_text : undefined,
     };
@@ -368,12 +408,12 @@ export class WorkbenchResources {
     const preferFocus = focusChanged || !previous.length;
     // A single auxiliary selection beside a primary paper is a comparison
     // target. It must not silently become the primary topic on an ordinary turn.
-    if (primary && focus?.selected.length === 1 && focus.selected[0]?.label === "Right reference" && focus.selected[0].id !== primary.id) {
-      const reference = selected[0];
+    if (comparison || (primary && focus?.selected.length === 1 && focus.selected[0]?.label === "Right reference" && focus.selected[0].id !== primary.id)) {
+      const reference = comparison ? right : selected[0];
       if (requestsMultiple.test(message) || /\b(?:on the right|right(?:[- ]hand)? (?:paper|side|reference|document))\b|右[侧边面]|右[文图]/iu.test(message)) {
-        return { anchors: reference ? [primary, reference] : [], focus: safeFocus, clarify: !reference };
+        return { anchors: reference ? primary ? [primary, reference] : [reference] : [], focus: safeFocus, clarify: !reference };
       }
-      if (preferFocus) return { anchors: [primary], focus: safeFocus, clarify: false };
+      if (primary && preferFocus) return { anchors: [primary], focus: safeFocus, clarify: false };
     }
     if (preferFocus && focus?.selected.length) {
       const ambiguous = !selectedVisible || selected.length > budgets.anchors || (selected.length > 1 && !requestsMultiple.test(message));
@@ -390,7 +430,7 @@ export class WorkbenchResources {
 
   async precedingExchange(history: readonly HistoricalTurn[], turn: string | undefined) {
     const preceding = turn && history.find(entry => entry.records[0]!.turn === turn);
-    if (!preceding || !(await this.visible(discussedRefs(preceding)))) return;
+    if (!preceding || !(await this.visible(sourceRefs(preceding)))) return;
     return compactTurn({ ...preceding, index: 0 }, true);
   }
 
@@ -401,9 +441,9 @@ export class WorkbenchResources {
     for (const ref of resolution.anchors) {
       const resource = await this.read(ref);
       if (!resource) continue;
-      const { title, summary, content } = resource;
+      const { title, summary, content, revision } = resource;
       anchors.push({
-        ref, title: excerpt(title, 200), summary: excerpt(summary, 500),
+        ref, revision, title: excerpt(title, 200), summary: excerpt(summary, 500),
         ...(content === undefined ? {} : workbenchBytes(content) <= contentLimit
           ? { content } : { read_by_id: true }),
       });
@@ -422,7 +462,8 @@ export class WorkbenchResources {
       if (!fragment.summary || !matches(fragment.anchors) || !(await this.visible(fragment.anchors))) continue;
       const start = positions.get(fragment.firstMessage);
       const end = positions.get(fragment.lastMessage);
-      if (start === undefined || end === undefined) continue;
+      if (start === undefined || end === undefined || start > end) continue;
+      if (!await this.visible(unique(history.slice(start, end + 1).flatMap(sourceRefs)))) continue;
       summarized.push({ start, end, firstMessage: fragment.firstMessage, lastMessage: fragment.lastMessage, summary: fragment.summary });
     }
     const summaries = takeWithin(summarized, budgets.summaryBytes);
@@ -432,7 +473,7 @@ export class WorkbenchResources {
       !summaries.some(summary => summary.start <= index && index <= summary.end)).slice(0, budgets.anchorTurns);
     const eligible = [];
     for (const { turn, index } of new Map([...recent, ...matching].map(item => [item.index, item])).values()) {
-      if (await this.visible(discussedRefs(turn))) eligible.push({ ...turn, index });
+      if (await this.visible(sourceRefs(turn))) eligible.push({ ...turn, index });
     }
     const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn);
     const precedingAvailable = precedingTurn !== undefined && eligible.some(entry => entry.records[0]!.turn === precedingTurn);

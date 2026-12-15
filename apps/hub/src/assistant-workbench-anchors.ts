@@ -6,6 +6,9 @@ import {
 import type { AssistantMainConversations } from "./assistant-main.ts";
 import type { SqliteAssistantStore, SqliteRoutineStore, SqliteWorkStore } from "@lumio/storage";
 import type { Capabilities } from "./capabilities.ts";
+import type { FocusSnapshot } from "@lumio/schema";
+import { briefInputsFor, readDeskBrief } from "./desk-brief.ts";
+import type { WorkService } from "@lumio/work";
 import type { DeskStore } from "./desk-store.ts";
 import type { Notices } from "./notices.ts";
 import type { ConversationSource, Resources } from "./resources.ts";
@@ -18,6 +21,7 @@ interface Modules {
   resources: Resources;
   routineStore: SqliteRoutineStore;
   workStore: SqliteWorkStore;
+  work: WorkService;
 }
 const readCapabilities = ["work.task.show", "work.project.show", "execution.job.show", "knowledge.note.show"] as const;
 type ReadCapability = typeof readCapabilities[number];
@@ -89,7 +93,7 @@ function recentComments(comments: WorkComment[], roles: ReadonlyMap<string, Acto
 export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
   readonly instructions = [
     "When the user explicitly asks to save this discussion as an Idea, use knowledge__idea__save_discussion. Creating a task from this conversation attaches its original discussion automatically when available. For other concluded discussions, suggest an AI note or task description update if useful. Use the existing authorization rules and do not save ordinary conversations to knowledge or memory without a request.",
-    "For delegated research, briefly report the outcome and link the saved AI Note when available. If only a local path was delivered, say the report is still on the executor. If the user returns to discuss the findings, find the delivered AI Note from the result notice, related notes, or the saved article's knowledge__note__links followed by work__task__show and execution__job__show. If the article was only a URL, search by the article title. Use knowledge__note__show to read the report and ui__navigate to open the report in knowledge. Ground the discussion in its findings.",
+    "For delegated research, briefly report the outcome and link the saved AI Note when available. If only a local path was delivered, say the report is still on the executor. If the user returns to discuss the findings, find the delivered AI Note from the result notice, related notes, or the saved article's knowledge__note__links followed by work__task__show and execution__job__show. If the article was only a URL, search by the article title. Use knowledge__note__show to read the report and only open the report when asked. Ground the discussion in its findings.",
   ].join("\n");
 
   constructor(private readonly modules: Modules, private readonly hub: HubStore, private readonly main: AssistantMainConversations,
@@ -155,6 +159,8 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
     }
     if (!content) return;
     return {
+      revision: content.body && typeof content.body === "object" && "revision" in content.body && content.body.revision != null
+        ? String(content.body.revision) : undefined,
       title: content.title,
       summary: content.summary,
       ...(content.body === undefined ? {} : { content: typeof content.body === "string" ? content.body : JSON.stringify(content.body) }),
@@ -230,26 +236,47 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
     }
   }
 
-  async deskContext(owner: string) {
+  async deskContext(owner: string, agent: string, signal: AbortSignal, scope: AssistantWorkbenchScope,
+    focus?: FocusSnapshot, previous?: { desk: string; revision: number }) {
+    const identity = this.identity(agent), source = this.source(scope);
+    if (owner !== scope.owner || !identity || !source) return;
     const state = this.modules.deskStore.get(owner);
-    const activeDeskId = state.active_desk || "free";
-    const papers = (state.desks[activeDeskId] ?? []).map((p, idx) => ({
-      slot: `primary_${idx + 1}`,
-      kind: p.kind,
-      id: p.id,
-      ...(p.title ? { title: p.title } : {}),
-    }));
-    const project = activeDeskId !== "free"
-      ? this.modules.workStore.projects().find(p => p.id === activeDeskId)
-      : undefined;
-    const brief = this.modules.deskStore.getBrief(owner, activeDeskId);
+    const pinned = previous ?? { desk: focus?.scene?.desk ?? state.active_desk ?? "free",
+      revision: focus?.scene?.revision ?? state.revision };
+    const { desk, revision } = pinned;
+    const mismatch = revision !== state.revision;
+    const resolve = async (id: string) => {
+      signal.throwIfAborted();
+      const item = await this.modules.resources.resolve(id, identity, { conversation: source });
+      return item.status === "visible" ? item : undefined;
+    };
+    if (desk !== "free" && !await resolve(desk)) return { pinned };
+    const rows = mismatch ? [] : state.desks[desk] ?? [];
+    const papers = (await Promise.all(rows.map(async p => {
+      if (!reference(p.id)) return;
+      const item = await resolve(p.id);
+      return item && { ...p, title: item.title.slice(0, 200) };
+    }))).filter(p => p !== undefined);
+    const input = briefInputsFor(desk, this.modules.work, this.hub.executionStore, papers);
+    if (!input) return { pinned };
+    const { project } = input;
+    const annotations = focus?.primary && focus.scene?.displayed.length
+      ? this.modules.deskStore.listAnnotations(owner, focus.primary.id) : [];
+    const displayed_suggestions = [];
+    for (const [index, id] of (focus?.scene?.displayed ?? []).entries()) {
+      const note = annotations.find(a => a.author === "ai" && a.id === id);
+      if (note && (!note.target_ref || await resolve(note.target_ref.id))) {
+        displayed_suggestions.push({ position: index + 1, id, text: note.body.slice(0, 400) });
+      }
+    }
     return {
+      pinned, displayed_suggestions,
       desk_index: {
-        active_desk: activeDeskId,
+        active_desk: desk, revision, status: mismatch ? "snapshot_unavailable" : "matched",
         ...(project ? { project: { id: project.id, title: project.title, goal: project.goal ?? "" } } : {}),
-        papers,
+        papers: papers.map((paper, i) => ({ ...paper, slot: "primary_" + (i + 1) })),
       },
-      ...(brief ? { desk_brief: brief } : {}),
+      desk_brief: mismatch ? undefined : readDeskBrief(this.modules.deskStore, owner, desk, input, false),
     };
   }
 }

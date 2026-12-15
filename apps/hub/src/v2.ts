@@ -1,7 +1,7 @@
 import type { Language } from "@lumio/platform";
 import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate, PaperAnnotationCreate, InboxIntentRequest, DeskBriefRefreshRequest } from "@lumio/schema";
 import { inspectConversationContext } from "./context-inspector.ts";
-import { briefFingerprint, buildHeuristicBrief, generateDeskBrief, scopeDeskBrief } from "./desk-brief.ts";
+import { readDeskBrief, briefInputsFor, briefFingerprint, buildHeuristicBrief, generateDeskBrief } from "./desk-brief.ts";
 import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
@@ -517,12 +517,9 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       return Response.json(AssistantMessagePage.parse(page), { headers: { "Cache-Control": "no-store" } });
     }
     const briefInputs = (deskId: string) => {
-      const project = deskId === "free" ? undefined : modules.work.projects().find(p => p.id === deskId);
-      if (!project && deskId !== "free") throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
-      return scopeDeskBrief(deskId, {
-        project, tasks: modules.work.tasks(), jobs: store.executionStore.list(),
-        papers: modules.deskStore.get(identity.actor.id).desks[deskId] ?? [],
-      });
+      const inputs = briefInputsFor(deskId, modules.work, store.executionStore, modules.deskStore.get(identity.actor.id).desks[deskId] ?? []);
+      if (!inputs) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+      return inputs;
     };
     if (route.operation === "desk.read") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
@@ -541,9 +538,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       if (route.path === "/v2/desk/brief") {
         const deskId = url.searchParams.get("desk")?.trim() || "free";
         const inputs = briefInputs(deskId);
-        const fingerprint = briefFingerprint(inputs);
-        const brief = modules.deskStore.getBrief(identity.actor.id, deskId, fingerprint)
-          ?? modules.deskStore.putBrief(identity.actor.id, buildHeuristicBrief(deskId, inputs), fingerprint);
+        const brief = readDeskBrief(modules.deskStore, identity.actor.id, deskId, inputs);
         return Response.json(brief, { headers: { "Cache-Control": "no-store" } });
       }
       if (route.path === "/v2/desk/context-inspector") {
@@ -553,7 +548,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const inspected = inspectConversationContext(store.db, identity.actor.id, mainConv, Number.isFinite(limit) ? limit : 12);
         return Response.json(inspected, { headers: { "Cache-Control": "no-store" } });
       }
-      return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "Cache-Control": "no-store" } });
+      return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "X-Lumio-Desk-Scene": "1", "Cache-Control": "no-store" } });
     }
     if (route.operation === "desk.write") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });

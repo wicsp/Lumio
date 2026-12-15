@@ -46,9 +46,11 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   }
   // A1-8 / A1-9：Watchdog 巡检间隔（0 表示关闭）与提前探索的默认预算。
   const watchdogIntervalMinutes = Number(env.LUMIO_WATCHDOG_INTERVAL_MINUTES ?? 30);
+  const contextWindow = Number(env.LUMIO_DESK_CONTEXT_WINDOW ?? 128000);
   const explorationMaxTokens = Number(env.LUMIO_EXPLORATION_MAX_TOKENS ?? EXPLORATION_DEFAULTS.max_tokens);
   const explorationMaxMinutes = Number(env.LUMIO_EXPLORATION_MAX_MINUTES ?? EXPLORATION_DEFAULTS.max_ms / 60_000);
   if (!Number.isSafeInteger(watchdogIntervalMinutes) || watchdogIntervalMinutes < 0 || watchdogIntervalMinutes > 1440 ||
+      !Number.isSafeInteger(contextWindow) || contextWindow < 8192 || contextWindow > 10_000_000 ||
       !Number.isSafeInteger(explorationMaxTokens) || explorationMaxTokens < 1000 || explorationMaxTokens > 5_000_000 ||
       !Number.isSafeInteger(explorationMaxMinutes) || explorationMaxMinutes < 1 || explorationMaxMinutes > 720) {
     throw new HubError("INVALID", { key: "config.invalid_workbench", args: [] });
@@ -70,7 +72,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   return {
     glanceRetentionDays, captureCardInputTokens, captureSummaryLanguage, decisionGateTimeoutMs, decisionGateMinConfidence,
     bilibiliTranscription,
-    watchdogIntervalMinutes, explorationMaxTokens, explorationMaxMs: explorationMaxMinutes * 60_000,
+    contextWindow, watchdogIntervalMinutes, explorationMaxTokens, explorationMaxMs: explorationMaxMinutes * 60_000,
     approvalSummaryProfile: env.LUMIO_APPROVAL_SUMMARY_PROFILE?.trim() || undefined,
     assistantModel: env.LUMIO_ASSISTANT_MANAGED === "1" ? undefined : modelConfiguration(env),
     personal: personalConfig(env),

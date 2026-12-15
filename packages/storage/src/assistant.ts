@@ -152,6 +152,26 @@ export class SqliteAssistantStore implements AssistantStore {
     this.db.query("INSERT INTO assistant_conversations(id,owner,record) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,record=excluded.record")
       .run(value.id, value.owner, JSON.stringify(value));
   }
+  /** Plain, completed API exchanges outside the active conversation. Exclude native,
+   * private/delegated, capture and tool turns before any text leaves the store. */
+  otherExchanges(owner: string, active: string, query: string, message?: string) {
+    const matches = this.db.query<{ question: string; answer: string }, [string, string, string, string, string, string]>(`
+      SELECT q.record AS question, a.record AS answer FROM assistant_conversations c
+      JOIN assistant_turns t ON t.conversation=c.id AND t.status='done'
+      JOIN assistant_messages q ON q.turn=t.id AND q.conversation=c.id AND json_extract(q.record,'$.role')='user'
+      JOIN assistant_messages a ON a.turn=t.id AND a.conversation=c.id AND json_extract(a.record,'$.role')='assistant'
+      JOIN assistant_requests r ON r.turn=t.id AND r.owner=c.owner
+      WHERE c.owner=? AND c.id<>? AND json_extract(c.record,'$.native_session') IS NULL
+      AND NOT EXISTS (SELECT 1 FROM assistant_trash WHERE id=c.id)
+      AND NOT EXISTS (SELECT 1 FROM assistant_calls WHERE turn=t.id)
+      AND json_valid(r.input) AND json_extract(r.input,'$.glance') IS NULL
+      AND json_extract(r.input,'$.personal_edit') IS NULL AND json_extract(r.input,'$.journal_range') IS NULL
+      AND json_extract(r.input,'$.focus') IS NULL
+      AND (q.id=? OR a.id=? OR instr(lower(json_extract(q.record,'$.content')),?)>0
+           OR instr(lower(json_extract(a.record,'$.content')),?)>0)
+      ORDER BY q.rowid DESC LIMIT 24`).all(owner, active, message ?? "", message ?? "", query, query);
+    return matches.map(row => [AssistantMessage.parse(JSON.parse(row.question)), AssistantMessage.parse(JSON.parse(row.answer))]);
+  }
   message(id: string): AssistantMessage | undefined {
     const row = this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_messages WHERE id=?").get(id);
     return row ? AssistantMessage.parse(JSON.parse(row.record)) : undefined;

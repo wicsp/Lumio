@@ -22,6 +22,43 @@ const ZONE_META: Record<ContextCacheZone, { label: string; color: string; bg: st
   dynamic_tail: { label: "本轮动态 · 尾部注入", color: "var(--pd-ochre)", bg: "var(--pd-ochre-soft)" },
 };
 
+const blockLabels: Record<string, string> = {
+  "tail:context_plan": "上下文预算与取舍", "tail:recall": "只读回忆与原话",
+  "tail:observed_revisions": "发言时与当前版本", "tail:displayed_suggestions": "已展示的建议",
+};
+
+const selectionLabels: Record<string, string> = {
+  date: "日期", topic: "同一资料", keywords: "关键词", ordered_options: "有序选项", message: "指定原话", recent: "最近讨论",
+  topic_candidates: "旧话题候选", notices: "提醒", related: "相关资料", summaries: "摘要", desk_brief: "简报",
+  display_requests: "展示请求", anchor_bodies: "长文正文", older_turns: "较早对话", compact_turns: "历史摘要", recall: "回忆片段",
+  desk_index: "桌面目录", focus_observation: "上一轮焦点", displayed_suggestions: "页边提示", anchors: "话题对象",
+};
+
+function requestDetails(entry: ContextInspectorEntry) {
+  const read = (id: string) => {
+    const text = entry.blocks.find(block => block.id === id)?.content;
+    return text ? JSON.parse(text) : undefined;
+  };
+  try {
+    const plan = read("tail:context_plan");
+    if (!plan?.limit || !Array.isArray(plan.removed)) return;
+    const recall = read("tail:recall");
+    const labels = (list: string[]) => list.map(key => selectionLabels[key] ?? key).join("、");
+    const changed = read("tail:observed_revisions")?.some((item: { changed?: boolean }) => item.changed);
+    return (
+      <div className="space-y-2 text-xs leading-5 break-words text-[var(--pd-ink-2)]">
+        <div className="font-medium text-[var(--pd-ink)]">本步取舍 · 输入上限 {plan.limit.toLocaleString()} tokens（估算）</div>
+        <p>预留输出与余量 {plan.reserve.toLocaleString()} · 工具 {plan.tools.toLocaleString()} · {plan.topic} 个话题对象
+          {changed ? " · 文档版本已变化" : ""}</p>
+        {plan.removed.length > 0 && <p>为控制预算已缩减{labels(plan.removed)}</p>}
+        {recall && <p>{recall.day ? recall.day + " · " : ""}{recall.timezone} ·
+          {recall.entries.length ? " 找到 " + recall.entries.length + " 段原话，依据为" +
+            labels(Array.from(new Set<string>(recall.entries.flatMap((item: { reasons: string[] }) => item.reasons)))) : " 暂无匹配的可见原话"}</p>}
+      </div>
+    );
+  } catch { return undefined; }
+}
+
 export function ContextInspectorModal({
   open,
   onClose,
@@ -38,7 +75,7 @@ export function ContextInspectorModal({
   const [error, setError] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [zoneFilter, setZoneFilter] = useState<"all" | ContextCacheZone>("all");
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(["tail:l0_desk", "tail:l2_brief", "tail:focus"]));
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(["tail:l0_desk", "tail:l2_brief", "tail:focus", "tail:recall"]));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -267,6 +304,7 @@ export function ContextInspectorModal({
                   </div>
                 </div>
 
+                {requestDetails(active)}
                 {/* Expandable Context Blocks */}
                 <div className="space-y-2">
                   {filteredBlocks.map(block => {
@@ -290,7 +328,7 @@ export function ContextInspectorModal({
                               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
                             )}
                             <span className="truncate text-[13px] font-medium text-[var(--pd-ink)]">
-                              {block.label}
+                              {blockLabels[block.id] ?? block.label}
                             </span>
                             <span className="hidden sm:inline shrink-0 rounded bg-[var(--pd-back)] px-1.5 py-0.5 text-[10.5px] text-[var(--pd-ink-2)]">
                               {SOURCE_LABELS[block.source]}
