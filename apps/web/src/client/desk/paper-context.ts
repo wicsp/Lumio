@@ -71,8 +71,8 @@ export function presentedInDesk(id: string, slot: "primary" | "reference" | "ann
   return false;
 }
 
-export async function confirmPresentation(id: string, slot: "primary" | "reference" | "annotation", signal: AbortSignal, body?: string) {
-  const deadline = performance.now() + 230;
+export async function confirmPresentation(id: string, slot: "primary" | "reference" | "annotation", signal: AbortSignal, body?: string, timeout = 230) {
+  const deadline = performance.now() + timeout;
   do {
     await new Promise(resolve => setTimeout(resolve, 32));
     if (signal.aborted || document.visibilityState !== "visible") break;

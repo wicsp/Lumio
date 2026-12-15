@@ -92,6 +92,10 @@ export function PaperDeskApp({
   const spineDragRef = useRef<{ deskId: string; paperKey: string; startX: number; moved: boolean } | null>(null);
   const name = humans[0] ?? t("Me");
 
+  const projectRead = useRef(0);
+  const blockArrival = useRef(false);
+  const openedProject = useRef(false);
+  blockArrival.current = overviewOpen || cmdOpen || trayOpen || settingsOpen;
   const refresh = useCallback(
     (sources?: readonly LiveSource[]) => {
       if (sources) live.invalidate(sources);
@@ -100,8 +104,9 @@ export function PaperDeskApp({
       void read.snapshot.then(value => {
         if (!session.signal.aborted && live.isCurrent(read)) setSnapshot(value);
       });
+      const generation = ++projectRead.current;
       void session.client.workProjects().then(list => {
-        if (!session.signal.aborted) setProjects(list.filter(p => p.status !== "done"));
+        if (!session.signal.aborted && generation === projectRead.current) setProjects(list.filter(p => p.status !== "done"));
       }).catch(() => {});
       void session.client.jobs().then(list => {
         if (!session.signal.aborted) setJobs(list);
@@ -115,7 +120,7 @@ export function PaperDeskApp({
           hubUpdatedRef.current = remote.updated;
           skipNextHubSaveRef.current = true;
           setDeskPapers(remote.desks);
-          if (firstSync && remote.active_desk) setActiveDeskId(remote.active_desk);
+          if (firstSync && !openedProject.current && remote.active_desk) setActiveDeskId(remote.active_desk);
         } else if (firstSync && remote.revision === 0 && Object.keys(deskPapers).length > 0) {
           void session.client.saveDeskState({
             ...(activeDeskId ? { active_desk: activeDeskId } : {}),
@@ -1000,6 +1005,15 @@ export function PaperDeskApp({
         onPullRef={(paper, src) => {
           const afterId = activePrimaryKey ?? "summary";
           openRightSheet(activeDesk.id, afterId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: afterId });
+        }}
+        onProjectCreated={project => {
+          if (dirty.size || blockArrival.current || session.signal.aborted) return false;
+          openedProject.current = true;
+          ++projectRead.current;
+          setProjects(prev => [...prev.filter(p => p.id !== project.id), project]);
+          setActiveDeskId(project.id);
+          requestAnimationFrame(() => scrollDeskToIndex(project.id, ["summary", "primary"], 1, false));
+          return true;
         }}
         onDeskPlace={({ desk: targetDeskId, slot, paper, note }) => {
           const destDeskId = targetDeskId && desks.some(d => d.id === targetDeskId) ? targetDeskId : activeDesk.id;

@@ -118,10 +118,10 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
   completed(scope:AssistantWorkbenchScope,message:string,focus?:FocusSnapshot) {
     this.modules.noteMemory?.enqueue(scope.owner,message,focus);
   }
-  async organizedNotes(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[]) {
+  async organizedNotes(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[],independent?:boolean) {
     const identity=this.identity(agent);
     if (!identity || !this.source(scope)) return [];
-    return await this.modules.noteMemory?.load(scope.owner,identity,text,ids) ?? [];
+    return await this.modules.noteMemory?.load(scope.owner,identity,text,ids,independent) ?? [];
   }
 
   async pendingNotices(owner: string, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope) {

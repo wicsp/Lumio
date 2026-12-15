@@ -311,6 +311,8 @@ test("assistant pin quota, private exclusions and no automatic expansion of an a
       agent = { actor: f.hub.store.assistantActor(), label: "assistant-tools" };
     const notes = await f.hub.modules.noteMemory!.load(owner, agent, "continue", []);
     expect(notes.filter((n) => n.body)).toHaveLength(2);
+    expect(await f.hub.modules.noteMemory!.load(owner, agent, "new project", [], true)).toEqual([]);
+    expect(await f.hub.modules.noteMemory!.load(owner, agent, "new quartz project", [], true)).toHaveLength(4);
     expect(notes.filter((n) => n.reason === "pin_limit")).toHaveLength(2);
     await f.chat("do not save this");
     await f.drain();

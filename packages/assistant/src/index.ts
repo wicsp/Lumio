@@ -16,7 +16,7 @@ import { captureReply, captureRetentionInstructions } from "./capture-context.ts
 import { answerRewriteInstructions, isAnswerRewrite, mainConversationInstructions, stableRuntimeInstructions } from "./prompt.ts";
 import { prepareDisclosedTools } from "./tool-disclosure.ts";
 
-import { skillPlan, type SkillMode } from "./skills.ts";
+import { independentProject, skillPlan, type SkillMode } from "./skills.ts";
 import { ToolInputError, ToolRecovery } from "./tool-recovery.ts";
 export { ToolInputError, describeInput } from "./tool-recovery.ts";
 export { estimateRequestTokens } from "./request-budget.ts";
@@ -448,6 +448,11 @@ export class AssistantService {
       const resolution = await resources?.resolve(rewrite ? "" : request.message, previous, rewrite ? undefined : focus, !rewrite && focusChanged);
       if (resolution && state.idea) resolution.anchors = [{ module: "knowledge" as const, id: state.idea }, ...resolution.anchors.filter(ref => ref.id !== state.idea)].slice(0, 8);
       signal.throwIfAborted();
+      // Knowledge pages include their primary in selected even without a user selection.
+      const hasSelection = focus?.selection_text || focus?.selected.some(ref => ref.id !== focus.primary?.id);
+      const fresh = !!resolution && !rewrite && !request.glance && !request.personal_edit && !request.journal_range && !state.idea && !hasSelection &&
+        this.context.skillMode !== "legacy" && independentProject(request.message);
+      if (fresh) resolution.anchors = [];
       let anchors = resolution?.anchors ?? [];
       if (resolution) {
         const fragment = fragmentOnSwitch(conversation.id, history, previous, anchors);
@@ -487,8 +492,8 @@ export class AssistantService {
         if (workbench && agent && resolution && !rewrite && !ownerPrivate) {
           const current = step === 0 ? resources! : new WorkbenchResources(workbench, agent, signal, scope);
           // Recheck focus and its selection on each subsequent model request.
-          const safeFocus = step === 0 ? resolution.focus : (await current.resolve(request.message, previous, focus, focusChanged)).focus;
-          workbenchContext = await current.context({ ...resolution, focus: safeFocus }, history, this.store.recentFragments(conversation.id, anchors), prior?.id);
+          const safeFocus = fresh ? undefined : step === 0 ? resolution.focus : (await current.resolve(request.message, previous, focus, focusChanged)).focus;
+          workbenchContext = await current.context({ ...resolution, focus: safeFocus }, history, fresh ? [] : this.store.recentFragments(conversation.id, anchors), prior?.id, request.message, fresh);
           if (recallEnabled && (requestedRecall || isRecall(request.message))) {
             const lookup = requestedRecall ?? { query: request.message };
             const other = requestedRecall && !lookup.resource ? this.store.otherExchanges?.(owner, conversation.id,
@@ -498,12 +503,12 @@ export class AssistantService {
             Object.assign(workbenchContext.data, { recall: matches });
           }
           const calls = this.store.calls(state.id);
-          const deskMeta = await workbench.deskContext?.(owner, agent, signal, scope, safeFocus, pinnedDesk).catch(() => undefined);
+          const deskMeta = fresh ? undefined : await workbench.deskContext?.(owner, agent, signal, scope, safeFocus, pinnedDesk).catch(() => undefined);
           pinnedDesk ??= deskMeta?.pinned;
           if (recallEnabled && !request.glance && !state.idea && workbench.organizedNotes) {
             const ids=[...anchors.map(a=>a.id),safeFocus?.primary?.id,safeFocus?.scene?.right?.id,pinnedDesk?.desk]
               .filter((id):id is string=>!!id);
-            const notes=await workbench.organizedNotes(scope,agent,request.message,ids).catch(()=>[]);
+            const notes=await workbench.organizedNotes(scope,agent,request.message,ids,fresh).catch(()=>[]);
             if (notes.length) Object.assign(workbenchContext.data,{working_notes:notes});
           }
           const secondary = focus?.selected[0]?.label === "Right reference" && safeFocus?.selected.length === 1 ? safeFocus.selected[0] : undefined;
@@ -522,8 +527,9 @@ export class AssistantService {
               ...(reference ? { right_reference: reference } : {}),
             } } : {}),
             ...(deskMeta?.desk_brief ? { desk_brief: deskMeta.desk_brief } : {}),
-            focus_observation: await current.observation(safeFocus, turn.user.created, previousFocus, prior?.created),
-            topic_candidates: await current.topics(history, request.message),
+            focus_observation: fresh ? undefined : await current.observation(safeFocus, turn.user.created, previousFocus, prior?.created),
+            topic_candidates: recallEnabled && (requestedRecall || isRecall(request.message))
+              ? await current.topics(history, requestedRecall?.query ?? request.message) : [],
             display_requests: calls.filter(call => call.status === "succeeded" && navigatedTopic(call.name, call.args))
               .slice(-4).map(call => ({ target: navigatedTopic(call.name, call.args), browser_confirmation: "unavailable" })),
             work_receipts: calls.flatMap(call => {
@@ -581,7 +587,7 @@ export class AssistantService {
           ...(request.effort ? { thinking: "on", reasoning_effort: request.effort } : {}),
           messages: [{ role: "system", content: system }, ...(workbenchContext?.messages ?? []), ...messages], tools: exposedSpecs });
         if (workbenchContext && !managedCapture && !state.idea && !glance &&
-            !budgetRequest(modelInput, messages.length, this.context.contextWindow, methods?.minimalDesk).fits) {
+            !budgetRequest(modelInput, messages.length, this.context.contextWindow, fresh).fits) {
           throw new AssistantError("INVALID", { key: "index.context_budget_exceeded", args: [] });
         }
         const snapshot = ownerPrivate ? { ...modelInput, messages: [

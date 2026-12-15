@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { CAPABILITIES, capabilityFromTool, toolName, WritingSave, WritingRead } from "@lumio/schema";
 import { prepareDisclosedTools, type DisclosableTool } from "../src/tool-disclosure.ts";
-import { projectCreate, skillExamples, skillPlan } from "../src/skills.ts";
+import { independentProject, projectCreate, skillExamples, skillPlan } from "../src/skills.ts";
 import { recallTool } from "../src/recall.ts";
 import { describeInput } from "../src/tool-recovery.ts";
 import { estimateRequestTokens } from "../src/request-budget.ts";
@@ -40,7 +40,7 @@ test("scoped discovery offers one complete contract, includes direct tools, neve
     expect(await list({ name: projectCreate })).toMatchObject({ tools: [{ name: projectCreate, input_schema: { properties: { goal: { type: "string" } } } }] });
     expect(await list({ name: "approval__proposal__accept" })).toMatchObject({ tools: [] });
     expect(await list({ skill: "write" })).toMatchObject({ error: "Method unavailable" });
-    expect(await list({ skill: "read" })).toMatchObject({ example: 'knowledge__note__search({"query":"RULER"})' });
+    expect(await list({ skill: "read" })).toMatchObject({ example: 'knowledge__note__search({"query":"<keywords>"})' });
   }
 });
 
@@ -69,4 +69,11 @@ test("fixed catalog comparison measures legacy, examples and focused methods on 
     return [message, ...estimates];
   });
   if (process.env.LUMIO_TEST_SKILL_COSTS) console.log(JSON.stringify(rows));
+});
+
+test("examples are neutral and references preserve the current desk", () => {
+  expect(JSON.stringify(skillExamples)).not.toMatch(/RULER|长上下文|context window/i);
+  expect(independentProject("打开项目")).toBe(false);
+  expect(independentProject("根据这篇论文新建一个项目")).toBe(false);
+  expect(independentProject("我最近想研究一个问题，大语言模型的上下文窗口越来越长，但它真的能有效利用这么多信息吗？帮我新建一个项目，叫「长上下文与有效记忆」，我们准备从阅读几篇论文开始，最后尝试设计一个自己的验证实验。")).toBe(true);
 });

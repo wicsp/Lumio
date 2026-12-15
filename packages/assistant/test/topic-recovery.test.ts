@@ -186,3 +186,33 @@ test("a right-paper answer cannot leak into history after revocation even when t
   expect(JSON.stringify(requests.at(-1))).not.toContain("private-after-turn");
   expect(JSON.stringify(requests.at(-1))).not.toContain("detail-from-the-reference");
 });
+
+test("independent creation can load zero topics, unrelated notices or desk memory without losing the recorded scene", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) { inputs.push(input); return reply("Synthetic answer"); } });
+  const selections: string[][] = [];
+  f.context.workbench!.pendingNotices = async () => [{ ref: task, summary: "active notice" }, { ref: other, summary: "foreign notice" }];
+  f.context.workbench!.organizedNotes = async (_scope, _agent, _text, ids) => { selections.push(ids); return []; };
+  for (let i = 0; i < 12; i++) await f.chat("old subject " + i, { ...task, id: "task_" + String(i+5).padStart(26,"0") });
+  await f.chat("open task", task);
+  expect(data(inputs.at(-1)!).notices.map((n: {summary: string}) => n.summary)).toEqual(["active notice"]);
+  const result = await f.chat("帮我新建一个项目，叫「合成实验」，准备读几篇论文。", task);
+  expect(result.turn.status).toBe("done");
+  const request = inputs.at(-1)!;
+  expect(data(request)).toMatchObject({ notices: [], anchors: [], topic_candidates: [], summaries: [] });
+  expect(data(request).focus).toBeUndefined();
+  expect(request.messages.map(m => m.role)).toEqual(["system","user"]);
+  expect(selections.at(-1)).toEqual([]);
+  expect(JSON.parse(f.store.receipt(owner, result.turn.request_id)!.input).focus.primary.id).toBe(task.id);
+  await f.chat("回顾上次聊过的海藻繁殖", task);
+  expect(data(inputs.at(-1)!).topic_candidates).toEqual([]);
+  expect(data(inputs.at(-1)!).recall.entries).toEqual([]);
+  await f.chat("有哪些未读通知", task);
+  expect(data(inputs.at(-1)!).notices).toHaveLength(2);
+  await f.chat("帮我新建项目，研究上下文的长度", note, [note]);
+  expect(data(inputs.at(-1)!).focus).toBeUndefined();
+  await f.chat("帮我新建项目，研究上下文的长度", note, [note, other]);
+  expect(data(inputs.at(-1)!).focus.primary.id).toBe(note.id);
+  await f.chat("根据当前页面新建一个项目", task);
+  expect(data(inputs.at(-1)!).focus.primary.id).toBe(task.id);
+});

@@ -632,7 +632,7 @@ test("main desk fixes the real create arguments, rejects repeats and reuses the 
     if (round === 2) {
       expect(previous.content).not.toContain("bad-secret");
       expect(previous.content).not.toContain("private-user-key");
-      expect(JSON.parse(previous.content)).toMatchObject({ attempt: 1, validation: { kind: "unknown", path: "status" }, example: { title: "Long context" } });
+      expect(JSON.parse(previous.content)).toMatchObject({ attempt: 1, validation: { kind: "unknown", path: "status" }, example: { title: "<project title>" } });
       return { content: "", tool_calls: [issueCall({ name: createName, args: { title } }, "tools__invoke")] };
     }
     if (round === 3) {
@@ -656,6 +656,14 @@ test("main desk fixes the real create arguments, rejects repeats and reuses the 
   const calls = entries[0]!.activity!;
   expect(calls.map(c => c.name)).toEqual([createName, createName, createName]);
   expect(calls.map(c => c.status)).toEqual(["failed", "succeeded", "failed"]);
+  const stored = hub.modules.assistantStore.calls(result.turn.id);
+  const path = "/v2/assistant/conversations/" + conversation + "/presentations";
+  const receipt = { tool: stored[1]!.id, turn: result.turn.id, client: requestId(), outcome: "presented" };
+  expect((await api(path, { ...receipt, tool: stored[0]!.id })).status).toBe(409);
+  expect((await api(path, { ...receipt, turn: "turn_00000000000000000000000001" })).status).toBe(409);
+  expect((await api(path, receipt)).status).toBe(200);
+  const updated = await checked(url + "&activity=1", ContextInspectorResponse);
+  expect(updated.entries[0]!.activity![1]?.presentations).toEqual(["presented"]);
   expect(calls[0]?.validation).toEqual({ attempt: 1, kind: "unknown", path: "status" });
   expect(JSON.stringify(calls)).not.toContain("private-user-key");
   expect(JSON.stringify(calls)).not.toContain(title);
@@ -685,4 +693,39 @@ test("three invalid attempts stop only that target, including wrapped calls, and
   expect(titles).toContain("Other fixture");
   const { entries } = await checked("/v2/desk/context-inspector?activity=1&conversation=" + conversation, ContextInspectorResponse);
   expect(entries[0]?.activity?.map(c => c.status)).toEqual(["failed","failed","failed","failed","succeeded"]);
+});
+
+test("only an actual original in a completed request gets read evidence, never private data or an unattached result", async () => {
+  const vault = join(temp, "vault");
+  const fixture = new URL("../../../fixtures/i1-inbox/", import.meta.url);
+  const sourceBytes = await readFile(new URL("source.md", fixture));
+  const source = Source.parse(parseFrontmatter(sourceBytes).data);
+  await mkdir(join(vault, entityDirectory("source")), { recursive: true });
+  await writeFile(join(vault, entityDirectory("source"), "Synthetic article.md"), sourceBytes);
+  await writeOriginal(vault, {
+    of: source.id, title: source.title, captured: source.created, extractor: "pasted@1",
+    body: await readFile(new URL("original.md", fixture), "utf8"),
+  });
+  const conversation = await openMain();
+  let step = 0;
+  model = { async complete() {
+    if (++step === 1) return { content: "", tool_calls: [issueCall({ query: "index" }, "knowledge__note__search")] };
+    if (step === 2) return { content: "", tool_calls: [issueCall({ ref: source.id }, toolName(ORIGINAL_CAPABILITY_NAME))] };
+    return { content: "Synthetic reply.", tool_calls: [] };
+  } };
+  const result = await client().assistantChat({ conversation, request_id: requestId(), message: "Search and read the paper" });
+  const store = hub.modules.assistantStore;
+  const id = result.turn.id;
+  expect(result.turn.status).toBe("done");
+  const inspect = () => store.inspectorActivity(id);
+  expect(inspect().map(c => c.evidence)).toEqual(["searched","read"]);
+  const output = await checked("/v2/desk/context-inspector?conversation=" + conversation + "&activity=1", ContextInspectorResponse);
+  expect(output.entries[0]!.activity![1]?.source_id).toBe(source.id);
+  const original = store.calls(id)[1]!;
+  store.putCall({ ...original, result: { ...original.result as object, body: "different fixture" } });
+  expect(inspect()[1]?.evidence).toBe("retrieved");
+  store.putCall({ ...original, result: { ...original.result as object, body: " " } });
+  expect(inspect()[1]?.evidence).toBeUndefined();
+  store.putCall({ ...original, private_read: true });
+  expect(inspect()[1]).toEqual({ name: "private", status: "succeeded", fields: [] });
 });

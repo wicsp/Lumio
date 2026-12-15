@@ -434,8 +434,12 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       if (!receipt.success) throw new HubError("INVALID", { key: "workbench.invalid_action", args: [] });
       modules.assistant.ownedConversation(id!, identity.actor.id);
       const call = modules.assistantStore.call(receipt.data.tool);
+      const created = call?.capability === "work.project.create" && call.name === toolName(call.capability)
+        && call.status === "succeeded" && !call.private_read && !call.change?.undone
+        && modules.assistantMain.isMain(identity.actor.id, id!) && WorkCommandResult.safeParse(call.result).data;
+      const project = created && created.kind === "project" && created.project.id === call?.change?.target;
       if (!call || call.turn !== receipt.data.turn || modules.assistantStore.turn(call.turn)?.conversation !== id
-        || !WORKBENCH_TOOLS.some(name => toolName(name) === call.name) || !["running", "succeeded"].includes(call.status))
+        || (!project && !WORKBENCH_TOOLS.some(name => toolName(name) === call.name)) || !["running", "succeeded"].includes(call.status))
         throw new HubError("CONFLICT", { key: "workbench.invalid_action", args: [] });
       modules.workbench.recordPresentation(receipt.data);
       return Response.json(receipt.data, { headers: { "Cache-Control": "no-store" } });
