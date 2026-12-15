@@ -77,3 +77,13 @@ test("examples are neutral and references preserve the current desk", () => {
   expect(independentProject("根据这篇论文新建一个项目")).toBe(false);
   expect(independentProject("我最近想研究一个问题，大语言模型的上下文窗口越来越长，但它真的能有效利用这么多信息吗？帮我新建一个项目，叫「长上下文与有效记忆」，我们准备从阅读几篇论文开始，最后尝试设计一个自己的验证实验。")).toBe(true);
 });
+
+test("negative display requests do not activate the UI catalog, even during creation", () => {
+  const specs = [{ name: "ui__navigate", description: "Synthetic", input_schema: {} }];
+  const shows = (message: string) => skillPlan(specs, message, false).direct.has("ui__navigate");
+  expect(shows("请新建一个项目，名字是 Synthetic Stay，不要打开。")).toBe(false);
+  expect(shows("新建项目，先别自动打开")).toBe(false);
+  expect(shows("Create a project but don't open it.")).toBe(false);
+  expect(shows("不要打开项目，请高亮这段")).toBe(true);
+  expect(shows("打开我的书桌")).toBe(true);
+});

@@ -78,7 +78,12 @@ export function skillPlan(specs: readonly AssistantToolSpec[], text: string, foc
   }
   const work = /任务|委派|执行|待办|计划|代理|\b(task|tasks|todo|delegate|dispatch|plan|codex|claude)\b/iu.test(text);
   const personal = /日历|日程|提醒|待办|安排|约会|会议|行程|calendar|schedule|remind|todo|meeting/iu.test(text);
-  const ui = /展示|打开|放到|标注|高亮|摆|并排|关闭|\b(display|place|open|show|highlight|clear|navigate)\b/iu.test(text);
+  // Do not pre-load the UI catalog for a negated request. Keep independent
+  // affirmative actions in the rest of the message eligible for direct use.
+  const displayIntent = text
+    .replace(/(?:不要|不必|不用|无需|别|不|暂缓|稍后)(?:再|自动|立即|直接|帮我|给我|去|马上|先){0,3}(?:展示|打开|放到|标注|高亮|摆|并排|关闭)/gu, " ")
+    .replace(/\b(?:do not|don't|don’t|without|no need to|never)\s+(?:automatically\s+)?(?:display|place|open|show|highlight|clear|navigate|opening|showing|navigating)\b/giu, " ");
+  const ui = /展示|打开|放到|标注|高亮|摆|并排|关闭|\b(display|place|open|show|highlight|clear|navigate)\b/iu.test(displayIntent);
   for (const name of available) {
     // Keep a local read path alongside provider search, including on follow-up turns.
     if (name === "web__search" || name === "work__task__list" || name.startsWith("capture__") || name.startsWith("glance__") || (personal && name.startsWith("personal_")) ||
