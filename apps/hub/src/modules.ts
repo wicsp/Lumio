@@ -1,3 +1,4 @@
+import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
 import {writingTools} from "./shared-writing.ts";
 import { GitHubOwner } from "./github-owner.ts";
@@ -108,6 +109,7 @@ export class BusinessModules {
   readonly workbench: WorkbenchTools;
   readonly capabilities: Capabilities;
   readonly resources: Resources;
+  topicCards!: import("./topic-card.ts").TopicCards;
   revisions?: import("./revisions.ts").Revisions;
   noteMemory?: import("./note-memory.ts").NoteMemory;
   aiNotes?: AiNotes;
@@ -285,7 +287,7 @@ export class BusinessModules {
         : process.env.LUMIO_ASSISTANT_SKILLS === "focused" ? "focused" : "stable",
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
-        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
         run: this.native.run,

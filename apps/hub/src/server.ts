@@ -1,3 +1,4 @@
+import { TopicCards } from "./topic-card.ts";
 import { Revisions } from "./revisions.ts";
 import { NoteMemory } from "./note-memory.ts";
 import { VersionStore } from "@lumio/storage";
@@ -154,6 +155,7 @@ async function startHubInstance(config: HubConfig, options: {
       if (profile) return modules!.ai.model(owner, profile);
       if (model) return { model: configuredModel(model), settings: { model: model.model } };
     };
+    modules.topicCards = new TopicCards(modules,store,collectionModel,decide);
     const inbox = modules.inbox = new Inbox(config, store, modules.ai, () => modules!.trash,
       action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inboxProxy, { ...options.inbox, titleModel: collectionModel },
       capture => modules!.notices.capture(capture), modules.glances, modules.artifacts);

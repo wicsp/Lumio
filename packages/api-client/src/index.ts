@@ -1,5 +1,5 @@
 import {DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
-import { VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
+import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
 import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
@@ -7,7 +7,7 @@ import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/sche
 import { Collection, CollectionSubmit } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
-import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
+import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, TopicCommand, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
@@ -51,6 +51,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     if (status === undefined) { try { error.hubUrl = new URL(base).origin; } catch { /* invalid URL */ } }
     return error;
   }
+  let topicSupport = false;
   let deskScene = false, sharedInput=false;
   async function request<T>(path: string, params: Record<string, string>, schema: { parse(value: unknown): T }, body?: unknown, method?: string, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
     let status: number | undefined;
@@ -68,6 +69,7 @@ export function createClient(options: { url: string; token?: string; language?: 
       const responseBody: unknown = await response.json();
       if (!response.ok) throw new ApiClientError(ApiError.parse(responseBody).error, response.status);
       const result = schema.parse(responseBody);
+      if (path === "/v2/desk" && body === undefined) topicSupport = response.headers.get("X-Lumio-Topics") === "1";
       if (path === "/v2/desk" && body === undefined) deskScene = response.headers.get("X-Lumio-Desk-Scene") === "1";
       if (path==="/v2/desk"&&body===undefined)sharedInput=response.headers.get("X-Lumio-Shared-Input")==="1";
       const offline = response.headers.get("X-Lumio-Offline-Targets");
@@ -210,8 +212,9 @@ export function createClient(options: { url: string; token?: string; language?: 
     deskFile(id:string,index:number){return request("/v2/desk/material",{request:id,index:String(index)},DeskFile)},
     inputProgress(){return request("/v2/desk/inputs",{},InputProgress)},
     retryCollection(id:string){return request(`/v2/collections/${validate(idOf("col"),id)}/retry`,{},Collection,{})},
+    retentionInventory(){return request("/v2/knowledge/versions",{view:"inventory"},RetentionInventory)},
     noteVersions(note:string,older?:number) {
-      return request("/v2/knowledge/versions",{note:validate(Id,note),...(older?{older:String(older)}:{})},VersionPage);
+      return request("/v2/knowledge/versions",{view:"evidence",note:validate(Id,note),...(older?{older:String(older)}:{})},VersionPage);
     },
     revisionCommand(command:RevisionCommand) {
       return request("/v2/knowledge/revision-commands",{},RevisionResult,validate(RevisionCommand,command));
@@ -345,8 +348,10 @@ export function createClient(options: { url: string; token?: string; language?: 
     /** 纸面书桌状态（ADR 0103）：跨设备同步每张桌子摊开的主纸与当前书桌。 */
     supportsSharedInput(){return sharedInput},
     supportsDeskScene() { return deskScene; },
-    deskState() { return request("/v2/desk", {}, DeskState); },
-    saveDeskState(input: DeskStateUpdate) { return request("/v2/desk", {}, DeskState, validate(DeskStateUpdate, input), "PUT"); },
+    supportsTopics() { return topicSupport; },
+    deskState() { return request("/v2/desk", { topics: "1" }, DeskState); },
+    topicCommand(input: TopicCommand) { return request("/v2/desk", { topics: "command" }, DeskState, validate(TopicCommand,input), "PUT"); },
+    saveDeskState(input: DeskStateUpdate) { return request("/v2/desk", topicSupport ? {topics:"1"} : {}, DeskState, validate(DeskStateUpdate, input), "PUT"); },
     /** 文本引用锚点覆盖层批注与收件箱意图路由（ADR 0104）。 */
     deskAnnotations(docId: string) { return request("/v2/desk/annotations", { doc: docId }, PaperAnnotationList); },
     createDeskAnnotation(input: PaperAnnotationCreate) { return request("/v2/desk/annotations", {}, PaperAnnotation, validate(PaperAnnotationCreate, input)); },

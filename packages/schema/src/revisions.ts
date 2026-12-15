@@ -4,8 +4,31 @@ import { KnowledgeRevision } from "./knowledge-editing.ts";
 
 const image = z.strictObject({ revision: KnowledgeRevision, title: z.string(), body: z.string() });
 const sequence = z.number().int().positive();
+const count = z.number().int().nonnegative();
+export const RetentionInventory = z.strictObject({
+  versions: count,
+  bytes: count,
+  originals: count,
+  human: count,
+  links: count,
+  requests: count,
+  request_bytes: count,
+  duplicate_bytes: count,
+});
+export type RetentionInventory = z.infer<typeof RetentionInventory>;
+export const Contribution = z.strictObject({
+  before: z.string(),
+  after: z.string(),
+  prefix: z.string(),
+  suffix: z.string(),
+  line: count,
+  title_before: z.string(),
+  title_after: z.string(),
+});
+export type Contribution = z.infer<typeof Contribution>;
 export const NoteVersion = z.strictObject({
   seq: sequence,
+  contribution: Contribution.optional(),
   note: Id,
   group: RequestId,
   at: Timestamp,
@@ -30,7 +53,11 @@ export const NoteVersion = z.strictObject({
   ),
 });
 export type NoteVersion = z.infer<typeof NoteVersion>;
-export const VersionPage = z.strictObject({ versions: z.array(NoteVersion), older: sequence.optional(), gap: z.boolean() });
+export const VersionPage = z.strictObject({
+  versions: z.array(NoteVersion),
+  older: sequence.optional(),
+  gap: z.boolean(),
+});
 export type VersionPage = z.infer<typeof VersionPage>;
 export const VersionLinks = z.array(z.strictObject({ note: Id, title: z.string(), seq: sequence, at: Timestamp }));
 export type VersionLinks = z.infer<typeof VersionLinks>;
@@ -46,7 +73,13 @@ const changes = z
   .max(20)
   .refine((a) => new Set(a.map((e) => e.note)).size === a.length);
 export const RevisionCommand = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("apply"), request_id: RequestId, changes, basis: sequence.optional() }),
+  z.strictObject({
+    op: z.literal("apply"),
+    request_id: RequestId,
+    changes,
+    basis: sequence.optional(),
+    evidence_hash: KnowledgeRevision.optional(),
+  }),
   z.strictObject({ op: z.literal("resume"), request_id: RequestId }),
   z.strictObject({
     op: z.literal("restore"),
@@ -56,7 +89,7 @@ export const RevisionCommand = z.discriminatedUnion("op", [
     revision: KnowledgeRevision,
   }),
   z.strictObject({ op: z.literal("undo"), request_id: RequestId, group: RequestId }),
-  z.strictObject({ op: z.literal("preview"), seq: sequence }),
+  z.strictObject({ op: z.literal("preview"), seq: sequence, evidence: z.literal(true).optional() }),
 ]);
 export type RevisionCommand = z.infer<typeof RevisionCommand>;
 export const RevisionResult = z.strictObject({
@@ -64,6 +97,7 @@ export const RevisionResult = z.strictObject({
   items: z.array(
     z.strictObject({
       note: Id,
+      evidence_hash: KnowledgeRevision.optional(),
       state: z.enum(["applied", "conflict", "pending", "preview", "trashed"]),
       before: image.optional(),
       after: image.optional(),

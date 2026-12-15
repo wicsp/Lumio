@@ -15,6 +15,7 @@ import type { ConversationSource, Resources } from "./resources.ts";
 import type { HubStore, Identity } from "./store.ts";
 
 interface Modules {
+  topicCards?: import("./topic-card.ts").TopicCards;
   noteMemory?:import("./note-memory.ts").NoteMemory;
   assistantStore: SqliteAssistantStore;
   capabilities: Capabilities;
@@ -260,7 +261,8 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
       const item = await this.modules.resources.resolve(id, identity, { conversation: source });
       return item.status === "visible" ? item : undefined;
     };
-    if (desk !== "free" && !await resolve(desk)) return { pinned };
+    const topic = state.topics?.find(t=>t.id===desk);
+    if (topic ? !await resolve(topic.home) : desk !== "free" && !await resolve(desk)) return { pinned };
     const rows = mismatch ? [] : state.desks[desk] ?? [];
     const papers = (await Promise.all(rows.map(async p => {
       if (!reference(p.id)) return;
@@ -268,8 +270,8 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
       return item && { ...p, title: item.title.slice(0, 200) };
     }))).filter(p => p !== undefined);
     const input = briefInputsFor(desk, this.modules.work, this.hub.executionStore, papers);
-    if (!input) return { pinned };
-    const { project } = input;
+    if (!input && !topic) return { pinned };
+    const project = input?.project;
     const annotations = focus?.primary && focus.scene?.displayed.length
       ? this.modules.deskStore.listAnnotations(owner, focus.primary.id) : [];
     const displayed_suggestions = [];
@@ -283,10 +285,13 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
       pinned, displayed_suggestions,
       desk_index: {
         active_desk: desk, revision, status: mismatch ? "snapshot_unavailable" : "matched",
+        ...(topic && !mismatch ? {topic:{title:topic.title,scope:topic.scope,home:topic.home}} : {}),
         ...(project ? { project: { id: project.id, title: project.title, goal: project.goal ?? "" } } : {}),
         papers: papers.map((paper, i) => ({ ...paper, slot: "primary_" + (i + 1) })),
       },
-      desk_brief: mismatch ? undefined : readDeskBrief(this.modules.deskStore, owner, desk, input, false),
+      desk_brief: topic && !mismatch ? await this.modules.topicCards?.read(owner,desk).then(b=>({
+        summary:b.summary, suggested_next:b.suggested_next, evaluator:b.evaluator, tasks:b.signals?.slice(0,8),
+      })).catch(()=>undefined) : mismatch || !input ? undefined : readDeskBrief(this.modules.deskStore, owner, desk, input, false),
     };
   }
 }

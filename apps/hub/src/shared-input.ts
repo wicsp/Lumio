@@ -72,7 +72,16 @@ export class SharedInput {
     hub.db.exec(`CREATE TABLE IF NOT EXISTS desk_files(
  owner TEXT NOT NULL, request TEXT NOT NULL,slot INTEGER NOT NULL, name TEXT NOT NULL,digest TEXT NOT NULL,
  bytes BLOB NOT NULL,capture TEXT,created TEXT NOT NULL,conversation TEXT NOT NULL REFERENCES assistant_conversations(id) ON DELETE CASCADE,
- PRIMARY KEY(owner,request,slot))`);
+ PRIMARY KEY(owner,request,slot));
+ CREATE TABLE IF NOT EXISTS capture_files(
+ owner TEXT NOT NULL, request TEXT NOT NULL, slot INTEGER NOT NULL, name TEXT NOT NULL, bytes BLOB NOT NULL,
+ capture TEXT NOT NULL REFERENCES inbox_captures(id) ON DELETE CASCADE, created TEXT NOT NULL,
+ PRIMARY KEY(owner,request,slot));
+ CREATE TRIGGER IF NOT EXISTS preserve_submitted_material BEFORE DELETE ON desk_files
+ WHEN OLD.capture IS NOT NULL AND EXISTS(SELECT 1 FROM inbox_captures WHERE id=OLD.capture AND owner=OLD.owner)
+ BEGIN
+   INSERT OR IGNORE INTO capture_files VALUES(OLD.owner,OLD.request,OLD.slot,OLD.name,OLD.bytes,OLD.capture,OLD.created);
+ END;`);
   }
   private async reading(id: string, identity: Identity) {
     const { vault, stateDir } = this.config;
@@ -249,6 +258,12 @@ export class SharedInput {
       group.items.push(item);
       groups.set(request_id, group);
     };
+    if(inbox)for(const file of this.hub.db.query<FileRow,[string]>(
+      "SELECT request,slot,name,capture,created FROM capture_files WHERE owner=? ORDER BY created DESC LIMIT 64").all(owner)){
+      if(!file.capture)continue;
+      const item=findCapture(file.capture);
+      if(item.capture)add(file.request,file.created,{...item,kind:"file",name:file.name,file:file.slot});
+    }
     if (main) {
       if (inbox)
         for (const f of this.hub.db
@@ -368,11 +383,17 @@ export class SharedInput {
       index = Number(p.get("index"));
     const row = this.hub.db
       .query<
-        { name: string; bytes: Uint8Array },
+        { name: string; bytes: Uint8Array; capture:string|null },
         [string, string, number, string]
-      >("SELECT name,bytes FROM desk_files WHERE owner=? AND request=? AND slot=? AND conversation=?")
-      .get(actor.id, request_id, index, this.m.assistantMain.mainConversation(actor.id) ?? "");
+      >("SELECT name,bytes,capture FROM desk_files WHERE owner=? AND request=? AND slot=? AND conversation=?")
+      .get(actor.id, request_id, index, this.m.assistantMain.mainConversation(actor.id) ?? "") ??
+      this.hub.db.query<{name:string;bytes:Uint8Array;capture:string},[string,string,number]>(
+       "SELECT name,bytes,capture FROM capture_files WHERE owner=? AND request=? AND slot=?").get(actor.id,request_id,index);
     if (!row) denied();
+    if(row.capture){
+      const cap=this.m.inbox.collectionCapture(row.capture,actor.id);
+      if(cap.triage==="discard" || (cap.entity?.id&&(await this.m.resources.resolve(cap.entity.id,identity)).status!=="visible"))denied();
+    }
     return reply(DeskFile.parse({ request_id, index, name: row.name, data: Buffer.from(row.bytes).toString("base64") }));
   }
 }

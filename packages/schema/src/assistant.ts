@@ -96,7 +96,7 @@ export const TurnDiagnostics = z.strictObject({
       created: Timestamp, finished: Timestamp.optional(),
       first_result_step: z.number().int().nonnegative().optional(),
       recall_count: z.number().int().nonnegative().optional(),
-      skill: z.enum(["desk", "read", "write", "recall"]).optional(),
+      skill: z.enum(["desk", "read", "write", "recall","dispatch"]).optional(),
       code: z.enum(["INVALID", "FORBIDDEN", "NOT_FOUND", "CONFLICT"]).optional(),
     })),
   })).max(20),

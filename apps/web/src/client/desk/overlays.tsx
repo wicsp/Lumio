@@ -675,7 +675,7 @@ export function DeskOverview({
                 onClick={() => onSelectDesk(dIdx)}
                 className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-summary)] p-3 text-left space-y-1 hover:border-[var(--pd-ink-2)] transition-colors"
               >
-                <span className="block text-[11px] text-[var(--pd-ink-3)]">00 · 封面 Note</span>
+                <span className="block text-[11px] text-[var(--pd-ink-3)]">00 · 状态卡</span>
                 <strong className="block pd-serif text-sm text-[var(--pd-ink)] truncate">
                   {desk.name} · 总结与待办
                 </strong>

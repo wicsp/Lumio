@@ -2,7 +2,14 @@ import { newRequestId } from "../commands.ts";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { History, X } from "lucide-react";
-import type { MemoryCatalog, MemoryPolicy, NoteVersion, RevisionCommand, RevisionResult, VersionPage } from "@lumio/schema";
+import type {
+  MemoryCatalog,
+  MemoryPolicy,
+  NoteVersion,
+  RevisionCommand,
+  RevisionResult,
+  VersionPage,
+} from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { t } from "../i18n.ts";
 
@@ -71,7 +78,8 @@ export function VersionPanel({
   function execute(command: RevisionCommand) {
     if (
       command.op !== "preview" &&
-      (blocked || !window.confirm(t("Apply these changes? Later edits may cause conflicts. A new version will be saved.")))
+      (blocked ||
+        !window.confirm(t("Apply these changes? Later edits may cause conflicts. A new version will be saved.")))
     )
       return;
     void run(async () => {
@@ -133,6 +141,26 @@ export function VersionPanel({
           {labels[row.writer]} {row.original && t("Original text")} · {new Date(row.at).toLocaleString()}
         </summary>
         <small>{[row.model ?? row.actor, row.group].filter(Boolean).join(" · ")}</small>
+        {row.contribution && (
+          <section>
+            <strong>
+              {row.writer === "human" ? "手写改动" : "外部改动，作者未知"} · 第 {row.contribution.line} 行
+            </strong>
+            {row.contribution.title_before !== row.contribution.title_after && (
+              <p>
+                {row.contribution.title_before} → {row.contribution.title_after}
+              </p>
+            )}
+            <pre>{row.contribution.prefix}</pre>
+            <pre>
+              <del>{row.contribution.before}</del>
+            </pre>
+            <pre>
+              <ins>{row.contribution.after}</ins>
+            </pre>
+            <pre>{row.contribution.suffix}</pre>
+          </section>
+        )}
         {row.gap && <p>{t("Source unavailable")}</p>}
         {row.evidence.map((e) => (
           <section key={e.id}>
@@ -159,9 +187,9 @@ export function VersionPanel({
             {row.before ? t("Undo change group") : t("Move to trash")}
           </button>
         )}
-        {!row.original && row.evidence.some((e) => e.text) && (
-          <button disabled={busy} onClick={() => execute({ op: "preview", seq: row.seq })}>
-            {t("Preview rewrite from messages")}
+        {!row.original && (row.writer === "human" || row.evidence.length > 0) && (
+          <button disabled={busy} onClick={() => execute({ op: "preview", seq: row.seq, evidence: true })}>
+            按原始依据预览重写
           </button>
         )}
         {preview?.seq === row.seq && preview.item.before && preview.item.after && (
@@ -177,6 +205,7 @@ export function VersionPanel({
                 execute({
                   op: "apply",
                   basis: row.seq,
+                  evidence_hash: preview.item.evidence_hash,
                   request_id: newRequestId(),
                   changes: [
                     {
@@ -229,7 +258,7 @@ export function VersionPanel({
             {note && (
               <nav>
                 <button aria-pressed={!memory} onClick={() => setMemory(false)}>
-                  {t("File versions")}
+                  依据与修改记录
                 </button>
                 <button aria-pressed={memory} onClick={() => setMemory(true)}>
                   {t("Working notes")}
@@ -242,6 +271,27 @@ export function VersionPanel({
             {!memory && page && (
               <>
                 {page.gap && <p>{t("Some earlier versions or sources are unavailable.")}</p>}
+                {page.versions.some((r) => r.contribution || r.evidence.some((e) => e.text)) && (
+                  <section>
+                    <h4>原话与改动</h4>
+                    {page.versions.map((row) => (
+                      <div key={row.seq}>
+                        {row.evidence
+                          .filter((e) => e.text)
+                          .map((e) => (
+                            <blockquote key={e.id}>{e.text}</blockquote>
+                          ))}
+                        {row.contribution && (
+                          <p>
+                            {row.writer === "human" ? "手写" : "作者未知"} ·{" "}
+                            <del>{row.contribution.before.slice(0, 180)}</del>{" "}
+                            <ins>{row.contribution.after.slice(0, 180)}</ins>
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </section>
+                )}
                 {page.versions.map(entry)}
                 {page.older && (
                   <button
