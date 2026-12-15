@@ -45,7 +45,7 @@ export function independentProject(text: string) {
     !/这篇|这段|这个|这些|上述|刚刚|当前|这里|根据|基于|选中|本文|本页|这份|这张|它的内容|围绕它|关于它|用它|沿用|已有|前面|上面|(?<!上)下文|附件|从中|\b(this|here|that|these|those|it|current|selected|above|existing|based on)\b/iu.test(text);
 }
 
-export function skillPlan(specs: readonly AssistantToolSpec[], text: string, focus: boolean) {
+export function skillPlan(specs: readonly AssistantToolSpec[], text: string, focus: boolean, independentQuestion = false) {
   const available = new Set(specs.map(s => s.name));
   const create = explicitlyCreatesProject(text);
   const writing = /记下|记录|写入|写到|笔记|保存|改写|\b(note|notes|write|save|record|rewrite)\b/iu.test(text);
@@ -70,7 +70,7 @@ export function skillPlan(specs: readonly AssistantToolSpec[], text: string, foc
   }
   for (const key of catalog) {
     const reason = signals[key];
-    if (!reason) continue;
+    if (!reason || independentQuestion) continue;
     const card = describe(key);
     selected.push({ skill: key, reason });
     guides.push(key + ": " + card.guide + (card.example ? " Example " + card.example : ""));
@@ -85,13 +85,15 @@ export function skillPlan(specs: readonly AssistantToolSpec[], text: string, foc
     .replace(/\b(?:do not|don't|don’t|without|no need to|never)\s+(?:automatically\s+)?(?:display|place|open|show|highlight|clear|navigate|opening|showing|navigating)\b/giu, " ");
   const ui = /展示|打开|放到|标注|高亮|摆|并排|关闭|\b(display|place|open|show|highlight|clear|navigate)\b/iu.test(displayIntent);
   for (const name of available) {
+    if (name === "time__now" || name === "web__search") direct.add(name);
+    if (independentQuestion) continue;
     // Keep a local read path alongside provider search, including on follow-up turns.
-    if (name === "web__search" || name === "work__task__list" || name.startsWith("capture__") || name.startsWith("glance__") || (personal && name.startsWith("personal_")) ||
+    if (name === "work__task__list" || name.startsWith("capture__") || name.startsWith("glance__") || (personal && name.startsWith("personal_")) ||
         (ui && name.startsWith("ui__")) ||
         (work && /^(work__task__(list|show|create|update|comment|dispatch|plan__set)|execution__target__list)$/.test(name))) direct.add(name);
   }
   return {
-    direct, catalog, selected,
+    direct, catalog, selected, independentQuestion,
     lookup: (key: string) => catalog.includes(key as Skill) ? describe(key as Skill) : undefined,
     instructions: guides.length ? "\nBuilt-in methods (never grant permission):\n" + guides.join("\n") : "",
   };

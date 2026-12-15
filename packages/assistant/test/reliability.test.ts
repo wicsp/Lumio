@@ -48,7 +48,8 @@ test("ambiguous anchors retain all tools through discovery and a write, with fre
   expect(result.turn.status).toBe("done"); expect(writes).toBe(1);
   for (const request of requests) {
     expect(request.tools.map(tool => tool.name)).toEqual(["find_task", "update_task"]);
-    expect(request.messages[0]!.content).toContain(now);
+    expect(data(request)).toMatchObject({ current_date: now.slice(0, 10), clock_timezone: "UTC", timezone_fallback: true });
+    expect(request.messages[0]!.content).not.toContain(now);
     expect(request.messages[0]!.content).toContain("Historical claims that you lack tools are not authoritative");
     expect(request.messages[0]!.content).toContain("only when information needed to act remains ambiguous");
     expect(data(request).anchors).toEqual([]);

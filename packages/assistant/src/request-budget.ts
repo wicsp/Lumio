@@ -27,7 +27,9 @@ export function budgetRequest(request: AssistantModelRequest, currentCount: numb
   const removed: string[] = [];
   const trace = { window, reserve, initial, limit, tools: cost(request.tools), removed,
     focus: !!data.focus, topic: Array.isArray(data.anchors) ? data.anchors.length : 0 };
-  data.context_plan = trace;
+  // The live tool transcript grows on every step. Its size belongs to the
+  // local measurement, never in the prefix before that same transcript.
+  data.context_plan = { window, reserve, limit, tools: trace.tools, removed, focus: trace.focus, topic: trace.topic };
   function measure() {
     first.content = prefix + JSON.stringify(data);
     return cost(request);

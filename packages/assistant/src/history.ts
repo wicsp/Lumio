@@ -75,7 +75,7 @@ function completePairs(messages: readonly AssistantModelMessage[]): boolean {
 }
 
 /** Input is authorized and ordered by priority (recent turns first). Reserve summaries before upgrading whole turns. */
-export function boundedHistory(entries: readonly HistoryEntry[], limit: number, precedingTurn?: string) {
+export function boundedHistory(entries: readonly HistoryEntry[], limit: number, precedingTurn?: string, restoreTools?: ReadonlySet<number>) {
   const selected = entries.map(entry => ({
     entry, summary: compactTurn(entry, precedingTurn !== undefined && entry.records[0]!.turn === precedingTurn), full: false,
   }));
@@ -89,6 +89,18 @@ export function boundedHistory(entries: readonly HistoryEntry[], limit: number, 
   while (bytes(render()) > limit && selected.length) selected.pop();
   for (const item of selected) {
     if (item.entry.status !== "done" || item.entry.calls.some(call => call.status !== "succeeded") || !completePairs(item.entry.messages)) continue;
+    // Past public lookups are already reflected in the answer. Keep the
+    // exchange without replaying old tool calls or provider continuation.
+    if (item.entry.calls.length && item.entry.calls.every(call => call.name === "web__search" || call.name === "time__now")) {
+      const [user] = item.entry.messages;
+      const reply = item.entry.messages.at(-1);
+      if (user?.role !== "user" || reply?.role !== "assistant" || reply.tool_calls?.length) continue;
+      item.entry = { ...item.entry, messages: [{ role: "user", content: user.content }, { role: "assistant", content: reply.content }] };
+    } else if (item.entry.calls.length && !restoreTools?.has(item.entry.index)) {
+      // Keep the answer and bounded receipts, not a transcript of old
+      // tools. Reopening an earlier discussion may still need its evidence.
+      continue;
+    }
     item.full = true;
     if (bytes(render()) > limit) item.full = false;
   }
