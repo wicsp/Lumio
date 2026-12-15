@@ -41,7 +41,12 @@ function formattedDay(format: Intl.DateTimeFormat, date: string) {
   return ["year","month","day"].map(k => fields.find(f => f.type === k)?.value).join("-");
 }
 
-export function isRecall(query: string) { return historical.test(query); }
+export function personalRecall(text: string) {
+  return /我的原话|我(?:之前|当时|上次|最初).{0,12}(?:为什么|怎么说|说过|说的|原话)|\bmy (?:original|exact) (?:words|wording)\b/iu.test(text) &&
+    !/当前页|本页|选中|这篇|右侧|这段|这份|\b(this page|selected|current page)\b/iu.test(text);
+}
+
+export function isRecall(query: string) { return historical.test(query) || personalRecall(query); }
 
 export function recallDay(query: RecallQuery, now: string, zone?: string) {
   const day = query.day ?? query.query.match(/\b\d{4}-\d\d-\d\d\b/u)?.[0];
@@ -54,7 +59,7 @@ export function recallDay(query: RecallQuery, now: string, zone?: string) {
 
 /** Text excerpts only. Never synthesize tool results, replay actions or return provider state. */
 export async function recall(history: readonly Exchange[], request: RecallQuery, now: string, zone: string | undefined,
-  visible: (refs: ResourceRef[]) => Promise<boolean>, manual = false) {
+  visible: (refs: ResourceRef[]) => Promise<boolean>, manual = false, preferUser = false) {
   const terms = recallTerms(request.query);
   const day = recallDay(request, now, zone);
   const format = dayFormat(zone ?? "UTC");
@@ -64,13 +69,13 @@ export async function recall(history: readonly Exchange[], request: RecallQuery,
     const question = turn.records[0], answer = turn.records.at(-1);
     if (question?.role !== "user") continue;
     const incomplete = turn.status !== undefined && turn.status !== "done";
-    if (incomplete && !request.message) continue;
     if (!incomplete && (answer?.role !== "assistant" || !answer.content.trim())) continue;
     const response = incomplete ? undefined : answer;
     if (request.message && question.id !== request.message && response?.id !== request.message) continue;
     if (request.resource && !turn.refs.some(r => r.id === request.resource)) continue;
     if (day && formattedDay(format, question.created) !== day) continue;
     const text = (question.content + "\n" + (response?.content ?? "")).toLowerCase();
+    const userHits = preferUser ? terms.filter(word => question.content.toLowerCase().includes(word)).length : 0;
     const hits = terms.filter(word => text.includes(word)).length;
     const options = ordinal && numbered.test(response?.content ?? "");
     if (!day && !request.resource && !request.message && !hits && !options && (manual || terms.length > 0 || !isRecall(request.query))) continue;
@@ -79,7 +84,7 @@ export async function recall(history: readonly Exchange[], request: RecallQuery,
     if ((manual || day) && terms.length && !hits && !request.message && !(options && !manual)) continue;
     const reasons = [day && "date", request.resource && "topic", request.message && "message", hits && "keywords", options && "ordered_options"].filter(Boolean);
     if (!reasons.length) reasons.push("recent");
-    candidates.push({ question, answer: response, status: turn.status, refs: turn.refs, reasons, score: hits + (options ? 8 : 0) });
+    candidates.push({ question, answer: response, status: turn.status, refs: turn.refs, reasons, score: userHits * (terms.length + 1) + hits + (options ? 8 : 0) });
   }
   candidates.sort((a, b) => b.score - a.score || Date.parse(b.question.created) - Date.parse(a.question.created));
   const entries = [];

@@ -462,7 +462,7 @@ test("paper follow-up accepts exactly the last two public recommendations, with 
     switch (++step) {
       case 1: return reply("我只拿到网页检索工具，建项目的工具没有开放。");
       case 2: return { content: "", tool_calls: [tool("tools__invoke", { name:"work__project__create", args:{ title:"合成测试" } })] };
-      case 3: return reply("推荐 A (arXiv:2401.12345) 和 [B](" + second + ")。");
+      case 3: return reply("推荐 A (arXiv:2401.12345) 和 [B](" + second + ")。\n\n**两个可替换的备选**（如果你想换口味）\n- arXiv:2401.99999\n- arXiv:2401.99998");
       case 4: return { content:"", tool_calls:[tool("skill__load",{skill:"read"})] };
       case 5:
         expect(JSON.parse(input.messages.at(-1)!.content).names).toContain(name);

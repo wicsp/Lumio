@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { AssistantMain, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
+import { AssistantMain, TurnDiagnostics, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
@@ -666,6 +666,10 @@ test("main desk fixes the real create arguments, rejects repeats and reuses the 
   expect((await api(path, receipt)).status).toBe(200);
   const updated = await checked(url + "&activity=1", ContextInspectorResponse);
   expect(updated.entries[0]!.activity!.filter(c => c.name !== "skill__load")[1]?.presentations).toEqual(["presented"]);
+  const report = await checked("/v2/desk/context-inspector?export=turns", TurnDiagnostics);
+  expect(report.turns.at(-1)!.calls[0]).toMatchObject({skill:"desk", first_result_step:1});
+  expect(report.turns.at(-1)!.calls[2]?.presentations).toEqual(["presented"]);
+  expect(JSON.stringify(report)).not.toMatch(/private-user-key|bad-secret|Synthetic project|长上下文/);
   expect(calls[0]?.validation).toEqual({ attempt: 1, kind: "unknown", path: "status" });
   expect(JSON.stringify(calls)).not.toContain("private-user-key");
   expect(JSON.stringify(calls)).not.toContain(title);
@@ -730,4 +734,44 @@ test("only an actual original in a completed request gets read evidence, never p
   expect(inspect()[1]?.evidence).toBeUndefined();
   store.putCall({ ...original, private_read: true });
   expect(inspect()[1]).toEqual({ name: "private", status: "succeeded", fields: [] });
+});
+
+test("turn diagnostics keep whole turns beyond 30 steps, isolate private calls and require the owner's main desk", async () => {
+  const conversation = await openMain();
+  const endpoint = "/v2/desk/context-inspector?export=turns";
+  for (const invalid of ["&turns=0", "&turns=21", "&turns=2.1", "&text=true", "&conversation=" + conversation])
+    expect((await api(endpoint + invalid)).status).toBe(400);
+  expect((await api(endpoint, undefined, agent)).status).toBe(403);
+  const store = hub.modules.assistantStore;
+  const created = "2026-12-15T10:00:00Z";
+  for (let n = 1; n <= 8; n++) {
+    const id = "turn_0000000000000000000000000" + n;
+    const request_id = requestId();
+    store.putTurn({ id, conversation, request_id, created, status: n === 8 ? "failed" : "done" });
+    store.putReceipt(store.conversation(conversation)!.owner, request_id, JSON.stringify({
+      request_id, conversation, message: "question-" + n, ...(n === 5 && {glance:"gln_00000000000000000000000005"}),
+    }), id);
+    store.putMessage({ id: "amsg_0000000000000000000000000" + n, conversation, turn:id, created,
+      role:"user", content: "question-" + n });
+    store.putMessage({ id: "amsg_0000000000000000000000001" + n, conversation, turn:id, created,
+      role:"assistant", content: "answer-" + n });
+    if (n === 7) store.putCall({ turn:id, id:"tool_00000000000000000000000007", name:"fixture_private", created,
+      args:{query:"sensitive"}, private_read:true, status:"failed", result:{ code:"FORBIDDEN" } });
+    if (n < 8) for (let step = 0; step < 6; step++) store.putContext(id, step, { tools: [], messages:[
+      { role:"system", content:"sensitive system" }, { role:"user", content:"question-" + n },
+    ] }, created);
+  }
+  const response = await api(endpoint);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("content-disposition")).toContain("attachment");
+  const report = TurnDiagnostics.parse(await response.json());
+  expect(report.turns.map(t => t.steps.length)).toEqual([6,6,6,6,6,6,0]);
+  expect(report.turns[1]!.steps[0]?.prefix_matched).toBe(true);
+  expect(JSON.stringify(report)).not.toMatch(/sensitive|question-|answer-|fixture_private|FORBIDDEN/);
+  expect((await checked(endpoint + "&turns=4&text=1", TurnDiagnostics)).turns[0]?.transcript).toBe("omitted");
+  const withText = await checked(endpoint + "&turns=3&text=1", TurnDiagnostics);
+  expect(withText.turns[0]).toMatchObject({ question:"question-6", answer:"answer-6" });
+  expect(withText.turns[1]?.transcript).toBe("omitted");
+  expect(withText.turns[2]).toMatchObject({ status:"failed", snapshots:0, question:"question-8" });
+  expect(JSON.stringify(withText)).not.toMatch(/sensitive|answer-8|question-7|answer-7/);
 });

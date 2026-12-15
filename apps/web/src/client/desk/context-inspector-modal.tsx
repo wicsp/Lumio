@@ -77,6 +77,9 @@ export function ContextInspectorModal({
   conversationId?: string;
 }) {
   const [entries, setEntries] = useState<ContextInspectorEntry[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [withText, setWithText] = useState(false);
+  const [count, setCount] = useState(7);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -99,6 +102,7 @@ export function ContextInspectorModal({
 
   useEffect(() => {
     if (open) void load();
+    else setWithText(false);
   }, [open, load]);
 
   const active = entries[selectedIdx];
@@ -117,6 +121,23 @@ export function ContextInspectorModal({
     if (zoneFilter === "all") return active.blocks;
     return active.blocks.filter(b => b.cache_zone === zoneFilter);
   }, [active, zoneFilter]);
+
+  async function download() {
+    setExporting(true);
+    setError("");
+    try {
+      const report = await session.client.deskTurnDiagnostics(count, withText);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "lumio-turns-" + Date.now() + ".json";
+      try { link.click(); } finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   function toggleBlock(id: string) {
     setExpandedIds(prev => {
@@ -168,6 +189,20 @@ export function ContextInspectorModal({
             </button>
           </div>
         </header>
+        <div className="flex flex-wrap items-center justify-end gap-3 px-5 py-2 text-xs text-[var(--pd-ink-2)] border-b border-[var(--pd-edge)]">
+          <span className="mr-auto">主对话诊断 · 跳过私人调用所在轮次的正文</span>
+          <select aria-label="导出轮数" value={count} onChange={e => setCount(Number(e.target.value))}>
+            {[1, 3, 7, 10, 20].map(n => <option key={n} value={n}>最近 {n} 轮</option>)}
+          </select>
+          <label className="inline-flex items-center gap-1">
+            <input type="checkbox" checked={withText} onChange={e => setWithText(e.target.checked)} />
+            附问答正文
+          </label>
+          <button type="button" disabled={exporting} onClick={() => void download()}
+            className="rounded-lg border border-[var(--pd-edge)] px-2.5 py-1 hover:bg-black/5 disabled:opacity-45">
+            {exporting ? "导出中…" : "导出 JSON"}
+          </button>
+        </div>
 
         {error && (
           <p role="alert" className="mx-5 mt-3 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">

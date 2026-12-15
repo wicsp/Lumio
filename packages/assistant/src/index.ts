@@ -10,7 +10,7 @@ import {
   type AssistantWorkbenchContext, type AssistantWorkbenchScope, type AssistantWorkbenchStore,
 } from "./workbench.ts";
 import { budgetRequest } from "./request-budget.ts";
-import { recall, isRecall, recallTool, recallDay, reviewingDay, broadReview, dayIndex, type RecallQuery } from "./recall.ts";
+import { recall, isRecall, recallTool, recallDay, reviewingDay, personalRecall, broadReview, dayIndex, type RecallQuery } from "./recall.ts";
 import { clockTool, questionMode, turnClock } from "./turn-context.ts";
 import { workReceipt } from "./history.ts";
 import { captureReply, captureRetentionInstructions } from "./capture-context.ts";
@@ -464,8 +464,9 @@ export class AssistantService {
       const review = stable && reviewingDay(request.message);
       const zone = focus?.scene?.timezone;
       const requestedDay = review ? recallDay({ query: request.message }, turn.user.created, zone) : undefined;
-      const dayOnly = review && independent;
-      const fresh = independent && (review || !!question || independentProject(request.message));
+      const original = stable && independent && personalRecall(request.message);
+      const recallOnly = original || (review && independent);
+      const fresh = independent && (review || original || !!question || independentProject(request.message));
       if (fresh) resolution.anchors = [];
       let anchors = resolution?.anchors ?? [];
       if (resolution) {
@@ -529,10 +530,10 @@ export class AssistantService {
           const current = step === 0 ? resources! : new WorkbenchResources(workbench, agent, signal, scope);
           // Recheck focus and its selection on each subsequent model request.
           const safeFocus = fresh ? undefined : step === 0 ? resolution.focus : (await current.resolve(request.message, previous, focus, focusChanged)).focus;
-          workbenchContext = await current.context({ ...resolution, focus: safeFocus }, review ? [] : history,
-            fresh || review ? [] : this.store.recentFragments(conversation.id, anchors), prior?.id, dayOnly ? "" : request.message, fresh, question === "followup");
+          workbenchContext = await current.context({ ...resolution, focus: safeFocus }, review || original ? [] : history,
+            fresh || review ? [] : this.store.recentFragments(conversation.id, anchors), prior?.id, recallOnly ? "" : request.message, fresh, question === "followup");
           if (recallEnabled && (review || requestedRecall || isRecall(request.message) || recallRequests.size)) {
-            const sources = recallSources(history, [], !!requestedDay);
+            const sources = recallSources(history, [], stable);
             const visible = (refs: ResourceRef[]) => current.visible(refs);
             const read = async (lookup: RecallQuery, manual: boolean) => {
               if (review && !requestedDay) return { entries: [], error: "Ask for the local timezone or an explicit calendar date." };
@@ -544,8 +545,8 @@ export class AssistantService {
               }
               const other = manual && !lookup.resource && !review ? this.store.otherExchanges?.(owner, conversation.id,
                 lookup.query.toLowerCase().trim(), lookup.message) ?? [] : [];
-              return recall(other.length ? recallSources(history, other) : sources, { ...lookup, day },
-                turn.user.created, zone, visible, manual);
+              return recall(other.length ? recallSources(history, other, stable) : sources, { ...lookup, day },
+                turn.user.created, zone, visible, manual, original);
             };
             if (review || requestedRecall || isRecall(request.message)) {
               const matches = await read(requestedRecall ?? { query: request.message }, !!requestedRecall);
@@ -562,7 +563,7 @@ export class AssistantService {
           const calls = this.store.calls(state.id);
           const deskMeta = fresh ? undefined : await workbench.deskContext?.(owner, agent, signal, scope, safeFocus, pinnedDesk).catch(() => undefined);
           pinnedDesk ??= deskMeta?.pinned;
-          if (!dayOnly && recallEnabled && !request.glance && !state.idea && workbench.organizedNotes) {
+          if (!recallOnly && recallEnabled && !request.glance && !state.idea && workbench.organizedNotes) {
             const ids=[...anchors.map(a=>a.id),safeFocus?.primary?.id,safeFocus?.scene?.right?.id,pinnedDesk?.desk]
               .filter((id):id is string=>!!id);
             const notes=await workbench.organizedNotes(scope,agent,request.message,ids,fresh).catch(()=>[]);
@@ -584,7 +585,7 @@ export class AssistantService {
             } } : {}),
             ...(deskMeta?.desk_brief ? { desk_brief: deskMeta.desk_brief } : {}),
             focus_observation: fresh ? undefined : await current.observation(safeFocus, previousFocus, prior?.created),
-            topic_candidates: !review && recallEnabled && (requestedRecall || isRecall(request.message))
+            topic_candidates: !review && !original && recallEnabled && (requestedRecall || isRecall(request.message))
               ? await current.topics(history, requestedRecall?.query ?? request.message) : [],
             display_requests: calls.filter(call => call.status === "succeeded" && navigatedTopic(call.name, call.args))
               .slice(-4).map(call => ({ target: navigatedTopic(call.name, call.args), browser_confirmation: "unavailable" })),
@@ -625,7 +626,7 @@ export class AssistantService {
           }
           const data = workbenchContext.data;
           // Avoid putting the changing number of unrelated omitted turns into a common prefix.
-          const contextData = question || dayOnly ? Object.fromEntries(Object.entries(data).filter(([key, value]) =>
+          const contextData = question || recallOnly ? Object.fromEntries(Object.entries(data).filter(([key, value]) =>
             !(key === "history" && !data.history.included_turns) && value != null && !(Array.isArray(value) && !value.length))) : data;
           system += "\n" + JSON.stringify({ ...(methods && { skill_plan: {
             mode, selected: methods.selected, available: methods.catalog,

@@ -1,11 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
-  AssistantModelRequest,
+  AssistantModelRequest, AssistantTurn, TurnDiagnostics,
   ContextInspectorResponse,
   type ContextInspectorBlock,
   type ContextInspectorEntry,
 } from "@lumio/schema";
+import type { SqliteAssistantStore } from "@lumio/storage";
 import { en as hubEn, zh as hubZh } from "./messages.ts";
 
 import { estimateRequestTokens as estimateTokens } from "@lumio/assistant";
@@ -159,12 +160,24 @@ export function inspectConversationContext(
 
   // Process chronologically so we can compare each request against the immediately preceding one
   const chronological = [...rows].reverse();
-  const entries: ContextInspectorEntry[] = [];
+  const latest = new Map(chronological.map(row => [row.turn, row.step]));
+  const entries = [...inspectRows(chronological)].reverse();
+  if (activity) for (const entry of entries) {
+    if (latest.get(entry.turn) === entry.step) entry.activity = activity(entry.turn);
+  }
+  return ContextInspectorResponse.parse({ conversation: conversationId, entries });
+}
+
+type Snapshot = { turn: string; step: number; request: string; created: string };
+
+// A bounded turn export can contain many large requests. Release each raw
+// snapshot before fetching the next and share the inspector's prefix comparison.
+function* inspectRows(chronological: Iterable<Snapshot>,
+  observe?: (row: Snapshot, call: string, content: string) => void): Generator<ContextInspectorEntry> {
   let previousModel: string | undefined;
   let previousPrefix = "";
   let prevPrefixHash = "";
 
-  const latest = new Map(chronological.map(row => [row.turn, row.step]));
   for (const row of chronological) {
     let parsed: AssistantModelRequest;
     try {
@@ -199,6 +212,7 @@ export function inspectConversationContext(
     nonSys.forEach((msg, idx) => {
       const content = msg.content || (msg.tool_calls ? JSON.stringify(msg.tool_calls) : "");
       if (msg.role === "tool") {
+        if (msg.tool_call_id) observe?.(row, msg.tool_call_id, content);
         blocks.push({
           id: `msg:${idx}:tool`,
           label: `L1 Tool Result (${msg.tool_call_id ?? idx})`,
@@ -246,9 +260,8 @@ export function inspectConversationContext(
       : Math.min(stablePrefixTokens, estimateTokens(prefixFingerprint.slice(0, matchedChars)));
     const hitRate = totalTokens > 0 ? Math.min(1, matchedTokens / totalTokens) : 0;
 
-    entries.push({
+    yield {
       turn: row.turn,
-      ...(activity && latest.get(row.turn) === row.step && { activity: activity(row.turn) }),
       step: row.step,
       created: row.created,
       ...(parsed.model ? { model: parsed.model } : {}),
@@ -261,15 +274,105 @@ export function inspectConversationContext(
       prefix_hash: prefixHash,
       prefix_matched: Boolean(prevPrefixHash && prevPrefixHash === prefixHash),
       blocks,
-    });
+    };
 
     previousModel = parsed.model;
     previousPrefix = prefixFingerprint;
     prevPrefixHash = prefixHash;
   }
+}
 
-  return ContextInspectorResponse.parse({
-    conversation: conversationId,
-    entries: entries.reverse(),
+type DiagnosticTurn = TurnDiagnostics["turns"][number];
+const callSchema = TurnDiagnostics.shape.turns.element.shape.calls.element.shape;
+
+type CallIndex = Map<string, DiagnosticTurn["calls"][number]>;
+
+function turnActivity(store: SqliteAssistantStore, turn: string, index: CallIndex): DiagnosticTurn["calls"] {
+  const records = store.calls(turn);
+  return store.inspectorActivity(turn).map((entry, i) => {
+    const record = records[i]!;
+    const timing = { created: record.created, finished: record.finished };
+    if (entry.name === "private") return { ...entry, ...timing };
+    const skill = entry.name === "skill__load" ? callSchema.skill.safeParse(record.args.skill).data : undefined;
+    const code = entry.status === "failed"
+      ? callSchema.code.safeParse((record.result as { code?: unknown } | null)?.code).data : undefined;
+    const summary = { ...entry, ...timing, skill, code };
+    index.set(record.id, summary);
+    return summary;
   });
+}
+
+function blockMetrics({ content, label, ...metrics }: ContextInspectorBlock) {
+  if (metrics.id === "tail:recall") {
+    try {
+      const value = JSON.parse(content);
+      if (Array.isArray(value?.entries) && value.entries.every((v: { first_message?: unknown }) =>
+        typeof v?.first_message === "string" && v.first_message.startsWith("amsg_")))
+        return { ...metrics, recall_count: value.entries.length };
+    } catch { /* A malformed index can still be measured. */ }
+  }
+  return metrics;
+}
+
+export function exportTurnDiagnostics(db: Database, store: SqliteAssistantStore, owner: string,
+  conversation: string | undefined, count: number, text: boolean): TurnDiagnostics {
+  const turns = new Map<string, DiagnosticTurn>();
+  const indices = new Map<string, CallIndex>();
+  const eligible = new Set<string>();
+  const result = { format: "lumio.turn-diagnostics" as const, version: 1 as const, turns: [] as DiagnosticTurn[] };
+  if (!conversation || store.conversation(conversation)?.owner !== owner || store.trash(conversation)) return result;
+  const recent = db.query<{record:string}, [string, number]>(
+    "SELECT record FROM assistant_turns WHERE conversation=? ORDER BY rowid DESC LIMIT ?"
+  ).all(conversation, count).reverse();
+  for (const row of recent) {
+    const { id, status, created, finished, request_id } = AssistantTurn.parse(JSON.parse(row.record));
+    const index: CallIndex = new Map();
+    indices.set(id, index);
+    if (text && status !== "running") {
+      const receipt = store.receipt(owner, request_id);
+      if (receipt?.turn === id) {
+        try {
+          const input = JSON.parse(receipt.input);
+          if (input?.conversation === conversation && !input.glance && !input.capture &&
+              !input.journal_range && !input.personal_edit && !input.record_idea) eligible.add(id);
+        } catch { /* Unrecognized request receipts cannot authorize transcript export. */ }
+      }
+    }
+    turns.set(id, { turn: id, status, created, finished, snapshots: 0, calls: turnActivity(store, id, index),
+      steps: [], transcript: text ? "omitted" : "off" });
+  }
+  function* snapshots() {
+    const query = db.query<Snapshot, [string]>(
+      "SELECT turn,step,request,created FROM assistant_contexts WHERE turn=? ORDER BY step");
+    for (const turn of turns.values()) {
+      for (const row of query.iterate(turn.turn)) {
+        turn.snapshots++;
+        yield row;
+      }
+    }
+  }
+  const observed = inspectRows(snapshots(), (row, id, content) => {
+    const call = indices.get(row.turn)?.get(id);
+    if (!call || call.first_result_step !== undefined) return;
+    call.first_result_step = row.step;
+    if (call.name === "history__recall") {
+      try {
+        const value = JSON.parse(content);
+        if (Array.isArray(value?.entries) && !value.see) call.recall_count = value.entries.length;
+      } catch { /* No count for an unavailable result. */ }
+    }
+  });
+  for (const { turn, user_preview, blocks, ...step } of observed) {
+    turns.get(turn)!.steps.push({ ...step, blocks: blocks.map(blockMetrics) });
+  }
+  for (const turn of turns.values()) {
+    if (eligible.has(turn.turn) && !turn.calls.some(c => c.name === "private") &&
+        turn.steps.length === turn.snapshots && turn.steps.every(s => s.blocks.some(b => b.source === "user"))) {
+      turn.question = store.userMessage(conversation, turn.turn)?.content;
+      if (turn.status === "done") turn.answer = store.answerForTurn(conversation, turn.turn)?.content;
+      turn.transcript = "included";
+    }
+    result.turns.push(turn);
+  }
+  return TurnDiagnostics.parse(result);
 }
