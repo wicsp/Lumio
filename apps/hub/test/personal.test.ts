@@ -380,7 +380,8 @@ test("owner workbench and saved Capture share one chat, authorization, and CalDA
 
     const businessTools = (message: string) => seen.get(message)?.tools.map(tool => tool.name)
       .filter(name => !name.startsWith("capture__") && !name.startsWith("glance__"));
-    expect(businessTools("workbench notice")).toEqual(businessTools("saved notice"));
+    expect(businessTools("workbench notice")).toEqual(["web__search","history__recall","skill__load","tools__list","tools__invoke"]);
+    expect(businessTools("saved notice")).toContain("tools__invoke");
     expect(seen.get("workbench notice")?.messages.some(message => message.content.includes("Fixture workbench notification"))).toBe(true);
     expect(seen.get("saved notice")?.messages.some(message => message.content.includes("Fixture captured notification"))).toBe(true);
 
@@ -444,27 +445,32 @@ test("paper follow-up accepts exactly the last two public recommendations, with 
     expect(hub.modules.work.projects().filter(p => p.title === "合成测试")).toHaveLength(1);
     const imported = await send("把这两篇导入", "two");
     expect(imported.turn.status).toBe("done");
-    const calls = hub.modules.assistantStore.calls(imported.turn.id);
+    const records = hub.modules.assistantStore.calls(imported.turn.id);
+    expect(records.map(c => c.name)).toEqual(["skill__load",name,name,name]);
+    const calls = records.slice(1);
     expect(calls.map(c => c.status)).toEqual(["succeeded","succeeded","failed"]);
     expect(calls[0]?.result).toHaveProperty("capture");
     expect(calls[1]?.result).toHaveProperty("capture");
     expect((await send("把这两篇导入", "two")).turn.id).toBe(imported.turn.id);
-    expect(step).toBe(5);
+    expect(step).toBe(6);
     const stale = await send("把这两篇导入", "three");
     expect(hub.modules.assistantStore.calls(stale.turn.id)[0]?.status).toBe("failed");
     expect((await send("不要导入这两篇", "four")).turn.status).toBe("done");
   }, input => {
-    const hasImport = input.tools.some(t => t.name === name);
+    expect(input.tools.map(t => t.name)).toContain("skill__load");
+    expect(input.tools.some(t => t.name === name)).toBe(false);
     switch (++step) {
       case 1: return reply("我只拿到网页检索工具，建项目的工具没有开放。");
-      case 2: return { content: "", tool_calls: [tool("work__project__create", { title: "合成测试" })] };
+      case 2: return { content: "", tool_calls: [tool("tools__invoke", { name:"work__project__create", args:{ title:"合成测试" } })] };
       case 3: return reply("推荐 A (arXiv:2401.12345) 和 [B](" + second + ")。");
-      case 4:
-        expect(hasImport).toBe(true);
-        return { content: "", tool_calls: [tool(name, { url: first }), tool(name, { url: second }), tool(name, { url: "https://arxiv.org/abs/2401.99999" })] };
-      case 5: return reply("已提交。");
-      case 6: return { content: "", tool_calls: [tool(name, { url: first })] };
-      case 8: expect(hasImport).toBe(false);
+      case 4: return { content:"", tool_calls:[tool("skill__load",{skill:"read"})] };
+      case 5:
+        expect(JSON.parse(input.messages.at(-1)!.content).names).toContain(name);
+        return { content: "", tool_calls: [first,second,"https://arxiv.org/abs/2401.99999"].map((url,i) => ({ ...tool("tools__invoke", { name, args: {url} }), id: "import-"+i })) };
+      case 6: return reply("已提交。");
+      case 7: return { content: "", tool_calls: [tool(name, { url: first })] };
+      case 9: return { content:"", tool_calls:[tool("skill__load",{skill:"read"})] };
+      case 10: expect(JSON.parse(input.messages.at(-1)!.content).names).not.toContain(name);
     }
     return reply("请明确要导入哪些论文。");
   }, false, true);

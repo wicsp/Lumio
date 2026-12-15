@@ -6,14 +6,16 @@ export interface RecallQuery {
   resource?: string;
   message?: string;
   offset?: number;
+  page?: number;
 }
 
 export interface Exchange {
   records: readonly AssistantMessage[];
   refs: ResourceRef[];
+  status?: string;
 }
 
-const historical = /早些|刚才|上次|继续|之前|回到|切回|回看|回顾|上回|刚刚|原话|聊过|提过|还记得|记得|讨论过|第[一二三四五六七八九\d]+[个种条项]|聊了|谈过|说过|说了|问过|讨论了|聊天记录|我们的对话|\b(?:back to|return to|previous|earlier|recall|discussed|continue|(?:we|I|you) (?:talk|discuss|say|ask|mention)(?:ed)?)\b/iu;
+const historical = /聊(?:过|了)?(?:些|啥|什么)|聊的|谈了|问了|讨论的|对话回顾|早些|刚才|上次|继续|之前|回到|切回|回看|回顾|上回|刚刚|原话|聊过|提过|还记得|记得|讨论过|第[一二三四五六七八九\d]+[个种条项]|聊了|谈过|说过|说了|问过|讨论了|聊天记录|我们的对话|\b(?:back to|return to|previous|earlier|recall|discussed|continue|(?:we|I|you) (?:talk|discuss|say|ask|mention)(?:ed)?)\b/iu;
 const numbered = /(?:^|\n|\s)(?:[12一二][.、)）]|[①②]|[-*] )|第[一二]种|方案[一二AB]|option [12AB]/iu;
 
 export function recallTerms(query: string) {
@@ -60,57 +62,98 @@ export async function recall(history: readonly Exchange[], request: RecallQuery,
   const candidates = [];
   for (const turn of history) {
     const question = turn.records[0], answer = turn.records.at(-1);
-    if (question?.role !== "user" || answer?.role !== "assistant" || !answer.content.trim()) continue;
-    if (request.message && question.id !== request.message && answer.id !== request.message) continue;
+    if (question?.role !== "user") continue;
+    const incomplete = turn.status !== undefined && turn.status !== "done";
+    if (incomplete && !request.message) continue;
+    if (!incomplete && (answer?.role !== "assistant" || !answer.content.trim())) continue;
+    const response = incomplete ? undefined : answer;
+    if (request.message && question.id !== request.message && response?.id !== request.message) continue;
     if (request.resource && !turn.refs.some(r => r.id === request.resource)) continue;
     if (day && formattedDay(format, question.created) !== day) continue;
-    const text = (question.content + "\n" + answer.content).toLowerCase();
+    const text = (question.content + "\n" + (response?.content ?? "")).toLowerCase();
     const hits = terms.filter(word => text.includes(word)).length;
-    const options = ordinal && numbered.test(answer.content);
+    const options = ordinal && numbered.test(response?.content ?? "");
     if (!day && !request.resource && !request.message && !hits && !options && (manual || terms.length > 0 || !isRecall(request.query))) continue;
     // A day narrows a topical query. It must not make a zero-overlap
     // exchange relevant. Broad "what did we discuss today?" has no terms.
     if ((manual || day) && terms.length && !hits && !request.message && !(options && !manual)) continue;
     const reasons = [day && "date", request.resource && "topic", request.message && "message", hits && "keywords", options && "ordered_options"].filter(Boolean);
     if (!reasons.length) reasons.push("recent");
-    candidates.push({ question, answer, refs: turn.refs, reasons, score: hits + (options ? 8 : 0) });
+    candidates.push({ question, answer: response, status: turn.status, refs: turn.refs, reasons, score: hits + (options ? 8 : 0) });
   }
   candidates.sort((a, b) => b.score - a.score || Date.parse(b.question.created) - Date.parse(a.question.created));
   const entries = [];
   const offset = request.offset ?? 0;
-  for (const { question, answer, refs, reasons } of candidates.slice(0, 12)) {
+  for (const { question, answer, status, refs, reasons } of candidates.slice(0, 12)) {
     if (refs.length > 24 || !await visible(refs)) continue;
     const size = request.message ? 4000 : 1500;
     const questionText = question.content.slice(offset, offset + size);
-    const replyText = answer.content.slice(offset, offset + size);
-    const more = Math.max(question.content.length, answer.content.length) > offset + size;
-    entries.push({ first_message: question.id, last_message: answer.id, created: question.created,
+    const replyText = answer?.content.slice(offset, offset + size);
+    const more = Math.max(question.content.length, answer?.content.length ?? 0) > offset + size;
+    entries.push({ first_message: question.id, last_message: answer?.id, created: question.created, ...(status && { status }),
       question: questionText, reply: replyText, reasons, ...(more && { next_offset: offset + size }) });
     if (entries.length >= (manual ? 4 : 2)) break;
   }
   return { day, timezone: zone ?? "UTC", entries };
 }
 
-export function recallTool(set: (q: RecallQuery) => void) {
+// A time-bounded review is independent of the passive desktop. Page-specific
+// follow-ups (e.g. "yesterday's second option on this page") keep their focus.
+export function reviewingDay(text: string) {
+  return /今天|昨晚|昨天|前天|\d{4}-\d\d-\d\d|\b(today|yesterday|last night)\b/iu.test(text) &&
+    /聊|说过|说了|谈过|谈了|讨论|问过|问了|提过|对话|原话|聊天记录|回顾|(?:we|you|I) (?:talk|discuss|say|ask|mention)|\b(?:conversations?|chats?|discussed|recap)\b/iu.test(text) &&
+    !/当前页|本页|选中|这篇|右侧|\b(this page|selected|current page)\b/iu.test(text);
+}
+
+export function broadReview(text: string) {
+  return !recallTerms(text).length ||
+    /(?:聊|讨论|谈|问)(?:了|过)?(?:些|些什么|什么|哪些|啥)|(?:回顾|总结).{0,10}(?:聊天记录|对话)|what did we (?:discuss|talk about)[?.\s]*(?:today|yesterday|last night)?[?.\s]*$/iu.test(text);
+}
+
+// Page by visible user utterances, not by successful replies. A failed
+// operation is still part of the user's day but its draft is not an answer.
+export async function dayIndex(history: readonly Exchange[], day: string, timezone: string,
+  visible: (refs: ResourceRef[]) => Promise<boolean>, page = 0, pageSize = 24) {
+  const format = dayFormat(timezone);
+  const entries = [];
+  let skip = page * pageSize;
+  for (const turn of history) {
+    const user = turn.records[0], reply = turn.records.at(-1);
+    if (user?.role !== "user" || formattedDay(format, user.created) !== day ||
+        turn.refs.length > 24 || !await visible(turn.refs)) continue;
+    if (skip > 0) { skip--; continue; }
+    if (entries.length === pageSize) return { day, timezone, entries, page, next_page: page + 1 };
+    const answer = turn.status === "done" && reply?.role === "assistant" ? reply.content : "";
+    entries.push({ first_message: user.id, created: user.created, status: turn.status,
+      question: user.content.slice(0, 140), ...(answer && { reply: answer.slice(0, 90) }),
+      ...(user.content.length > 140 || answer.length > 90 ? { excerpt: true } : {}), reasons: ["date"] });
+  }
+  return { day, timezone, entries, page };
+}
+
+export function recallTool(set: (q: RecallQuery, call?: string) => void, append = false) {
   return {
-    spec: { name: "history__recall", description: "Read earlier authorized exchanges without changing the page. See recall.entries in the next context. Use message and next_offset to continue a long exchange. No actions.",
+    spec: { name: "history__recall", description: append ? "Read authorized exchanges. For a day index use day and optional zero-based page. For details use message and next_offset as offset. Each call returns its own result within the requested day." : "Read earlier authorized exchanges without changing the page. See recall.entries in the next context. Use message and next_offset to continue a long exchange. No actions.",
       input_schema: { type: "object", additionalProperties: false, properties: {
         query: { type: "string", maxLength: 256, description: "Words from the exchange" },
         day: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Local calendar date" },
         resource: { type: "string", description: "Topic resource ID" },
         message: { type: "string", description: "Original message ID" },
         offset: { type: "integer", minimum: 0 },
+        ...(append && { page: { type: "integer", minimum: 0 } }),
       } } },
     effect: "read" as const,
-    async execute(args: Record<string, unknown>) {
-      const { query = "", day, resource, message, offset } = args;
+    async execute(args: Record<string, unknown>, context?: { request: string }) {
+      const { query = "", day, resource, message, offset, page } = args;
       if (typeof query !== "string" || query.length > 256 ||
           (day !== undefined && (typeof day !== "string" || !/^\d{4}-\d\d-\d\d$/u.test(day))) ||
           (resource !== undefined && (typeof resource !== "string" || resource.length > 64)) ||
           (message !== undefined && (typeof message !== "string" || !/^amsg_[0-9A-Z]{26}$/u.test(message))) ||
           (offset !== undefined && (!message || typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)) ||
+          (page !== undefined && (!append || typeof page !== "number" || !Number.isSafeInteger(page) || page < 0 || message || resource || query.trim())) ||
           !(query.trim() || day || resource || message)) return { error: "Provide a topic, date, message ID or keywords." };
-      set({ query, day, resource, message, offset });
+      set({ query, day, resource, message, offset, ...(page !== undefined && { page }) }, context?.request);
+      if (append) return { status: "requested" };
       return { status: "requested", result: "See recall in the current workbench data. Only visible sources are returned." };
     },
   };

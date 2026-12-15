@@ -112,9 +112,13 @@ test.each(["en", "zh"])("delegated article research is saved and reopened from t
         default: return { content: "The report found no performance measurements.", tool_calls: [] };
       }
     }
+    if (step === 0 && last.role !== "tool") {
+      expect(input.tools.some(tool => tool.name === "tools__list")).toBe(true);
+      return { content:"", tool_calls:[{ id:randomUUID(), name:"tools__list", args:{ name:toolName("work.task.create") } }] };
+    }
     switch (step++) {
       case 0:
-        expect(input.tools.find(tool => tool.name === toolName("work.task.create"))?.description).toContain("lumio ai-note create");
+        expect(JSON.parse(last.content).tools[0].description).toContain("lumio ai-note create");
         return call("execution.target.list", { online: true });
       case 1:
         expect(last.content).toContain("codex@server");

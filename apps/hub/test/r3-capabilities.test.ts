@@ -623,19 +623,21 @@ test("main desk fixes the real create arguments, rejects repeats and reuses the 
   model = { async complete(request) {
     const previous = request.messages.at(-1)!;
     if (++round === 1) {
-      const spec = request.tools.find(t => t.name === createName)!;
-      expect(Object.keys(spec.input_schema.properties as object)).toEqual(["title"]);
-      expect(request.tools.map(t => t.name)).not.toContain("writing__save");
-      expect(request.messages[0]!.content).toContain('work__project__create({"title"');
-      return { content: "", tool_calls: [issueCall({ title, status: "bad-secret", "private-user-key": 3 })] };
+      expect(request.tools.map(t => t.name)).toEqual(["web__search","history__recall","skill__load","tools__list","tools__invoke"]);
+      expect(request.messages[0]!.content).not.toContain('work__project__create({"title"');
+      return { content:"", tool_calls:[issueCall({skill:"desk"},"skill__load")] };
     }
     if (round === 2) {
+      expect(JSON.parse(previous.content).example).toEqual({ name:createName, args:{ title:"<project title>" } });
+      return { content: "", tool_calls: [issueCall({ name:createName, args:{ title, status: "bad-secret", "private-user-key": 3 } }, "tools__invoke")] };
+    }
+    if (round === 3) {
       expect(previous.content).not.toContain("bad-secret");
       expect(previous.content).not.toContain("private-user-key");
       expect(JSON.parse(previous.content)).toMatchObject({ attempt: 1, validation: { kind: "unknown", path: "status" }, example: { title: "<project title>" } });
       return { content: "", tool_calls: [issueCall({ name: createName, args: { title } }, "tools__invoke")] };
     }
-    if (round === 3) {
+    if (round === 4) {
       expect(WorkCommandResult.parse(JSON.parse(previous.content)).kind).toBe("project");
       return { content: "", tool_calls: [issueCall({ title })] };
     }
@@ -646,24 +648,24 @@ test("main desk fixes the real create arguments, rejects repeats and reuses the 
   const result = await client().assistantChat(input);
   expect(result.turn.status, JSON.stringify(result.turn)).toBe("done");
   expect((await client().assistantChat(input)).turn.id).toBe(result.turn.id);
-  expect(round).toBe(4);
+  expect(round).toBe(5);
   expect(hub.modules.work.projects().filter(p => p.title === title)).toHaveLength(1);
   const url = "/v2/desk/context-inspector?conversation=" + conversation;
   const legacy = await checked(url, ContextInspectorResponse);
   expect(legacy.entries.some(e => e.activity)).toBe(false);
   const { entries } = await checked(url + "&activity=1", ContextInspectorResponse);
   expect(entries.filter(e => e.activity)).toHaveLength(1);
-  const calls = entries[0]!.activity!;
+  const calls = entries[0]!.activity!.filter(c => c.name !== "skill__load");
   expect(calls.map(c => c.name)).toEqual([createName, createName, createName]);
   expect(calls.map(c => c.status)).toEqual(["failed", "succeeded", "failed"]);
-  const stored = hub.modules.assistantStore.calls(result.turn.id);
+  const stored = hub.modules.assistantStore.calls(result.turn.id).filter(c => c.name !== "skill__load");
   const path = "/v2/assistant/conversations/" + conversation + "/presentations";
   const receipt = { tool: stored[1]!.id, turn: result.turn.id, client: requestId(), outcome: "presented" };
   expect((await api(path, { ...receipt, tool: stored[0]!.id })).status).toBe(409);
   expect((await api(path, { ...receipt, turn: "turn_00000000000000000000000001" })).status).toBe(409);
   expect((await api(path, receipt)).status).toBe(200);
   const updated = await checked(url + "&activity=1", ContextInspectorResponse);
-  expect(updated.entries[0]!.activity![1]?.presentations).toEqual(["presented"]);
+  expect(updated.entries[0]!.activity!.filter(c => c.name !== "skill__load")[1]?.presentations).toEqual(["presented"]);
   expect(calls[0]?.validation).toEqual({ attempt: 1, kind: "unknown", path: "status" });
   expect(JSON.stringify(calls)).not.toContain("private-user-key");
   expect(JSON.stringify(calls)).not.toContain(title);

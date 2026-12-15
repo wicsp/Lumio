@@ -324,3 +324,90 @@ test("a tool step crossing midnight keeps the date until the next utterance", as
   expect(inputs.map(i => data(i).current_date)).toEqual(["2026-11-13","2026-11-13","2026-11-14"]);
   expect(inputs[1]!.messages[0]).toEqual(inputs[0]!.messages[0]!);
 });
+
+const fixedNames = ["web__search","history__recall","skill__load","tools__list","tools__invoke"];
+const prefix = (input: AssistantModelRequest) => input.messages[0]!.content.split("\n").slice(0, -1).join("\n");
+
+test("stable protocol keeps schemas and instructions fixed from first use to desk, clock and daily recall", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    const last = input.messages.at(-1)!;
+    if (last.content === "读这篇论文") return call("skill__load", { skill: "read" });
+    if (last.content === "现在几点？") return call("tools__invoke", { name: "time__now", args: {} });
+    return reply("done");
+  } });
+  f.context.skillMode = "stable";
+  const scene = () => ({ desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] });
+  for (const text of ["今天深圳天气怎么样？","明天呢","今天我们聊过什么？","读这篇论文","现在几点？","新建项目","把这两篇导入"]) {
+    expect((await f.chat(text, note, [note], scene())).turn.status).toBe("done");
+  }
+  expect(inputs[0]!.tools.map(t => t.name)).toEqual(fixedNames);
+  for (const input of inputs) {
+    expect(input.tools).toEqual(inputs[0]!.tools);
+    expect(prefix(input)).toBe(prefix(inputs[0]!));
+    expect(prefix(input)).not.toContain("Label each paper");
+  }
+  expect(inputs[4]!.messages.at(-1)!.content).toContain("Label each paper");
+  expect(inputs[6]!.messages.at(-1)!.content).toContain("now_utc");
+  expect(inputs[4]!.messages[0]).toEqual(inputs[3]!.messages[0]!);
+});
+
+test("daily recall covers older questions, excludes the desk, preserves parallel results and rechecks visibility", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    if (input.messages.at(-1)!.content === "今天我们聊过什么？") return { content: "", tool_calls:
+      ["algae", "starfruit", "outside"].map((query,i) => ({ name:"history__recall", args:{query}, id:"parallel-"+i })) };
+    if (input.messages.at(-1)!.role === "tool" && input.messages.at(-2)!.role === "tool") {
+      f.hidden.add(note.id);
+      return call("history__recall", { day: "2026-11-13" });
+    }
+    return reply("fixture");
+  } });
+  f.context.skillMode = "stable";
+  f.context.workbench!.deskContext = async () => ({ desk_brief: "PASSIVE_DESK" });
+  const scene = () => ({ desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] });
+  await f.chat("outside", task, [], scene());
+  f.advance(86400_000);
+  await f.chat("algae", note, [], scene());
+  await f.chat("starfruit", task, [], scene());
+  for (let i = 0; i < 5; i++) await f.chat("later " + i, task, [], scene());
+  const result = await f.chat("今天我们聊过什么？", task, [], scene());
+  expect(result.turn.status).toBe("done");
+  const [start, parallel, final] = inputs.slice(-3) as [AssistantModelRequest, AssistantModelRequest, AssistantModelRequest];
+  expect(start.messages.map(m => m.role)).toEqual(["system","user"]);
+  expect(data(start).recall.entries).toHaveLength(7);
+  expect(JSON.stringify(start)).not.toMatch(/PASSIVE_DESK|outside|Synthetic task/);
+  expect(parallel.messages[0]).toEqual(start.messages[0]!);
+  const evidence = (input: AssistantModelRequest) => input.messages.filter(m => m.role === "tool").map(m =>
+    JSON.parse(m.content).entries.map((e:{question:string}) => e.question));
+  expect(evidence(parallel)).toEqual([["algae"],["starfruit"],[]]);
+  expect(evidence(final)).toEqual([[],["starfruit"],[],[]]);
+  expect(data(final).recall.entries).toHaveLength(6);
+  expect(JSON.stringify(result.messages.filter(m => m.role === "tool"))).not.toContain("starfruit");
+});
+
+test("daily indices page chronologically and preserve incomplete attempts without drafts", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(AssistantModelRequest.parse(input));
+    const last = input.messages.at(-1)!;
+    if (last.content === "attempt") throw Error("synthetic interruption");
+    if (last.content === "今天我们聊过什么？") return call("history__recall", { day:"2026-11-13", page:1 });
+    return reply("done");
+  } });
+  f.context.skillMode = "stable";
+  f.context.contextWindow = 8192;
+  const scene = { desk: "free", revision: 1, timezone: "Asia/Singapore", captured_at: f.context.now().toISOString(), displayed: [] };
+  await f.chat("attempt", task, [], scene);
+  for (let i = 1; i <= 9; i++) await f.chat("entry "+i, task, [], scene);
+  await f.chat("今天我们聊过什么？", task, [], scene);
+  const index = data(inputs.at(-2)!).recall;
+  expect(index.next_page).toBe(1);
+  expect(index.entries[0]).toMatchObject({ question:"attempt", status:"failed" });
+  expect(index.entries[0].reply).toBeUndefined();
+  const next = JSON.parse(inputs.at(-1)!.messages.at(-1)!.content);
+  expect(next.entries.map((e:{question:string}) => e.question)).toEqual(["entry 8","entry 9"]);
+  expect(next.next_page).toBeUndefined();
+});

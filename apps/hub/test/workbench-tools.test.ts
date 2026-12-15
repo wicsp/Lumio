@@ -137,8 +137,14 @@ test("only the main chat receives workbench tools and an in-flight retry receive
       expect(names).toEqual([...CAPABILITIES.map(capability => toolName(capability.name)), "web__search"]);
       return call(tool("ui.clear"));
     }
-    if (input.messages.at(-1)?.role === "tool") return done;
-    expect(names.filter(name => actionNames.includes(name))).toEqual(actionNames);
+    if (input.messages.at(-1)?.role === "tool") {
+      const data = JSON.parse(input.messages.at(-1)!.content);
+      if (!data.tools) return done;
+      expect(data.tools.map((t: {name:string}) => t.name).filter((n:string) => actionNames.includes(n))).toEqual(actionNames);
+    } else {
+      expect(names).toContain("tools__list");
+      return call({ id: randomUUID(), name:"tools__list", args:{ domain:"ui_extra" } });
+    }
     entered.resolve();
     await resume.promise;
     return call(tool("ui.navigate", { section: "work", target: { ...project, label: "Model supplied label" } }),
@@ -266,7 +272,7 @@ test("model reload and conversation deletion reach the main chat", async () => {
   try {
     const main = f.seed();
     f.hub.modules.assistant.setModel({ complete(input, { signal }) {
-      expect(input.tools.map(spec => spec.name)).toContain(toolName("ui.clear"));
+      expect(input.tools.map(spec => spec.name)).toContain("tools__invoke");
       entered.resolve();
       return new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
     } });
