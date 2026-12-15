@@ -186,7 +186,7 @@ export class NoteMemory {
       !this.modules.assistantMain.isMain(owner, input.message.conversation)
     )
       return;
-    const scope = focus?.scene?.desk && focus.scene.desk !== "free" ? focus.scene.desk : (focus?.primary?.id ?? "free");
+    const scope = focus?.scene?.desk && focus.scene.desk.startsWith("prj_") ? focus.scene.desk : (focus?.primary?.id ?? "free");
     const previous = this.db
       .query<Job, [string, string, string]>("SELECT * FROM note_memory_jobs WHERE root=? AND owner=? AND scope=?")
       .get(this.root, owner, scope);
@@ -295,7 +295,10 @@ export class NoteMemory {
     let draft: Draft;
     if (job.plan) draft = JSON.parse(job.plan);
     else {
-      if (containsSensitiveText(JSON.stringify({ exchanges, candidates }))) {
+      // Scan text that can contain secrets. A server-generated SHA-256 revision
+      // can contain a valid Luhn substring and suppress every later update.
+      if (exchanges.some(e=>containsSensitiveText(e.user)||containsSensitiveText(e.answer??"")) ||
+          candidates.some(c=>containsSensitiveText(c.title)||containsSensitiveText(c.body))) {
         done();
         return;
       }

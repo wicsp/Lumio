@@ -617,7 +617,7 @@ const openMain = async () => (await checked("/v2/assistant/main", AssistantMain,
 
 test("main desk fixes the real create arguments, rejects repeats and reuses the turn receipt on reconnect", async () => {
   const conversation = await openMain();
-  const input = { conversation, request_id: requestId(), message: "请新建一个项目，长上下文与有效记忆" };
+  const input = { conversation, request_id: requestId(), message: "请新建一个持久工程项目，长上下文与有效记忆" };
   const title = "Synthetic project";
   let round = 0;
   model = { async complete(request) {
@@ -628,7 +628,8 @@ test("main desk fixes the real create arguments, rejects repeats and reuses the 
       return { content:"", tool_calls:[issueCall({skill:"desk"},"skill__load")] };
     }
     if (round === 2) {
-      expect(JSON.parse(previous.content).example).toEqual({ name:createName, args:{ title:"<project title>" } });
+      expect(JSON.parse(previous.content).example).toEqual({name:"topic__manage",args:{op:"open",title:"<topic title>"}});
+      expect(JSON.parse(previous.content).names).toContain(createName);
       return { content: "", tool_calls: [issueCall({ name:createName, args:{ title, status: "bad-secret", "private-user-key": 3 } }, "tools__invoke")] };
     }
     if (round === 3) {

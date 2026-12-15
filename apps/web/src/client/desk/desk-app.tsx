@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
+import { TopicCard, TopicDialog } from "./topic-panel.tsx";
+import type { DeskState, DeskTopic, TopicAction, Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
 import { Settings } from "lucide-react";
 import type { Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
@@ -61,6 +62,9 @@ export function PaperDeskApp({
 
   const hubKey = typeof location !== "undefined" ? location.origin : "local";
   const persisted = useMemo(() => loadPersistedDesks(hubKey), [hubKey]);
+  const [topics, setTopics] = useState<DeskTopic[]>([]);
+  const [topicDialog, setTopicDialog] = useState(false);
+  const [modern, setModern] = useState(false);
   const [deskPapers, setDeskPapers] = useState<Record<string, PaperRef[]>>(() => persisted.desks);
   const [activeDeskId, setActiveDeskId] = useState<string>(() => persisted.activeDeskId ?? "");
   const [rightSheets, setRightSheets] = useState<Record<string, RightSheetPayload | undefined>>({});
@@ -95,7 +99,21 @@ export function PaperDeskApp({
   const projectRead = useRef(0);
   const blockArrival = useRef(false);
   const openedProject = useRef(false);
-  blockArrival.current = overviewOpen || cmdOpen || trayOpen || settingsOpen;
+  blockArrival.current = topicDialog || overviewOpen || cmdOpen || trayOpen || settingsOpen;
+  const receive = useCallback((remote: DeskState, follow: boolean) => {
+    if (session.signal.aborted || remote.revision < hubRevisionRef.current) return;
+    if (remote.revision > hubRevisionRef.current) {
+      hubRevisionRef.current = remote.revision;
+      hubUpdatedRef.current = remote.updated;
+      skipNextHubSaveRef.current = true;
+      setTopics(remote.topics ?? []);
+      setDeskPapers(remote.desks);
+      const open = new Set(remote.topics?.map(t => t.id));
+      setActiveDeskId(old => old.startsWith("desk_") && !open.has(old) ? "free" : old);
+      setRightSheets(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !id.startsWith("desk_") || open.has(id))));
+    }
+    if (follow && remote.active_desk && !dirty.size) setActiveDeskId(remote.active_desk);
+  }, [session, dirty]);
   const refresh = useCallback(
     (sources?: readonly LiveSource[]) => {
       if (sources) live.invalidate(sources);
@@ -106,7 +124,7 @@ export function PaperDeskApp({
       });
       const generation = ++projectRead.current;
       void session.client.workProjects().then(list => {
-        if (!session.signal.aborted && generation === projectRead.current) setProjects(list.filter(p => p.status !== "done"));
+        if (!session.signal.aborted && generation === projectRead.current) setProjects(list.filter(p => session.client.supportsTopics() || p.status !== "done"));
       }).catch(() => {});
       void session.client.jobs().then(list => {
         if (!session.signal.aborted) setJobs(list);
@@ -115,12 +133,9 @@ export function PaperDeskApp({
         if (session.signal.aborted) return;
         const firstSync = !hubHydratedRef.current;
         hubHydratedRef.current = true;
+        setModern(session.client.supportsTopics());
         if (remote.revision > hubRevisionRef.current) {
-          hubRevisionRef.current = remote.revision;
-          hubUpdatedRef.current = remote.updated;
-          skipNextHubSaveRef.current = true;
-          setDeskPapers(remote.desks);
-          if (firstSync && !openedProject.current && remote.active_desk) setActiveDeskId(remote.active_desk);
+          receive(remote, firstSync && !openedProject.current);
         } else if (firstSync && remote.revision === 0 && Object.keys(deskPapers).length > 0) {
           void session.client.saveDeskState({
             ...(activeDeskId ? { active_desk: activeDeskId } : {}),
@@ -140,7 +155,7 @@ export function PaperDeskApp({
         }
       }).catch(() => {});
     },
-    [live, session],
+    [live, session, receive],
   );
 
   useEffect(() => {
@@ -160,10 +175,13 @@ export function PaperDeskApp({
     document.title = t("{0} · Lumio", t("Paper desk"));
   }, []);
 
-  // Build ordered list of Desks: Active Projects (defaulting to Home paper) + Free Desk
+  // Old projects remain accessible without populating the desk switcher.
   const desks: DeskModel[] = useMemo(() => {
-    const list: DeskModel[] = [];
+    const list: DeskModel[] = topics.map(topic => ({
+      id:topic.id, topic, name:topic.title, primaryDocs:deskPapers[topic.id] ?? [],
+    }));
     for (const project of projects) {
+      if (modern && project.id !== activeDeskId) continue;
       const saved = deskPapers[project.id];
       const defaultHome: PaperRef[] = [{ kind: "home", id: project.id, title: `${project.title} · 主页` }];
       list.push({
@@ -180,44 +198,68 @@ export function PaperDeskApp({
       primaryDocs: freeDocs,
     });
     return list;
-  }, [projects, deskPapers, recentNotes]);
+  }, [topics, modern, activeDeskId, projects, deskPapers, recentNotes]);
 
   const runningJobCount = useMemo(
     () => jobs.filter(j => j.status === "running" || j.status === "queued").length,
     [jobs],
   );
 
-  const activeDeskIdx = activeDeskId ? Math.max(0, desks.findIndex(d => d.id === activeDeskId)) : 0;
+  const activeDeskIdx = Math.max(0, desks.findIndex(d => d.id === (activeDeskId || (modern ? "free" : desks[0]?.id))));
   const activeDesk = desks[activeDeskIdx] ?? desks[0]!;
 
+  const saving = useRef<Promise<void> | undefined>(undefined);
+  const pendingLayout = useRef<(() => Promise<void>) | undefined>(undefined);
   useEffect(() => {
     savePersistedDesks(hubKey, { version: 1, activeDeskId: activeDesk.id, desks: deskPapers });
-    if (!hubHydratedRef.current) return;
+    if (!hubHydratedRef.current || (activeDeskId.startsWith("prj_") && activeDeskId!==activeDesk.id)) return;
     if (skipNextHubSaveRef.current) {
       skipNextHubSaveRef.current = false;
       return;
     }
-    const timer = window.setTimeout(() => {
-      void session.client
-        .saveDeskState({ active_desk: activeDesk.id, desks: deskPapers, expected_revision: hubRevisionRef.current })
-        .then(saved => {
-          hubRevisionRef.current = saved.revision;
-          if (saved.updated) hubUpdatedRef.current = saved.updated;
-        })
-        .catch(() => {
-          // On conflict (another device wrote a newer revision), refresh remote state cleanly.
-          void session.client.deskState().then(remote => {
-            if (remote.revision > hubRevisionRef.current) {
-              hubRevisionRef.current = remote.revision;
-              hubUpdatedRef.current = remote.updated;
-              skipNextHubSaveRef.current = true;
-              setDeskPapers(remote.desks);
-            }
-          }).catch(() => {});
-        });
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [hubKey, activeDesk.id, deskPapers, session]);
+    const flush = async () => {
+      if (saving.current) await saving.current;
+      if (pendingLayout.current !== flush) return;
+      pendingLayout.current = undefined;
+      const write = session.client.saveDeskState({
+        active_desk: activeDesk.id, desks: deskPapers, expected_revision: hubRevisionRef.current,
+      }).then(saved => {
+        if (saved.revision <= hubRevisionRef.current) return;
+        hubRevisionRef.current = saved.revision;
+        hubUpdatedRef.current = saved.updated;
+      }).catch(async () => { receive(await session.client.deskState(), false); });
+      saving.current = write;
+      try { await write; } finally { saving.current = undefined; }
+    };
+    pendingLayout.current = flush;
+    const timer = window.setTimeout(() => { void flush().catch(() => setCue("布局尚未同步")); }, 500);
+    return () => {
+      window.clearTimeout(timer);
+      if (pendingLayout.current === flush) pendingLayout.current = undefined;
+    };
+  }, [hubKey, activeDesk.id, deskPapers, session, receive]);
+
+  async function changeTopic(action: TopicAction) {
+    if (dirty.size && (action.op === "open" || action.op === "close" || action.op === "home"))
+      throw Error("请先保存正在编辑的内容");
+    await pendingLayout.current?.();
+    await saving.current;
+    try {
+      const state = await session.client.topicCommand({
+        request_id: newRequestId("topic"), expected_revision:hubRevisionRef.current, action,
+      });
+      receive(state, action.op === "open" || action.op === "close");
+      if (action.op === "home") {
+        setActivePrimaryByDesk(prev => ({ ...prev, [action.id]: paperKey({kind:"note",id:action.home}) }));
+        setRightSheets(prev => ({ ...prev, [action.id]: undefined }));
+        stripRefs.current[action.id]?.scrollTo({ left: 0 });
+      }
+      setTopicDialog(false);
+    } catch (error) {
+      refresh();
+      throw error;
+    }
+  }
 
   // Helper to scroll a desk strip cleanly to a pane index
   const scrollDeskToIndex = useCallback((deskId: string, roles: readonly PaneRole[], targetIdx: number, smooth = true) => {
@@ -523,7 +565,10 @@ export function PaperDeskApp({
       )}
 
       {/* Top-Center Floating Translucent HUD Capsule */}
+      {topicDialog && <TopicDialog current={activePrimaryPaper} projects={projects} tasks={tasks} session={session}
+        change={changeTopic} dismiss={() => setTopicDialog(false)} legacy={id => { setTopicDialog(false); setActiveDeskId(id); }} />}
       <div className="pd-top-center">
+        {modern && <button type="button" className="pd-hud-pill" onClick={() => setTopicDialog(true)}>＋ 主题</button>}
         <button
           type="button"
           onClick={() => { setCmdOpen(true); setTrayOpen(false); setSettingsOpen(false); }}
@@ -656,11 +701,20 @@ export function PaperDeskApp({
                             <span className="pd-spine-dot" />
                           </button>
                           <div className="pd-pane-content">
-                            <SummarySheet
+                            {desk.topic ? <TopicCard topic={desk.topic} papers={desk.primaryDocs} session={session}
+                              tasks={tasks} change={changeTopic} refresh={() => refresh(["tasks", "notices"])}
+                              open={paper => addPrimary(desk.id,paper)}
+                              showTask={paper => {
+                                const afterId = activePrimaryKey ?? "summary";
+                                openRightSheet(desk.id,afterId,{kind:"ref",paper,sourceTitle:desk.name,afterPrimaryId:afterId});
+                              }}
+                              version={JSON.stringify([desk.topic,desk.primaryDocs, tasks.map(t => [t.id,t.revision]), jobs.map(j => [j.spec.id,j.status])])}
+                            /> : <SummarySheet
                               desk={desk}
                               deskIndex={dIdx}
                               tasks={tasks}
-                              runningJobCount={runningJobCount}
+                              runningJobCount={jobs.filter(j => (j.status==="running"||j.status==="queued") &&
+                                (j.project ?? tasks.find(t=>t.id===j.spec.source?.task)?.project ?? "free")===desk.id).length}
                               briefVersion={JSON.stringify([desk.project?.revision, desk.primaryDocs,
                                 tasks.filter(task => (task.project ?? "free") === desk.id).map(task => [task.id, task.revision]),
                                 jobs.map(job => [job.spec.id, job.status])])}
@@ -689,7 +743,7 @@ export function PaperDeskApp({
                               onOpenCmd={() => setCmdOpen(true)}
                               onRefresh={() => refresh(["tasks", "notices"])}
                               onSpeak={setCue}
-                            />
+                            />}
                           </div>
                         </article>
                       );
@@ -997,7 +1051,7 @@ export function PaperDeskApp({
         onClearCue={() => setCue("")}
         onConversationReady={setConversationId}
         onLiveChange={setLiveChat}
-        onChatUpdated={() => setChatVersion(v => v + 1)}
+        onChatUpdated={() => {setChatVersion(v => v + 1);refresh(["tasks","notices"]);}}
         onExpandChat={() => {
           const afterId = activePrimaryKey ?? "summary";
           openRightSheet(activeDesk.id, afterId, { kind: "chat", afterPrimaryId: afterId });
@@ -1015,8 +1069,11 @@ export function PaperDeskApp({
           requestAnimationFrame(() => scrollDeskToIndex(project.id, ["summary", "primary"], 1, false));
           return true;
         }}
+        onTopicUpdated={follow => {
+          void session.client.deskState().then(state => receive(state, follow && !blockArrival.current)).catch(() => refresh());
+        }}
         onDeskPlace={({ desk: targetDeskId, slot, paper, note }) => {
-          const destDeskId = targetDeskId && desks.some(d => d.id === targetDeskId) ? targetDeskId : activeDesk.id;
+          const destDeskId = targetDeskId ?? activeDesk.id;
           if (destDeskId !== activeDesk.id) return;
           if (slot === "primary") {
             addPrimary(destDeskId, paper);

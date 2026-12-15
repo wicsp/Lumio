@@ -37,6 +37,7 @@ export function WhisperBar({
   onExpandChat,
   onPullRef,
   onDeskPlace,
+  onTopicUpdated,
   onProjectCreated,
   onRefresh,
 }: {
@@ -57,6 +58,7 @@ export function WhisperBar({
   onChatUpdated(): void;
   onExpandChat(): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
+  onTopicUpdated(follow: boolean): void;
   onDeskPlace?(action: { desk?: string; slot: "primary" | "reference"; paper: PaperRef; note?: string }): void;
   onProjectCreated(project: WorkProject): boolean;
   onRefresh(): void;
@@ -156,6 +158,7 @@ export function WhisperBar({
     onLiveChange({ question: message, text: "" });
     let acc = "";
     let terminal = false;
+    let topicChanged = false;
     let project: WorkProject | undefined;
     let searched = false;
     let original = false;
@@ -190,6 +193,7 @@ export function WhisperBar({
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
           if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
+          if (!retry && ev.turn === ev.tool.turn && ev.tool.name === "topic__manage") topicChanged = true;
           if (!retry && ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
         } else if (ev.type === "token") {
           acc += ev.delta;
@@ -260,6 +264,7 @@ export function WhisperBar({
       onLiveChange(undefined);
       setBusy(false);
       streamRef.current = null;
+      if (topicChanged) onTopicUpdated(currentLocation.current === locationKey && document.visibilityState === "visible");
       onChatUpdated();
     }
   }

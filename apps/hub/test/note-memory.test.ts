@@ -1,3 +1,4 @@
+import { WorkCommandResult, RetentionInventory, DeskState, DeskBrief, TopicCommand } from "@lumio/schema";
 import { test, expect } from "bun:test";
 import { backupBusiness, restoreBusiness, VersionStore } from "@lumio/storage";
 import { Database } from "bun:sqlite";
@@ -112,7 +113,9 @@ async function fixture(plan: (() => Promise<Calls>)[] = []) {
     },
     async chat(message: string) {
       now += 1000;
-      expect((await call("assistant/chat", { conversation: main, message, request_id: randomUUID() })).status).toBe(200);
+      expect((await call("assistant/chat", { conversation: main, message, request_id: randomUUID() })).status).toBe(
+        200,
+      );
     },
     async catalog() {
       return MemoryCatalog.parse(await (await call("assistant/note-memory")).json());
@@ -222,7 +225,19 @@ test("idle organizer survives restart, honors corrections, original evidence, pr
     f.advance();
     await f.chat("continue quartz");
     expect(f.requests.at(-1)?.messages[0]?.content).not.toContain("old conclusion");
-    expect((await f.call("assistant/note-memory", { mode:"always", priority:90, locked:true, resources:[], topics:[], note, revision:(await f.doc(note)).revision })).ok).toBe(true);
+    expect(
+      (
+        await f.call("assistant/note-memory", {
+          mode: "always",
+          priority: 90,
+          locked: true,
+          resources: [],
+          topics: [],
+          note,
+          revision: (await f.doc(note)).revision,
+        })
+      ).ok,
+    ).toBe(true);
     await f.edit(note, "corrected conclusion");
     await f.chat("quartz now");
     expect(f.requests.at(-1)?.messages[0]?.content).not.toContain("old conclusion");
@@ -318,7 +333,7 @@ test("assistant pin quota, private exclusions and no automatic expansion of an a
     await f.chat("do not save this");
     await f.drain();
     expect(f.requests.at(-1)?.messages[0]?.content).toContain("requests not to remember");
-    f.draft({ mode:"always", topics:["quartz"], title:"Rejected", body:"Must not be saved" });
+    f.draft({ mode: "always", topics: ["quartz"], title: "Rejected", body: "Must not be saved" });
     await f.chat("sk-" + "x".repeat(31));
     await f.drain();
     expect((await f.catalog()).rules.length).toBe(4);
@@ -399,11 +414,21 @@ test("shared writing requires a fresh read, links three real passages, attribute
       Promise.resolve([
         {
           name: "writing__save",
-          args: { op: "create", kind: "decision", title: "Working theory", sources: [id], text: "Both can work together." },
+          args: {
+            op: "create",
+            kind: "decision",
+            title: "Working theory",
+            sources: [id],
+            text: "Both can work together.",
+          },
         },
       ]);
     plan.push(read, save);
-    const input = { request_id: randomUUID(), conversation: f.main, message: "先记下是个猜想，明天下午三点提醒我验证。" };
+    const input = {
+      request_id: randomUUID(),
+      conversation: f.main,
+      message: "先记下是个猜想，明天下午三点提醒我验证。",
+    };
     for (let n = 0; n < 2; n++) expect((await f.call("assistant/chat", input)).status).toBe(200);
     const progress = async () => InputProgress.parse(await (await f.call("desk/inputs")).json());
     const first = (await progress())[0]!;
@@ -532,7 +557,155 @@ test("material slots keep owner-only originals, isolate failures and deduplicate
     expect(InputItem.parse(await (await f.call(path, txt)).json()).capture).toBe(one.capture);
     const inputs = InputProgress.parse(await (await f.call("desk/inputs")).json());
     expect(inputs[0]!.items).toHaveLength(2);
+    // Simulate the conversation cascade. Only a submitted material survives.
+    f.hub.store.db.query("DELETE FROM desk_files WHERE owner=? AND request=?").run(f.actor.id, request_id);
+    expect((await f.call(get)).status).toBe(403);
+    const saved = get.replace("index=0", "index=1");
+    expect(DeskFile.parse(await (await f.call(saved)).json())).toEqual(txt);
+    expect((await f.call(saved, undefined, f.other)).status).toBe(403);
     expect(await (await f.call("desk/inputs", undefined, f.other)).json()).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("temporary desks share notes without owning them and cannot be resurrected by stale clients", async () => {
+  const f = await fixture();
+  try {
+    const send = (action: unknown, expected_revision: number, request_id = randomUUID()) =>
+      f.call("desk?topics=command", TopicCommand.parse({ action, expected_revision, request_id }), undefined, "PUT");
+    const request = randomUUID();
+    const open = { op: "open", title: "Doctoral research", scope: "milestones" };
+    const first = DeskState.parse(await (await send(open, 0, request)).json());
+    const topic = first.topics![0]!;
+    expect(first.active_desk).toBe(topic.id);
+    expect((await f.doc(topic.home)).document.body.trim()).toBe("");
+    expect(f.hub.modules.work.projects()).toHaveLength(0);
+    expect((await f.call("desk")).headers.get("X-Lumio-Topics")).toBe("1");
+    expect(DeskState.parse(await (await f.call("desk")).json()).topics).toBeUndefined();
+    expect((await f.call("desk/brief?desk=" + topic.id, undefined, f.other)).status).toBe(403);
+    const second = DeskState.parse(
+      await (await send({ op: "open", home: topic.home, title: "Experiment" }, first.revision)).json(),
+    );
+    const experiment = second.topics![1]!;
+    const brief = DeskBrief.parse(await (await f.call("desk/brief?desk=" + experiment.id)).json());
+    expect(brief.signals).toEqual([]);
+    expect((await send({ op: "close", id: topic.id }, first.revision)).status).toBe(409);
+    const state = DeskState.parse(await (await send({ op: "close", id: topic.id }, second.revision)).json());
+    expect(state.topics).toEqual([experiment]);
+    expect(
+      (await f.call("desk?topics=1", { desks: first.desks, expected_revision: state.revision }, undefined, "PUT"))
+        .status,
+    ).toBe(409);
+    await f.restart();
+    const replay = DeskState.parse(await (await send(open, 0, request)).json());
+    expect(replay.topics).toEqual([experiment]);
+    expect(replay.desks[topic.id]).toBeUndefined();
+    expect((await f.doc(topic.home)).document.note.title).toBe(open.title);
+  } finally {
+    await f.close();
+  }
+});
+test("the main assistant opens a topic via the desk method and writes an ordinary sourced note", async () => {
+  const f = await fixture([
+    async () => [{ name: "skill__load", args: { skill: "desk" } }],
+    async () => [{ name: "tools__invoke", args: { name: "topic__manage", args: { op: "open", title: "Quartz" } } }],
+  ]);
+  try {
+    await f.chat("Open a new desk for quartz");
+    const state = DeskState.parse(await (await f.call("desk?topics=1")).json());
+    expect(state.topics?.[0]?.title).toBe("Quartz");
+    expect((await f.page(state.topics![0]!.home)).versions[0]?.writer).toBe("ai");
+  } finally {
+    await f.close();
+  }
+});
+
+test("human corrections survive a later edit and stale evidence previews fail closed", async () => {
+  const f = await fixture();
+  try {
+    await f.edit(id, "context\nA causes B\nnext");
+    await f.edit(id, "context\nA does not cause B\nnext");
+    const read = async () =>
+      VersionPage.parse(await (await f.call("knowledge/versions?view=evidence&note=" + id)).json());
+    const change = (await read()).versions[0]!;
+    expect(change.contribution).toMatchObject({
+      before: "A causes B",
+      after: "A does not cause B",
+      prefix: "context",
+      suffix: "next",
+    });
+    expect((await f.page(id)).versions[0]?.contribution).toBeUndefined();
+    const basis = await f.hub.modules.revisions!.writingEvidence(id, f.hub.store.recoveryIdentity(f.actor.id));
+    expect(JSON.stringify(basis)).toContain("A does not cause B");
+    const preview = await f.command({ op: "preview", seq: change.seq, evidence: true });
+    expect(preview.items[0]?.evidence_hash).toBeTruthy();
+    expect(f.requests.at(-1)?.messages.at(-1)?.content).toContain("A does not cause B");
+    await f.edit(id, "context\nnext");
+    expect((await read()).versions[0]?.contribution?.after).toBe("");
+    expect(
+      (
+        await f.call("knowledge/revision-commands", {
+          op: "apply",
+          request_id: randomUUID(),
+          basis: change.seq,
+          evidence_hash: preview.items[0]!.evidence_hash,
+          changes: [{ note: id, revision: (await f.doc(id)).revision, title: "edited", body: "stale" }],
+        })
+      ).status,
+    ).toBe(409);
+    const cost = RetentionInventory.parse(await (await f.call("knowledge/versions?view=inventory")).json());
+    expect(cost.human).toBeGreaterThanOrEqual(3);
+    expect(cost.duplicate_bytes).toBeGreaterThan(0);
+    expect(
+      RetentionInventory.parse(await (await f.call("knowledge/versions?view=inventory", undefined, f.other)).json())
+        .versions,
+    ).toBe(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a task can appear at multiple scales without a project, attention is temporary and does not mutate it", async () => {
+  const f = await fixture();
+  try {
+    const send = async (action: unknown, expected_revision: number) =>
+      DeskState.parse(
+        await (
+          await f.call("desk?topics=command", { request_id: randomUUID(), action, expected_revision }, undefined, "PUT")
+        ).json(),
+      );
+    const task = async (args: object) => {
+      const result = WorkCommandResult.parse(
+        await (
+          await f.call("work/commands", { request_id: randomUUID(), operation: { op: "work.task.create", args } })
+        ).json(),
+      );
+      if (result.kind !== "task") throw Error("task");
+      return result.task;
+    };
+    const dep = await task({ title: "Prepare samples" });
+    const experiment = await task({
+      title: "Control evidence position",
+      dependencies: [dep.id],
+      references: [{ module: "knowledge", id }],
+    });
+    const other = await task({ title: "Unrelated" });
+    const open = { op: "open", title: "Thesis", home: id };
+    let state = await send(open, 0);
+    const a = state.active_desk!;
+    state = await send({ ...open, title: "Experiment" }, state.revision);
+    const b = state.active_desk!;
+    const signals = async (desk: string) =>
+      DeskBrief.parse(await (await f.call("desk/brief?desk=" + desk)).json()).signals;
+    expect((await signals(a))?.map((s) => s.reason)).toEqual(["reference", "dependency"]);
+    state = await send({ op: "attention", id: b, task: experiment.id, mode: "exclude" }, state.revision);
+    state = await send({ op: "attention", id: b, task: other.id, mode: "watch" }, state.revision);
+    expect((await signals(b))?.map((s) => s.task)).toEqual([other.id]);
+    expect((await signals(a))?.map((s) => s.task)).toEqual([experiment.id, dep.id]);
+    await send({ op: "close", id: b }, state.revision);
+    expect(f.hub.modules.work.task(experiment.id).revision).toBe(experiment.revision);
+    expect(f.hub.modules.work.task(experiment.id).project).toBeUndefined();
   } finally {
     await f.close();
   }

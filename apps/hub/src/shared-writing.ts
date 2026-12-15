@@ -180,7 +180,8 @@ export function writingTools(
       const { note } = parsed.data;
       const doc = await read(note);
       reads.set(note, doc);
-      return { note: doc.document.note, body: doc.document.body, revision: doc.revision };
+      const evidence=parsed.data.evidence ? await revisions.writingEvidence(note,human).catch(()=>({unavailable:true})):undefined;
+      return { note: doc.document.note, body: doc.document.body, revision: doc.revision, ...(evidence&&{evidence}) };
     },
   });
   tools.push({

@@ -1,3 +1,5 @@
+import { TopicCommand } from "@lumio/schema";
+import { changeTopic } from "./topics.ts";
 import { RevisionCommand, MemorySetting, Id as NoteId } from "@lumio/schema";
 import { CoreError as RevisionError } from "@lumio/foundation";
 import type { Language } from "@lumio/platform";
@@ -172,9 +174,10 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       try {
         if (route.operation==="knowledge.history") {
           const params=new URL(request.url).searchParams, older=params.get("older");
+          if(params.get("view")==="inventory")return reply(modules.revisions.inventory(identity));
           if (params.has("message")) return reply(await modules.revisions.links(NoteId.parse(params.get("message")),identity));
           if (older!==null && (!Number.isSafeInteger(Number(older)) || Number(older)<1)) throw invalid();
-          return reply(await modules.revisions.page(NoteId.parse(params.get("note")),identity,older===null?undefined:Number(older)));
+          return reply(await modules.revisions.page(NoteId.parse(params.get("note")),identity,older===null?undefined:Number(older),params.get("view")==="evidence"));
         }
         if (route.operation==="knowledge.update") {
           server.timeout(request,60);
@@ -580,6 +583,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       }
       if (route.path === "/v2/desk/brief") {
         const deskId = url.searchParams.get("desk")?.trim() || "free";
+        if (deskId.startsWith("desk_")) return Response.json(await modules.topicCards.read(identity.actor.id,deskId,false),{headers:{"Cache-Control":"no-store"}});
         const inputs = briefInputs(deskId);
         const brief = readDeskBrief(modules.deskStore, identity.actor.id, deskId, inputs);
         return Response.json(brief, { headers: { "Cache-Control": "no-store" } });
@@ -612,7 +616,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
           url.searchParams.get("activity") === "1" ? turn => modules.assistantStore.inspectorActivity(turn) : undefined);
         return Response.json(inspected, { headers: { "Cache-Control": "no-store" } });
       }
-      return Response.json(modules.deskStore.get(identity.actor.id), { headers: { "X-Lumio-Desk-Scene": "1", "X-Lumio-Shared-Input":process.env.LUMIO_SHARED_INTAKE==="0"?"0":"1", "Cache-Control": "no-store" } });
+      return Response.json(modules.deskStore.get(identity.actor.id,url.searchParams.get("topics")==="1"), { headers: { "X-Lumio-Topics":"1", "X-Lumio-Desk-Scene": "1", "X-Lumio-Shared-Input":process.env.LUMIO_SHARED_INTAKE==="0"?"0":"1", "Cache-Control": "no-store" } });
     }
     if (route.operation === "desk.write") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
@@ -620,6 +624,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const parsed = DeskBriefRefreshRequest.safeParse(await json(request));
         if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
         const deskId = parsed.data.desk;
+        if (deskId.startsWith("desk_")) return Response.json(await modules.topicCards.read(identity.actor.id,deskId,true),{headers:{"Cache-Control":"no-store"}});
         const inputs = briefInputs(deskId);
         const refreshed = await generateDeskBrief(identity.actor.id, deskId, inputs, { db: store.db, ai: modules.ai });
         const latest = briefInputs(deskId);
@@ -637,9 +642,15 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         const deleted = modules.deskStore.deleteAnnotation(identity.actor.id, id);
         return Response.json({ deleted }, { headers: { "Cache-Control": "no-store" } });
       }
+      if (url.searchParams.get("topics") === "command") {
+        const command = TopicCommand.safeParse(await json(request));
+        if (!command.success) throw new HubError("INVALID",{key:"v2.invalid_assistant_request_parameters",args:[]});
+        const result = await changeTopic(modules,identity,decide,command.data,now);
+        return Response.json(result.state,{headers:{"Cache-Control":"no-store"}});
+      }
       const parsed = DeskStateUpdate.safeParse(await json(request));
       if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
-      const saved = modules.deskStore.put(identity.actor.id, parsed.data);
+      const saved = modules.deskStore.put(identity.actor.id, parsed.data, now.toISOString(),url.searchParams.get("topics")==="1");
       if (saved.conflict) throw new HubError("CONFLICT", { key: "editing.revision_conflict", args: [] });
       return Response.json(saved.state, { headers: { "Cache-Control": "no-store" } });
     }

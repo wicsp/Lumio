@@ -8,6 +8,8 @@ const projects = "work__project__list";
 
 // Examples are model arguments only. The Hub supplies the actor and request envelope.
 export const skillExamples: Record<string, Record<string, unknown>> = {
+  "execution__target__list": {online:true},
+  "topic__manage": { op:"open", title:"<topic title>" },
   [projectCreate]: { title: "<project title>" },
   [projects]: {},
   [search]: { query: "<keywords>" },
@@ -17,15 +19,19 @@ export const skillExamples: Record<string, Record<string, unknown>> = {
 
 const cards = {
   desk: {
-    guide: "Check existing projects when needed. Create only on explicit request. A research question alone needs no project. When explicitly asked to create, call work__project__create before research. Verify the returned ID. After creating, request ui__navigate with section work and the project target unless the user wants to stay. Never claim display without a presentation receipt.",
-    names: [projects, "work__project__show", projectCreate, "ui__navigate"],
+    guide: "For research open a temporary topic via topic__manage {op:open,title,scope} with an optional existing editable home note ID. Look for previous notes and discussions on resumption. A new topic creates a blank Idea. Open does not need ui__navigate. Home contains reasoning, evidence and links only. Use op scope to correct the desk focus, attention to watch/exclude a task, home to change the entry, close to remove the current desk only. Never delete a project to close a desk. Only explicitly requested persistent engineering projects use work__project__create and ui__navigate.",
+    names: ["topic__manage", projects, "work__project__show", projectCreate, "ui__navigate","ui__desk_place"],
+  },
+  dispatch: {
+    guide: "Research tasks stand alone. Cite actual inputs via references, never bind to a topic ID or automatically to its home. Inspect work__task__show, execution__target__list and relevant capability notes on each handoff. Verify data versions, authorized paths, availability, engine and demand. A path on one machine is not a copy on another. Select an explicit to (engine@runtime) per task dispatch. Respect a requested target even when offline. Transfer only authorized versioned inputs or artifact references. Report missing access. Check receipts before retrying. A dispatch proposal requires human approval.",
+    names: ["execution__target__list","execution__job__list","execution__job__show","work__task__list","work__task__show","work__task__create","work__task__dispatch"],
   },
   read: {
     guide: "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Respect the exact requested number of papers. Omit unsolicited alternatives. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued does not mean imported or read. On ambiguous references ask for the exact links instead of retrying. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
     names: [search, "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
   },
   write: {
-    guide: "Save only if asked. Read targets and sources first. Keep hypotheses distinct from quotes. Check the receipt.",
+    guide: "Save only if asked. Read targets and sources first. For rewriting use writing__read with evidence:true. Preserve later human corrections, distinguish source excerpts, quotes and hypotheses, and verify missing passages. Keep hypotheses distinct from quotes. Check the receipt.",
     names: ["writing__read", save],
   },
   recall: {
@@ -43,7 +49,7 @@ export function skillPlan(specs: readonly AssistantToolSpec[]) {
   function describe(key: Skill) {
     const card = cards[key];
     const names = card.names.filter(name => available.has(name));
-    const example = key === "desk" && available.has(projectCreate) ? projectCreate :
+    const example = key==="desk" && available.has("topic__manage") ? "topic__manage" : key === "desk" && available.has(projectCreate) ? projectCreate :
       names.find(name => skillExamples[name] && name !== projectCreate);
     return { skill: key, guide: card.guide, names,
       ...(example && { example: example + "(" + JSON.stringify(skillExamples[example]) + ")" }) };
@@ -76,7 +82,7 @@ export function onDemandPlan(specs: readonly AssistantToolSpec[]) {
     const skill = key as Skill;
     const card = cards[skill];
     const names = [...card.names, ...(skill === "read" ? [importLink] : [])].filter(name => available.has(name));
-    const name = skill === "desk" && names.includes(projectCreate) ? projectCreate :
+    const name = skill === "desk" && names.includes("topic__manage") ? "topic__manage" : skill === "desk" && names.includes(projectCreate) ? projectCreate :
       skill === "read" && names.includes(importLink) ? importLink : names.find(n => skillExamples[n]);
     const args = name === importLink ? { url: "<authorized paper URL>" } : name && skillExamples[name];
     return { skill, names, guide: card.guide, ...(args && { example: { name, args } }) };

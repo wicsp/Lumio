@@ -53,10 +53,12 @@ const utf8Bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(va
  * 人此刻在看什么。选中文字是上下文数据，**不能作为人批准任何事的证据**（ADR 0060 第 1 节、0061 第 2 节）。
  * 焦点一旦发给模型，就按实际发送的内容计入请求快照。
  */
+// A temporary surface, deliberately outside Id / ResourceRef.
+export const TopicId = z.string().regex(/^desk_[0-9A-HJKMNP-TV-Z]{26}$/);
 export const FocusSnapshot = z
   .strictObject({
     scene: z.strictObject({
-      desk: z.union([z.literal("free"), idOf("prj")]),
+      desk: z.union([z.literal("free"), idOf("prj"), TopicId]),
       revision: z.number().int().nonnegative().safe(),
       captured_at: Timestamp,
       timezone: z.string().min(1).max(80).refine(zone => {
@@ -200,7 +202,7 @@ export const WorkbenchAction = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("clear") }),
   z.strictObject({
     action: z.literal("desk_place"),
-    desk: z.string().min(1).max(120).optional().describe("目标书桌 ID（项目 ID 或 free）；缺省为当前书桌"),
+    desk: z.string().min(1).max(120).optional().describe("目标书桌 ID（临时主题、旧项目或 free）；缺省为当前书桌"),
     slot: z.enum(["primary", "reference"]).default("reference").describe("primary 摆为主纸，reference 拉到右侧临时参考"),
     target: ResourceRef,
     note: Note.optional(),
@@ -229,6 +231,28 @@ export const DeskPaperRef = z.strictObject({
 });
 export type DeskPaperRef = z.infer<typeof DeskPaperRef>;
 
+const TopicHome = z.union([idOf("idea"), idOf("pap"), idOf("src"), idOf("exp"), idOf("post")]);
+const TopicScope = z.string().trim().max(1200);
+export const OpenTopic = z.strictObject({
+  title: z.string().trim().min(1).max(180), home: TopicHome.optional(), scope: TopicScope.optional(),
+});
+export const DeskTopic = OpenTopic.extend({
+  id: TopicId, home: TopicHome, scope: TopicScope,
+  watching: z.array(idOf("task")).max(100), excluded: z.array(idOf("task")).max(100),
+});
+export type DeskTopic = z.infer<typeof DeskTopic>;
+export const TopicAction = z.discriminatedUnion("op", [
+  OpenTopic.extend({ op: z.literal("open") }),
+  z.strictObject({ op: z.literal("scope"), id: TopicId, scope: TopicScope }),
+  z.strictObject({ op: z.literal("home"), id: TopicId, home: TopicHome }),
+  z.strictObject({ op: z.literal("close"), id: TopicId }),
+  z.strictObject({ op: z.literal("attention"), id: TopicId, task: idOf("task"), mode:z.enum(["watch","exclude","auto"]) }),
+]);
+export type TopicAction = z.infer<typeof TopicAction>;
+export const TopicCommand = z.strictObject({
+  request_id: RequestId, expected_revision: z.number().int().nonnegative().safe(), action: TopicAction,
+});
+export type TopicCommand = z.infer<typeof TopicCommand>;
 export const DeskStateUpdate = z.strictObject({
   active_desk: z.string().min(1).max(120).optional(),
   desks: z.record(z.string().min(1).max(120), z.array(DeskPaperRef).max(DESK_MAX_PRIMARY_PAPERS)),
@@ -237,6 +261,7 @@ export const DeskStateUpdate = z.strictObject({
 export type DeskStateUpdate = z.infer<typeof DeskStateUpdate>;
 
 export const DeskState = z.strictObject({
+  topics: z.array(DeskTopic).optional(),
   active_desk: z.string().min(1).max(120).optional(),
   desks: z.record(z.string().min(1).max(120), z.array(DeskPaperRef).max(DESK_MAX_PRIMARY_PAPERS)),
   revision: z.number().int().nonnegative().default(0),
@@ -246,7 +271,15 @@ export type DeskState = z.infer<typeof DeskState>;
 
 // ───────────────────────── L2 桌面工作记忆与上下文透视（ADR 0105） ─────────────────────────
 
+export const TopicSignal = z.strictObject({
+  task: idOf("task"), reason: z.enum(["watch","reference","material","dependency","model","discussion"]),
+  via: Id.optional(), explanation: z.string().max(250).optional(),
+  runs: z.array(z.strictObject({id:idOf("job"), status:z.string().max(64)})).max(6),
+});
+export type TopicSignal = z.infer<typeof TopicSignal>;
 export const DeskBrief = z.strictObject({
+  signals: z.array(TopicSignal).max(200).optional(),
+  partial: z.boolean().optional(),
   desk_id: z.string().min(1).max(120),
   summary: z.string().min(1).max(600),
   recent_changes: z.string().max(600),

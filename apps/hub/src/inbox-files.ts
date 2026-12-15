@@ -93,6 +93,7 @@ export class InboxFiles {
         existing.frontmatter.extractor === input.extractor && existing.frontmatter.captured === input.captured) {
       // The original was already published before an interruption.
     } else if (capture.original) {
+      if(previous)this.versions?.protectOriginal(input.of,plan.original,previous.toString(),capture.owner);
       await writeOriginal(this.vault, input, capture.original);
     } else {
       const created = await writeOriginal(this.vault, input);

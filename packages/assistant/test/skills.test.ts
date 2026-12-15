@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { CAPABILITIES, capabilityFromTool, toolName, WritingSave, WritingRead } from "@lumio/schema";
+import { TopicAction, CAPABILITIES, capabilityFromTool, toolName, WritingSave, WritingRead } from "@lumio/schema";
 import { prepareDisclosedTools, type DisclosableTool } from "../src/tool-disclosure.ts";
 import { onDemandPlan, projectCreate, skillExamples, skillPlan } from "../src/skills.ts";
 import { recallTool } from "../src/recall.ts";
@@ -18,7 +18,8 @@ for (const [name, schema] of [["writing__save", WritingSave], ["writing__read", 
 
 test("minimum examples satisfy the current action contracts and read-only recall", async () => {
   for (const [name, args] of Object.entries(skillExamples)) {
-    if (name === "history__recall") {
+    if (name === "topic__manage") expect(TopicAction.safeParse(args).success).toBe(true);
+    else if (name === "history__recall") {
       let query: unknown;
       await recallTool(q => { query = q; }).execute(args);
       expect(query).toEqual(args);

@@ -418,6 +418,23 @@ export class SqliteAssistantStore implements AssistantStore {
     this.db.query("INSERT INTO assistant_calls(id,turn,status,record) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,record=excluded.record")
       .run(value.id, value.turn, value.status, JSON.stringify(value));
   }
+  // The page observed at creation is evidence, never an ownership edge.
+  taskOrigins(owner:string,conversation:string){
+    return this.db.query<{task:string;page:string},[string,string]>(
+     `SELECT json_extract(c.record,'$.change.target') task,json_extract(r.input,'$.focus.primary.id') page
+      FROM assistant_turns t JOIN assistant_requests r ON r.turn=t.id JOIN assistant_calls c ON c.turn=t.id
+      WHERE r.owner=? AND t.conversation=? AND t.status='done' AND c.status='succeeded'
+      AND json_extract(c.record,'$.name')='work__task__create'
+      AND NOT EXISTS(SELECT 1 FROM assistant_trash WHERE id=t.conversation)
+      AND NOT EXISTS(SELECT 1 FROM assistant_calls p WHERE p.turn=t.id AND json_extract(p.record,'$.private_read')=1)
+      AND json_extract(r.input,'$.focus.primary.id') IS NOT NULL AND json_extract(c.record,'$.change.target') IS NOT NULL`
+    ).all(owner,conversation);
+  }
+  requestCost(owner:string){
+    return this.db.query<{requests:number;request_bytes:number},[string]>(
+      "SELECT count(*) requests,coalesce(sum(length(cast(input AS BLOB))),0) request_bytes FROM assistant_requests WHERE owner=?"
+    ).get(owner)!;
+  }
   receipt(owner: string, request: string): { input: string; turn: string } | undefined {
     if (this.db.query("SELECT 1 FROM assistant_purged_requests WHERE owner=? AND request=?").get(owner, request)) {
       throw new AssistantError("NOT_FOUND", { key: "index.conversation_not_found", args: [] });

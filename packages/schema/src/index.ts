@@ -1,6 +1,6 @@
 import { AttachmentRead, WritingRead, WritingSave, ImportLink, SharedReading, DeskFile, InputItem, InputProgress } from "./shared-input.ts";
 export * from "./shared-input.ts";
-import { VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "./revisions.ts";
+import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "./revisions.ts";
 export * from "./revisions.ts";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "./image-hosting.ts";
 import { AIQuotaSnapshot, AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate, ClaudeQuotaBindings, ClaudeQuotaSample, ClaudeBackgroundResult } from "./ai-usage.ts";
@@ -86,7 +86,7 @@ import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest,
 import { KnowledgeGraphArgs, KnowledgeGraph, KnowledgeGraphEdge } from "./knowledge-graph.ts";
 import { Capture, CaptureCommand, CaptureCreate, CaptureCreateResult, CaptureList, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, OriginalFrontmatter } from "./inbox.ts";
 import { CaptureGlanceToolArgs, CaptureGlanceToolResult, Glance, GlanceCreate, GlanceDeleteResult, GlanceContextRetention, GlanceAssistantReply, GlanceBrowserPage, GlancePageReadArgs } from "./glance.ts";
-import { AssistantMain, AssistantMainEnsure, ContextInspectorResponse, DecisionGateBinding, DecisionGateBindingUpdate, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, Exploration, ExplorationCommand, ExplorationList, FocusSnapshot, InboxIntentRequest, InboxIntentResult, Notice, NoticeCommand, NoticeCommandResult, NoticeList, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList, WorkbenchAction, WorkbenchReceipt } from "./workbench.ts";
+import { AssistantMain, AssistantMainEnsure, ContextInspectorResponse, DecisionGateBinding, DecisionGateBindingUpdate, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, TopicCommand, TopicAction, OpenTopic, Exploration, ExplorationCommand, ExplorationList, FocusSnapshot, InboxIntentRequest, InboxIntentResult, Notice, NoticeCommand, NoticeCommandResult, NoticeList, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList, WorkbenchAction, WorkbenchReceipt } from "./workbench.ts";
 import { SpeechClientMessage, SpeechServerMessage, SpeechVocabulary, SpeechVocabularyUpdate, SpeechBinding, SpeechBindingUpdate } from "./speech.ts";
 
 export const CONTRACTS = {
@@ -105,7 +105,7 @@ export const CONTRACTS = {
   "knowledge-document": KnowledgeDocument,
   "knowledge-edit-history": KnowledgeEditHistory,
   "attachment-read": AttachmentRead, "writing-read": WritingRead, "writing-save": WritingSave, "import-link": ImportLink, "shared-reading": SharedReading, "input-item": InputItem, "desk-file": DeskFile, "input-progress": InputProgress,
-  "knowledge-version-links": VersionLinks, "knowledge-versions": VersionPage, "knowledge-revision-command": RevisionCommand, "knowledge-revision-result": RevisionResult,
+  "retention-inventory":RetentionInventory, "knowledge-version-links": VersionLinks, "knowledge-versions": VersionPage, "knowledge-revision-command": RevisionCommand, "knowledge-revision-result": RevisionResult,
   "memory-catalog": MemoryCatalog, "memory-setting": MemorySetting,
   "knowledge-update-request": KnowledgeUpdateRequest,
   "knowledge-update-result": KnowledgeUpdateResult,
@@ -325,6 +325,9 @@ export const CONTRACTS = {
   "workbench-receipt": WorkbenchReceipt,
   "desk-state": DeskState,
   "desk-state-update": DeskStateUpdate,
+  "topic-action": TopicAction,
+  "topic-command": TopicCommand,
+  "open-topic": OpenTopic,
   "paper-annotation": PaperAnnotation,
   "paper-annotation-create": PaperAnnotationCreate,
   "paper-annotation-list": PaperAnnotationList,

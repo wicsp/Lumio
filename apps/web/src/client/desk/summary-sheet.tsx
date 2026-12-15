@@ -146,7 +146,7 @@ export function SummarySheet({
         />
       ) : (
         <p className="text-[13px] leading-relaxed text-[var(--pd-ink-3)] mb-4">
-          自由工作桌：放未归属项目的灵感、论文笔记与临时任务。
+          随时拿起一篇笔记，或新建主题集中探索一个问题。
         </p>
       )}
 

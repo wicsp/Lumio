@@ -1,4 +1,4 @@
-import type { JobAttention, Proposal, WorkAttention, WorkProject } from "@lumio/schema";
+import type { DeskTopic, JobAttention, Proposal, WorkAttention, WorkProject } from "@lumio/schema";
 
 export const MAX_PRIMARY_DOCS = 4;
 export const SPINE_WIDTH = 42;
@@ -23,7 +23,8 @@ export type RightSheetPayload =
   | { kind: "job"; jobId: string; title?: string; afterPrimaryId: string };
 
 export interface DeskModel {
-  id: string; // "free" or WorkProject.id
+  id: string;
+  topic?: DeskTopic;
   name: string;
   project?: WorkProject;
   primaryDocs: PaperRef[];
@@ -57,7 +58,10 @@ export function loadPersistedDesks(hub: string): PersistedDeskMap {
 
 export function savePersistedDesks(hub: string, data: PersistedDeskMap): void {
   try {
-    globalThis.localStorage?.setItem(storageKey(hub), JSON.stringify(data));
+    globalThis.localStorage?.setItem(storageKey(hub), JSON.stringify({
+      ...data, activeDeskId: data.activeDeskId?.startsWith("desk_") ? undefined : data.activeDeskId,
+      desks: Object.fromEntries(Object.entries(data.desks).filter(([id]) => !id.startsWith("desk_"))),
+    }));
   } catch { /* ignore */ }
 }
 

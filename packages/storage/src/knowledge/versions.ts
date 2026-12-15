@@ -21,7 +21,7 @@ export interface VersionOrigin {
   writer: NoteVersion["writer"];
   reason: string;
   source?: string;
-  citations?: {id:string;revision:string}[];
+  citations?: { id: string; revision: string }[];
   model?: string;
 }
 export interface VersionRow {
@@ -43,6 +43,36 @@ export function versionImage(raw: string) {
   const { data, body } = parseFrontmatter(raw);
   return { title: String(data.title ?? data.of ?? ""), body: body.toString("utf8"), revision: revisionHash(raw) };
 }
+/** Preserve a complete changed range. An empty after is a deletion, never a new claim.
+ * Include both sides of moves and the surrounding lines for short corrections. */
+export function contribution(row: VersionRow) {
+  const origin: VersionOrigin = JSON.parse(row.origin);
+  if (row.original || !["human", "external"].includes(origin.writer) || ["restore", "undo"].includes(origin.reason))
+    return;
+  const a = row.base === null ? { body: "", title: "" } : versionImage(row.base),
+    b = versionImage(row.target);
+  if (a.body === b.body && a.title === b.title) return;
+  const before = a.body.split("\n"),
+    after = b.body.split("\n");
+  let start = 0,
+    left = before.length,
+    right = after.length;
+  while (start < left && start < right && before[start] === after[start]) start++;
+  while (left > start && right > start && before[left - 1] === after[right - 1]) {
+    left--;
+    right--;
+  }
+  return {
+    line: start + 1,
+    before: before.slice(start, left).join("\n"),
+    after: after.slice(start, right).join("\n"),
+    prefix: before[start - 1] ?? "",
+    suffix: before[left] ?? "",
+    title_before: a.title,
+    title_after: b.title,
+  };
+}
+
 export function versionEvidence(row: VersionRow) {
   const origin: VersionOrigin = JSON.parse(row.origin);
   const refs = new Map<string, string | undefined>();
@@ -88,7 +118,8 @@ export class VersionStore {
   static purge(db: Database, root: string, note: string) {
     for (const table of ["knowledge_edits", "knowledge_creations", "note_memory_rules", "note_versions"]) {
       if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue;
-      if (table === "knowledge_edits" && !db.query("SELECT 1 FROM sqlite_master WHERE name='note_versions'").get()) continue;
+      if (table === "knowledge_edits" && !db.query("SELECT 1 FROM sqlite_master WHERE name='note_versions'").get())
+        continue;
       if (table === "knowledge_creations")
         db.query(
           "DELETE FROM knowledge_creations WHERE vault=? AND (json_extract(result,'$.id')=? OR json_extract(result,'$.note.id')=?)",
@@ -104,6 +135,37 @@ export class VersionStore {
     return this.db
       .query<VersionRow, [string, number]>("SELECT * FROM note_versions WHERE root=? AND seq=?")
       .get(this.root, seq);
+  }
+  // Byte counts measure logical images. Identical adjacent images are an
+  // upper bound for deduplication, not permission to remove a journal row.
+  inventory(owner: string) {
+    return this.db
+      .query<
+        { versions: number; bytes: number; originals: number; human: number; links: number; duplicate_bytes: number },
+        [string, string]
+      >(
+        `WITH images AS (
+       SELECT *, lag(target) OVER(PARTITION BY note,original ORDER BY seq) previous
+       FROM note_versions WHERE root=? AND owner=? AND state='applied')
+       SELECT count(*) versions,coalesce(sum(length(cast(target AS BLOB))+coalesce(length(cast(base AS BLOB)),0)),0) bytes,
+       coalesce(sum(original),0) originals,coalesce(sum(json_extract(origin,'$.writer')='human'),0) human,
+       coalesce(sum((SELECT count(*) FROM note_version_sources s WHERE s.seq=images.seq)),0) links,
+       coalesce(sum(CASE WHEN base=previous THEN length(cast(base AS BLOB)) ELSE 0 END),0) duplicate_bytes FROM images`,
+      )
+      .get(this.root, owner)!;
+  }
+  evidenceRows(note: string, owner: string) {
+    return this.db
+      .query<VersionRow, [string, string, string]>(
+        `SELECT * FROM note_versions WHERE root=? AND note=? AND owner=? AND state='applied'
+      AND original=0 AND (json_extract(origin,'$.writer')='human' OR json_extract(origin,'$.source') IS NOT NULL)
+      ORDER BY seq DESC LIMIT 24`,
+      )
+      .all(this.root, note, owner);
+  }
+  protectOriginal(note: string, path: string, raw: string, owner: string) {
+    if (this.last(note, true)?.target !== raw)
+      this.record(note, path, null, raw, { writer: "external", reason: "pre-extraction", owner }, new Date(), true);
   }
   list(note: string, older = Number.MAX_SAFE_INTEGER) {
     return this.db

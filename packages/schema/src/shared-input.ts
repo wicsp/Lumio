@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Id, idOf, RequestId, Timestamp } from "./common.ts";
 import { KnowledgeRevision } from "./knowledge-editing.ts";
 
-export const WritingRead = z.strictObject({ note: Id });
+export const WritingRead = z.strictObject({ note: Id, evidence:z.literal(true).optional() });
 const contribution = z.strictObject({
   kind: z.enum(["quote", "hypothesis", "interpretation", "decision"]),
   text: z.string().trim().min(1).max(16000),
