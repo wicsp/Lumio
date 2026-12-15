@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { AssistantMain, TurnDiagnostics, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
+import { AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
@@ -774,4 +774,47 @@ test("turn diagnostics keep whole turns beyond 30 steps, isolate private calls a
   expect(withText.turns[1]?.transcript).toBe("omitted");
   expect(withText.turns[2]).toMatchObject({ status:"failed", snapshots:0, question:"question-8" });
   expect(JSON.stringify(withText)).not.toMatch(/sensitive|answer-8|question-7|answer-7/);
+});
+
+test("turn timeline reconstructs complete append chains and distinguishes changed input and cross-turn reuse", async () => {
+  const conversation = await openMain();
+  const store = hub.modules.assistantStore;
+  const route = "/v2/desk/context-inspector?view=turns";
+  expect((await api(route, undefined, agent)).status).toBe(403);
+  for (const suffix of ["&turns=0", "&export=turns", "&conversation="+conversation])
+    expect((await api(route+suffix)).status).toBe(400);
+  const created = "2026-12-15T10:00:00Z";
+  const first = "turn_00000000000000000000000201", second = "turn_00000000000000000000000202";
+  const messages = [{ role:"system" as const, content:"initial".repeat(300) }, { role:"user" as const, content:"fixture" }];
+  for (const id of [first,second]) {
+    store.putTurn({ id, conversation, request_id:requestId(), created, status:"done" });
+    store.putContext(id,0,{model:"fixture",messages,tools:[]},created);
+  }
+  for (let step=1;step<=9;step++) store.putContext(second,step,{
+    model:step === 9 ? "different" : "fixture",
+    messages:[...messages.map(m => m.role === "system" && step >= 8 ? {...m,content:"changed"} : m),
+      ...Array.from({length:step},(_,i)=>({role:"assistant" as const,content:"item"+i}))],
+    tools:[],
+  },created);
+  const response = await api(route);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  const data = ContextTimeline.parse(await response.json());
+  expect(data.turns.map(t=>t.steps.length)).toEqual([1,10]);
+  const steps = data.turns[1]!.steps;
+  expect(steps[0]?.comparison.scope).toBe("cross_turn");
+  for (let i=1;i<=7;i++) {
+    expect(steps[i]?.comparison).toEqual({ scope:"within_turn",change:"append",lost_tokens:0 });
+    expect(steps[i]?.matched_prefix_tokens).toBe(steps[i-1]!.total_tokens);
+    expect(steps[i]?.blocks.map(b=>b.content)).toEqual(["item"+(i-1)]);
+  }
+  expect(steps[8]?.comparison.change).toBe("messages");
+  expect(steps[8]?.comparison.lost_tokens).toBeGreaterThan(100);
+  expect(steps[8]?.blocks[0]?.content).toBe("changed");
+  expect(steps[9]?.comparison.change).toBe("settings");
+  expect(steps[9]?.matched_prefix_tokens).toBe(0);
+  const legacy = await checked("/v2/desk/context-inspector?limit=3",ContextInspectorResponse);
+  expect(legacy.entries.at(-1)!.blocks).toHaveLength(9);
+  const report = await checked("/v2/desk/context-inspector?export=turns&turns=1",TurnDiagnostics);
+  expect(report.turns[0]!.steps[7]!.matched_prefix_tokens).toBe(steps[6]!.total_tokens);
+  expect(JSON.stringify(report)).not.toContain("item6");
 });

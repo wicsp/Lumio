@@ -1,3 +1,4 @@
+export { contextSnapshots, type ContextSnapshot } from "./context-snapshots.ts";
 export * from "./work.ts";
 export * from "./personal.ts";
 export * from "./assistant.ts";

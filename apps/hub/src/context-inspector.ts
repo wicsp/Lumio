@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
-  AssistantModelRequest, AssistantTurn, TurnDiagnostics,
+  type AssistantModelRequest, AssistantTurn, TurnDiagnostics, ContextTimeline,
   ContextInspectorResponse,
   type ContextInspectorBlock,
   type ContextInspectorEntry,
 } from "@lumio/schema";
-import type { SqliteAssistantStore } from "@lumio/storage";
+import { contextSnapshots, type ContextSnapshot, type SqliteAssistantStore } from "@lumio/storage";
 import { en as hubEn, zh as hubZh } from "./messages.ts";
 
 import { estimateRequestTokens as estimateTokens } from "@lumio/assistant";
@@ -148,41 +148,86 @@ export function inspectConversationContext(
   }
 
   const rows = db
-    .query<{ turn: string; step: number; request: string; created: string }, [string, number]>(
-      `SELECT c.turn, c.step, c.request, c.created
+    .query<{ turn: string; step: number }, [string, number]>(
+      `SELECT c.turn, c.step
        FROM assistant_contexts c
        JOIN assistant_turns t ON t.id = c.turn
        WHERE t.conversation = ?
-       ORDER BY c.created DESC, c.step DESC
+       ORDER BY t.rowid DESC, c.step DESC
        LIMIT ?`,
     )
     .all(conversationId, Math.max(1, Math.min(30, limit)));
 
-  // Process chronologically so we can compare each request against the immediately preceding one
-  const chronological = [...rows].reverse();
-  const latest = new Map(chronological.map(row => [row.turn, row.step]));
-  const entries = [...inspectRows(chronological)].reverse();
-  if (activity) for (const entry of entries) {
-    if (latest.get(entry.turn) === entry.step) entry.activity = activity(entry.turn);
+  // A legacy request window may start in the middle of an append chain.
+  const selected = new Map<string, Set<number>>();
+  for (const row of rows.reverse()) {
+    const steps = selected.get(row.turn) ?? new Set<number>();
+    selected.set(row.turn, steps.add(row.step));
+  }
+  function* window() {
+    for (const [turn, steps] of selected) {
+      for (const row of contextSnapshots(db, turn)) if (steps.has(row.step)) yield row;
+    }
+  }
+  const entries = [...inspectRows(window())].map(({entry}) => entry).reverse();
+  if (activity) {
+    const seen = new Set<string>();
+    for (const entry of entries) if (!seen.has(entry.turn)) {
+      entry.activity = activity(entry.turn);
+      seen.add(entry.turn);
+    }
   }
   return ContextInspectorResponse.parse({ conversation: conversationId, entries });
 }
 
-type Snapshot = { turn: string; step: number; request: string; created: string };
+type TimelineStep = ContextTimeline["turns"][number]["steps"][number];
+type Comparison = TimelineStep["comparison"];
 
-// A bounded turn export can contain many large requests. Release each raw
-// snapshot before fetching the next and share the inspector's prefix comparison.
-function* inspectRows(chronological: Iterable<Snapshot>,
-  observe?: (row: Snapshot, call: string, content: string) => void): Generator<ContextInspectorEntry> {
-  let previousModel: string | undefined;
-  let previousPrefix = "";
+function comparable({ tools, messages, ...settings }: AssistantModelRequest) {
+  // Compare the logical input order, not a provider-specific serialization.
+  // Strip only the closing array delimiter so a message append matches in full.
+  const header = JSON.stringify(settings);
+  const definitions = JSON.stringify(tools);
+  const text = header + "\n" + definitions + "\n" + JSON.stringify(messages).slice(0, -1);
+  return { header, definitions, text };
+}
+
+interface Previous {
+  turn: string;
+  step: number;
+  input: ReturnType<typeof comparable>;
+  total: number;
+  blocks: ContextInspectorBlock[];
+}
+
+function compare(previous: Previous | undefined, row: ContextSnapshot, input: ReturnType<typeof comparable>,
+  total: number, blocks: ContextInspectorBlock[]): { matched: number; comparison: Comparison } {
+  const within = previous?.turn === row.turn;
+  if (!previous || (within ? row.step !== previous.step + 1 : row.step !== 0))
+    return { matched: 0, comparison: { scope:"initial", change:"base", lost_tokens:0 } };
+  const scope = within ? "within_turn" : "cross_turn";
+  const sameSettings = input.header === previous.input.header;
+  const n = sameSettings ? commonPrefixLength(previous.input.text, input.text) : 0;
+  const appended = n === previous.input.text.length;
+  const matched = Math.min(previous.total, total, appended ? previous.total :
+    n === input.text.length ? total : estimateTokens(input.text.slice(0,n)));
+  // The last user message can change block labels even if the wire prefix matches.
+  const preserve = within && appended && previous.blocks.every((b,i) =>
+    b.id === blocks[i]?.id && b.content === blocks[i]?.content && b.label === blocks[i]?.label);
+  const change = !sameSettings ? "settings" : input.definitions !== previous.input.definitions ? "tools" :
+    preserve ? "append" : "messages";
+  return { matched, comparison:{scope, change, lost_tokens:previous.total - matched} };
+}
+
+function* inspectRows(chronological: Iterable<ContextSnapshot>,
+  observe?: (row: ContextSnapshot, call: string, content: string) => void) {
+  let previous: Previous | undefined;
   let prevPrefixHash = "";
-
   for (const row of chronological) {
-    let parsed: AssistantModelRequest;
-    try {
-      parsed = AssistantModelRequest.parse(JSON.parse(row.request));
-    } catch {
+    const parsed = row.request;
+    if (!parsed) {
+      previous = undefined;
+      prevPrefixHash = "";
       continue;
     }
 
@@ -253,14 +298,10 @@ function* inspectRows(chronological: Iterable<Snapshot>,
 
     const prefixFingerprint = toolsText + "\n---\n" + stablePrefix;
     const prefixHash = shortHash(JSON.stringify([parsed.model, prefixFingerprint]));
-    // Measure only the comparable static prefix, once. The dynamic system
-    // tail precedes history and the provider's actual cache state is unknown.
-    const matchedChars = previousModel === parsed.model ? commonPrefixLength(previousPrefix, prefixFingerprint) : 0;
-    const matchedTokens = matchedChars === prefixFingerprint.length ? stablePrefixTokens
-      : Math.min(stablePrefixTokens, estimateTokens(prefixFingerprint.slice(0, matchedChars)));
-    const hitRate = totalTokens > 0 ? Math.min(1, matchedTokens / totalTokens) : 0;
-
-    yield {
+    const input = comparable(parsed);
+    const { matched: matchedTokens, comparison } = compare(previous, row, input, totalTokens, blocks);
+    const hitRate = totalTokens > 0 ? matchedTokens / totalTokens : 0;
+    const entry: ContextInspectorEntry = {
       turn: row.turn,
       step: row.step,
       created: row.created,
@@ -276,8 +317,8 @@ function* inspectRows(chronological: Iterable<Snapshot>,
       blocks,
     };
 
-    previousModel = parsed.model;
-    previousPrefix = prefixFingerprint;
+    yield { entry, comparison, skip: comparison.change === "append" ? previous!.blocks.length : 0 };
+    previous = { turn:row.turn, step:row.step, input, total:totalTokens, blocks };
     prevPrefixHash = prefixHash;
   }
 }
@@ -315,7 +356,7 @@ function blockMetrics({ content, label, ...metrics }: ContextInspectorBlock) {
 }
 
 export function exportTurnDiagnostics(db: Database, store: SqliteAssistantStore, owner: string,
-  conversation: string | undefined, count: number, text: boolean): TurnDiagnostics {
+  conversation: string | undefined, count: number, text: boolean, timeline?: Map<string, TimelineStep[]>): TurnDiagnostics {
   const turns = new Map<string, DiagnosticTurn>();
   const indices = new Map<string, CallIndex>();
   const eligible = new Set<string>();
@@ -342,10 +383,8 @@ export function exportTurnDiagnostics(db: Database, store: SqliteAssistantStore,
       steps: [], transcript: text ? "omitted" : "off" });
   }
   function* snapshots() {
-    const query = db.query<Snapshot, [string]>(
-      "SELECT turn,step,request,created FROM assistant_contexts WHERE turn=? ORDER BY step");
     for (const turn of turns.values()) {
-      for (const row of query.iterate(turn.turn)) {
+      for (const row of contextSnapshots(db, turn.turn)) {
         turn.snapshots++;
         yield row;
       }
@@ -362,7 +401,13 @@ export function exportTurnDiagnostics(db: Database, store: SqliteAssistantStore,
       } catch { /* No count for an unavailable result. */ }
     }
   });
-  for (const { turn, user_preview, blocks, ...step } of observed) {
+  for (const { entry, comparison, skip } of observed) {
+    const { turn, user_preview, blocks, ...step } = entry;
+    if (timeline) {
+      const steps = timeline.get(turn) ?? [];
+      steps.push({ ...entry, comparison, blocks:blocks.slice(skip) });
+      timeline.set(turn,steps);
+    }
     turns.get(turn)!.steps.push({ ...step, blocks: blocks.map(blockMetrics) });
   }
   for (const turn of turns.values()) {
@@ -375,4 +420,15 @@ export function exportTurnDiagnostics(db: Database, store: SqliteAssistantStore,
     result.turns.push(turn);
   }
   return TurnDiagnostics.parse(result);
+}
+
+// The export projection always discards block text. Only the explicit inspector
+// view receives the same content as the older per-request inspector.
+export function inspectTurns(db: Database, store: SqliteAssistantStore, owner: string,
+  conversation: string | undefined, count: number): ContextTimeline {
+  const steps = new Map<string, TimelineStep[]>();
+  const report = exportTurnDiagnostics(db, store, owner, conversation, count, true, steps);
+  return ContextTimeline.parse({ turns:report.turns.map(turn => ({
+    ...turn, steps:steps.get(turn.turn) ?? [],
+  })) });
 }

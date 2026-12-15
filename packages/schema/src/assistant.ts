@@ -103,6 +103,20 @@ export const TurnDiagnostics = z.strictObject({
 });
 export type TurnDiagnostics = z.infer<typeof TurnDiagnostics>;
 
+/** ADR 0116. In append mode blocks contains only the added suffix. */
+export const ContextTimeline = z.strictObject({
+  turns: z.array(TurnDiagnostics.shape.turns.element.extend({
+    steps: z.array(ContextInspectorEntry.extend({
+      comparison: z.strictObject({
+        scope: z.enum(["initial", "cross_turn", "within_turn"]),
+        change: z.enum(["base", "append", "settings", "tools", "messages"]),
+        lost_tokens: z.number().int().nonnegative(),
+      }),
+    })),
+  })).max(20),
+});
+export type ContextTimeline = z.infer<typeof ContextTimeline>;
+
 export { ToolCallStatus } from "./common.ts";
 
 /** 一次工具调用。同一个轮次可以有多个工具调用（并行或顺序）。 */
@@ -313,6 +327,14 @@ export const AssistantModelRequest = z.strictObject({
   model: z.string().min(1).optional().describe("缺省时用适配器默认模型"),
   messages: z.array(AssistantModelMessage).min(1),
   tools: z.array(AssistantToolSpec).describe("可用工具；没有工具时传 []"),
+});
+
+/** Internal append-only variant of a persisted request. */
+export const ContextAppend = AssistantModelRequest.omit({ tools: true }).extend({
+  append_v: z.literal(1),
+  messages: z.array(AssistantModelMessage),
+  count: z.number().int().positive(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
 /** 模型响应（适配器返回给 Assistant 核心）。 */

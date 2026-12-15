@@ -3,7 +3,7 @@ import { CoreError as RevisionError } from "@lumio/foundation";
 import type { Language } from "@lumio/platform";
 import { WorkbenchReceipt, WORKBENCH_TOOLS, toolName, ExecutionOverview, ExecutionOverviewQuery, RESPONSE_REASONS, JobSpec, DeskStateUpdate, PaperAnnotationCreate, InboxIntentRequest, DeskBriefRefreshRequest } from "@lumio/schema";
 import { TurnDiagnosticsQuery } from "@lumio/schema";
-import { inspectConversationContext, exportTurnDiagnostics } from "./context-inspector.ts";
+import { inspectConversationContext, exportTurnDiagnostics, inspectTurns } from "./context-inspector.ts";
 import { readDeskBrief, briefInputsFor, briefFingerprint, buildHeuristicBrief, generateDeskBrief } from "./desk-brief.ts";
 import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
@@ -586,6 +586,14 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       }
       if (route.path === "/v2/desk/context-inspector") {
         const convParam = url.searchParams.get("conversation")?.trim();
+        if (url.searchParams.has("view")) {
+          const query = TurnDiagnosticsQuery.safeParse({ turns:url.searchParams.get("turns") ?? undefined });
+          if (!query.success || url.searchParams.get("view") !== "turns" || convParam || url.searchParams.has("export"))
+            throw new HubError("INVALID", { key:"v2.invalid_assistant_request_parameters", args:[] });
+          const main = modules.assistantMain.mainConversation(identity.actor.id);
+          return Response.json(inspectTurns(store.db, modules.assistantStore, identity.actor.id, main, query.data.turns),
+            { headers:{ "Cache-Control":"no-store" } });
+        }
         if (url.searchParams.has("export")) {
           const query = TurnDiagnosticsQuery.safeParse({
             turns: url.searchParams.get("turns") ?? undefined, text: url.searchParams.get("text") ?? undefined,
