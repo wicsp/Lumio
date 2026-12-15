@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exportCommit, fetchMioMain, mioSsh, mioUpdatePlatforms } from "./deploy-mio.ts";
+import { exportCommit, fetchMioMain, mioActivation, mioSsh, mioUpdatePlatforms } from "./deploy-mio.ts";
 
 test("Mio deployment uses the configured alias, pinned host keys and no agent forwarding", () => {
   expect(mioSsh()).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -55,4 +55,32 @@ test("a pinned Mio deployment identifies branch movement between approval and bu
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("Mio reserves non-root disk space before uploading and cleans an interrupted upload", () => {
+  const temp = mkdtempSync(join(tmpdir(), "lumio-mio-space-"));
+  try {
+    const cmd = mioActivation("1.0.0", "0".repeat(64), 200).replace(
+      "staging=/var/lib/lumio-mio-trial-staging",
+      [
+        "staging=$PWD",
+        "systemctl() { echo Environment=LUMIO_PUBLIC_URL=https://example.invalid; }",
+        "flock() { return 0; }",
+        'df() { echo "disk 999999 0 $fake_avail 0% /"; }',
+        "du() { echo 300; }",
+      ].join("\n"),
+    );
+    expect(cmd).toContain("staging=$PWD");
+    for (const [available, low] of [[512 * 1024 + 499, true], [512 * 1024 + 500, false]] as const) {
+      // The fake unit has no ExecStart, so even the second run stops after the upload.
+      const result = Bun.spawnSync(["sh", "-c", cmd], {
+        cwd: temp, env: { PATH: process.env.PATH, fake_avail: String(available) }, stdin: Buffer.from("fixture"),
+      });
+      expect(result.success).toBe(false);
+      expect(result.stderr.toString().includes("Insufficient space on Mio"), result.stderr.toString()).toBe(low);
+      const stages = readdirSync(temp).filter(name => name.startsWith("deploy."));
+      expect(stages.length).toBe(low ? 0 : 1);
+      for (const stage of stages) expect(readdirSync(join(temp, stage))).toEqual([]);
+    }
+  } finally { rmSync(temp, { recursive: true, force: true }); }
 });
