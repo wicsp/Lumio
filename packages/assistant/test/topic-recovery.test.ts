@@ -216,3 +216,15 @@ test("independent creation can load zero topics, unrelated notices or desk memor
   await f.chat("根据当前页面新建一个项目", task);
   expect(data(inputs.at(-1)!).focus.primary.id).toBe(task.id);
 });
+
+test("the recommendation resolver rechecks visibility on every use and never skips a revoked reply", async () => {
+  const f = scenario({ async complete() { return reply("Synthetic recommendation"); } });
+  await f.chat("older", other);
+  await f.chat("recommend", task);
+  let resolve: (() => Promise<string | undefined>) | undefined;
+  f.context.toolsForTurn = (_input, _scope, previous) => { resolve = previous; return []; };
+  await f.chat("把这两篇导入", other);
+  expect(await resolve!()).toBe("Synthetic recommendation");
+  f.hidden.add(task.id);
+  expect(await resolve!()).toBeUndefined();
+});

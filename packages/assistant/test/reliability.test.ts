@@ -380,3 +380,33 @@ test("repeated lookups refer to the original definition and remain scoped to a t
   } }, [...extraTools(), tool(name, "write", async () => { throw Error(); })]);
   for (const text of ["Which actions?", "Show again"]) expect((await f.chat(text)).turn.status).toBe("done");
 });
+
+test("a false search-only answer is discarded before publication and corrected within the same turn", async () => {
+  const name = "work__project__create";
+  let writes = 0, steps = 0;
+  const f = scenario({ async complete(input, options) {
+    if (++steps === 1) {
+      options.token("只拿到网页检索工具");
+      return reply("这一轮我这边只拿到网页检索工具，建项目的工具没有开放。");
+    }
+    if (steps === 2) {
+      expect(input.messages[0]!.content).toContain("Capability correction: " + name);
+      return call(name, { title: "Synthetic" });
+    }
+    return reply("Created once");
+  } }, [...extraTools(), tool(name, "write", async () => { writes++; return { ok: true }; })]);
+  const result = await f.chat("帮我新建一个项目，叫「Synthetic」，并找两篇论文。");
+  expect(result.turn.status).toBe("done");
+  expect([steps,writes]).toEqual([3,1]);
+  expect(JSON.stringify(result.messages)).not.toContain("只拿到");
+});
+
+test("repeated false denials stop after one correction without fabricating a write", async () => {
+  let steps = 0;
+  const f = scenario({ async complete() { steps++; return reply("没有导入工具。"); } },
+    [...extraTools(), tool("capture__import_link", "write", async () => { throw Error("unexpected"); })]);
+  const result = await f.chat("把这两篇导入");
+  expect(steps).toBe(2);
+  expect(f.store.calls(result.turn.id)).toHaveLength(0);
+  expect(result.messages.at(-1)?.content).not.toContain("没有导入工具");
+});
