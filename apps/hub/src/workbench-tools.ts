@@ -2,6 +2,7 @@ import {
   AssistantEvent, ID_PREFIXES, MODULE_ID_PREFIXES, WorkbenchAction, WorkbenchSearchResult, toolName,
   type DeskPaperRef, type ResourceRef, type WorkbenchPresentation, type WorkbenchReceipt, type WorkbenchSection,
 } from "@lumio/schema";
+import { describeInput, ToolInputError } from "@lumio/assistant";
 import type { SqliteAssistantStore } from "@lumio/storage";
 import type { AssistantMainConversations } from "./assistant-main.ts";
 import type { DeskStore } from "./desk-store.ts";
@@ -143,7 +144,8 @@ export class WorkbenchTools {
     const spec = workbenchToolSpecs.find(spec => spec.name === name);
     if (!spec) throw invalid();
     const parsed = WorkbenchAction.safeParse({ action: spec.operation, ...args });
-    if (!parsed.success || "action" in args) throw invalid();
+    if ("action" in args) throw invalid();
+    if (!parsed.success) throw new ToolInputError(describeInput(parsed.error.issues, spec.input_schema, args));
     const action = parsed.data;
     const { owner, conversation, turn, tool, identity, emit } = context;
     const available = () => context.active() && this.main.isMain(owner, conversation)

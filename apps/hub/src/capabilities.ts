@@ -8,7 +8,7 @@ import { WorkError, type WorkService } from "@lumio/work";
 import type { ExecutionRoutines } from "@lumio/execution";
 import { assertNoteVisible } from "./trash.ts";
 import { AI_NOTE_CAPABILITY_NAMES, KnowledgeAiNoteCommand, ORIGINAL_CAPABILITY_NAME, capability, RESPONSE_REASONS, CAPABILITIES, toolName, WorkCommandRequest, WorkAttention, type CapabilityChange, type CapabilityNameOf, type WorkTaskDetail } from "@lumio/schema";
-import type { AssistantTool } from "@lumio/assistant";
+import { describeInput, ToolInputError, type AssistantTool } from "@lumio/assistant";
 import { KnowledgeService } from "@lumio/knowledge";
 import { FileKnowledgeRepository, readKnowledgeDocument, showOriginal, type SqliteAssistantStore, type SqliteWorkStore } from "@lumio/storage";
 import type { HubStore, Identity } from "./store.ts";
@@ -84,18 +84,23 @@ export class Capabilities {
           if (!conversation) throw new HubError("FORBIDDEN", { key: "knowledge.ai_note_source_unavailable", args: [] });
         }
         const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner, false, conversation, humanOwner ? context.owner : undefined,
-          humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined);
+          humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true);
         context.record?.({ capability: def.name, change: outcome.change, private_read: outcome.private_read });
         return outcome.result;
       },
     }));
   }
   private async invoke(name: string, raw: unknown, identity: Identity, requestId?: string, includePrivate = false, humanConversation = false, chronologicalJobs = false, conversation?: ConversationSource, semanticOwner?: string,
-    assistantWrite?: { owner: string; signal?: AbortSignal }): Promise<CapabilityResult> {
+    assistantWrite?: { owner: string; signal?: AbortSignal }, modelCall = false): Promise<CapabilityResult> {
     const def = capability(name);
     if (!def) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
     const parsed = def.args.safeParse(raw);
-    if (!parsed.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
+    if (!parsed.success) {
+      if (modelCall) {
+        throw new ToolInputError(describeInput(parsed.error.issues, def.args.toJSONSchema(), raw));
+      }
+      throw new HubError("INVALID", { key: "capability.invalid_args", args: [] });
+    }
     const args = parsed.data as Record<string, unknown>;
     const aiNote = isAiNoteCapability(name);
     const operation = aiNote ? "knowledge.ai-note" : def.kind === "write" ? "work.command" : name.startsWith("knowledge.") ? name.split(".")[2]!
@@ -116,7 +121,7 @@ export class Capabilities {
     }
     if (aiNote) {
       const input = KnowledgeAiNoteCommand.safeParse({ request_id: requestId, operation: { op: name, args } });
-      if (!input.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
+      if (!input.success) throw new HubError("INVALID", { key: "capability.envelope", args: [] });
       if (!this.modules.aiNotes) throw new HubError("INVALID", { key: "knowledge.no_vault", args: [] });
       const result = await this.modules.aiNotes.execute(input.data, identity, conversation);
       return { result, change: { capability: name, target: result.note.id! } };
@@ -124,7 +129,7 @@ export class Capabilities {
     if (name === "approval.proposal.withdraw") return { result: def.result.parse(this.store.withdrawProposal(String(args.proposal), identity)) };
     if (def.kind === "write") {
       const input = WorkCommandRequest.safeParse({ request_id: requestId, operation: { op: name, args } });
-      if (!input.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
+      if (!input.success) throw new HubError("INVALID", { key: "capability.envelope", args: [] });
       if (taskProposal) {
         try {
           return { result: def.result.parse(this.modules.workCommands.execute(input.data, identity)) };

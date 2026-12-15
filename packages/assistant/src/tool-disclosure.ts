@@ -1,3 +1,4 @@
+import { projectCreate, projectSpec, type skillPlan } from "./skills.ts";
 import type { AssistantToolSpec } from "@lumio/schema";
 
 export interface DisclosableTool {
@@ -51,7 +52,7 @@ export function compactToolSpec(spec: AssistantToolSpec): AssistantToolSpec {
 export type ToolDomain = "work_admin" | "execution" | "approval" | "personal" | "ui_extra" | "other";
 
 export function classifyToolDomain(name: string): ToolDomain {
-  if (name.startsWith("personal__")) return "personal";
+  if (name.startsWith("personal_")) return "personal";
   if (name.startsWith("execution__")) return "execution";
   if (name.startsWith("approval__")) return "approval";
   if (name.startsWith("ui__")) return "ui_extra";
@@ -59,23 +60,22 @@ export function classifyToolDomain(name: string): ToolDomain {
   return "other";
 }
 
-/**
- * Cache-preserving progressive tool disclosure:
- * - Always compacts tool schemas before sending to the model.
- * - When more than 16 tools are active, keeps the fixed core ~15 tools directly exposed and
- *   exposes deferred low-frequency tools through two lightweight meta-tools (`tools__list` and
- *   `tools__invoke`) to keep discovery from changing the active tool list within a turn.
- */
+/** Keep the advertised set stable within the turn. Discovery never adds execution authority. */
 export function prepareDisclosedTools<T extends DisclosableTool>(
-  activeTools: readonly T[], smallWindow = false,
+  activeTools: readonly T[], smallWindow = false, plan?: ReturnType<typeof skillPlan>, focused = true,
 ): {
   exposedSpecs: AssistantToolSpec[];
   execTools: T[];
   deferredDomains: ToolDomain[];
 } {
-  if (!smallWindow && activeTools.length <= 16) {
+  const brief = smallWindow || !!plan;
+  function expose({ spec }: T) {
+    const compact = compactToolSpec(spec);
+    return plan?.direct.has(projectCreate) && spec.name === projectCreate ? projectSpec(compact) : compact;
+  }
+  if (!smallWindow && activeTools.length <= 16 && !plan?.direct.has(projectCreate)) {
     return {
-      exposedSpecs: activeTools.map(tool => compactToolSpec(tool.spec)),
+      exposedSpecs: activeTools.map(expose),
       execTools: [...activeTools],
       deferredDomains: [],
     };
@@ -84,13 +84,16 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
   const core: T[] = [];
   const deferred: T[] = [];
   for (const tool of activeTools) {
-    if (smallWindow ? tool.spec.name === "history__recall" : isAlwaysExposed(tool.spec.name)) core.push(tool);
+    const name = tool.spec.name;
+    const include = smallWindow ? name === "history__recall" || (name === projectCreate && plan?.direct.has(name))
+      : plan && focused ? plan.direct.has(name) : isAlwaysExposed(name) || (name === projectCreate && plan?.direct.has(name));
+    if (include) core.push(tool);
     else deferred.push(tool);
   }
 
-  if (deferred.length === 0) {
+  if (deferred.length === 0 && !plan?.direct.has(projectCreate)) {
     return {
-      exposedSpecs: core.map(tool => compactToolSpec(tool.spec)),
+      exposedSpecs: core.map(expose),
       execTools: [...activeTools],
       deferredDomains: [],
     };
@@ -104,32 +107,36 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
     byDomain.set(domain, list);
   }
   const deferredDomains = [...byDomain.keys()];
+  if (!deferredDomains.length) deferredDomains.push("work_admin");
   const deferredByName = new Map(deferred.map(t => [t.spec.name, t]));
   const allByName = new Map(activeTools.map(t => [t.spec.name, t]));
 
   const listTool = {
     spec: {
       name: "tools__list",
-      description: smallWindow ? "List available tools by domain. Then supply name to read that one full schema before calling tools__invoke." : `List on-demand tools and their compact input schemas by domain (${deferredDomains.join(", ")}).`,
+      description: brief ? "List deferred names by domain, request a skill for its method and example, or supply name alone for one full definition. Then use tools__invoke." : `List on-demand tools and their compact input schemas by domain (${deferredDomains.join(", ")}).`,
       input_schema: {
         type: "object",
         properties: {
           domain: { type: "string", enum: deferredDomains },
-          ...(smallWindow && { name: { type: "string" } }),
+          ...(brief && { name: { type: "string" } }),
+          ...(plan?.catalog.length && { skill: { type: "string", enum: plan.catalog } }),
         },
       },
     },
     effect: "read" as const,
     async execute(args: Record<string, unknown>) {
       const domain = typeof args.domain === "string" ? (args.domain as ToolDomain) : undefined;
-      const items = domain ? (byDomain.get(domain) ?? []) : deferred;
-      if (smallWindow && !args.name) return {
+      if (plan && typeof args.skill === "string") return plan.lookup(args.skill) ?? { error: "Method unavailable" };
+      const items = brief && args.name ? activeTools.filter(t => t.spec.name === args.name && (!domain || classifyToolDomain(t.spec.name) === domain))
+        : domain ? (byDomain.get(domain) ?? []) : deferred;
+      if (brief && !args.name) return {
         domains: deferredDomains,
         tools: items.map(t => ({ name: t.spec.name, effect: t.effect, domain: classifyToolDomain(t.spec.name) })),
       };
       return {
         domains: deferredDomains,
-        tools: items.filter(t => !smallWindow || t.spec.name === args.name).map(tool => ({
+        tools: items.map(tool => ({
           ...compactToolSpec(tool.spec),
           effect: tool.effect,
           domain: classifyToolDomain(tool.spec.name),
@@ -144,7 +151,7 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
       description: "Invoke an authorized on-demand tool discovered via tools__list.",
       input_schema: {
         type: "object",
-        required: ["name"],
+        required: ["name"], additionalProperties: false,
         properties: {
           name: { type: "string" },
           args: { type: "object" },
@@ -158,16 +165,18 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
       if (!target) {
         return { error: `Unknown or unauthorized tool: ${targetName}` };
       }
-      const targetArgs = args.args && typeof args.args === "object" && !Array.isArray(args.args)
-        ? (args.args as Record<string, unknown>)
-        : {};
+      if (Object.keys(args).some(key => key !== "name" && key !== "args") ||
+          (args.args !== undefined && (!args.args || typeof args.args !== "object" || Array.isArray(args.args)))) {
+        return { error: "Expected name and an args object." };
+      }
+      const targetArgs = (args.args ?? {}) as Record<string, unknown>;
       return target.execute(targetArgs, context);
     },
   } as unknown as T;
 
   return {
     exposedSpecs: [
-      ...core.map(tool => compactToolSpec(tool.spec)),
+      ...core.map(expose),
       listTool.spec,
       invokeTool.spec,
     ],

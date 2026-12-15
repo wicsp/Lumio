@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
+import { AssistantMain, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
@@ -609,4 +609,80 @@ test("T1 readiness reaches HTTP, agent and assistant capabilities; deletion, res
   expect((await checked("/v2/work/tasks?readiness=ready", schema))).toMatchObject([{ id: child.id }]);
   await dispatch(child.id);
   await command("work.task.finish", { task: child.id, expected_revision: 2, outcome: "done" });
+});
+
+const createName = "work__project__create";
+const issueCall = (args: Record<string, unknown>, name = createName) => ({ id: "provider", name, args });
+const openMain = async () => (await checked("/v2/assistant/main", AssistantMain, { request_id: requestId() })).conversation;
+
+test("main desk fixes the real create arguments, rejects repeats and reuses the turn receipt on reconnect", async () => {
+  const conversation = await openMain();
+  const input = { conversation, request_id: requestId(), message: "请新建一个项目，长上下文与有效记忆" };
+  const title = "Synthetic project";
+  let round = 0;
+  model = { async complete(request) {
+    const previous = request.messages.at(-1)!;
+    if (++round === 1) {
+      const spec = request.tools.find(t => t.name === createName)!;
+      expect(Object.keys(spec.input_schema.properties as object)).toEqual(["title"]);
+      expect(request.tools.map(t => t.name)).not.toContain("writing__save");
+      expect(request.messages[0]!.content).toContain('work__project__create({"title"');
+      return { content: "", tool_calls: [issueCall({ title, status: "bad-secret", "private-user-key": 3 })] };
+    }
+    if (round === 2) {
+      expect(previous.content).not.toContain("bad-secret");
+      expect(previous.content).not.toContain("private-user-key");
+      expect(JSON.parse(previous.content)).toMatchObject({ attempt: 1, validation: { kind: "unknown", path: "status" }, example: { title: "Long context" } });
+      return { content: "", tool_calls: [issueCall({ name: createName, args: { title } }, "tools__invoke")] };
+    }
+    if (round === 3) {
+      expect(WorkCommandResult.parse(JSON.parse(previous.content)).kind).toBe("project");
+      return { content: "", tool_calls: [issueCall({ title })] };
+    }
+    expect(request.tools).toEqual([]);
+    expect(JSON.parse(previous.content).code).toBe("CONFLICT");
+    return { content: "Created once.", tool_calls: [] };
+  } };
+  const result = await client().assistantChat(input);
+  expect(result.turn.status, JSON.stringify(result.turn)).toBe("done");
+  expect((await client().assistantChat(input)).turn.id).toBe(result.turn.id);
+  expect(round).toBe(4);
+  expect(hub.modules.work.projects().filter(p => p.title === title)).toHaveLength(1);
+  const url = "/v2/desk/context-inspector?conversation=" + conversation;
+  const legacy = await checked(url, ContextInspectorResponse);
+  expect(legacy.entries.some(e => e.activity)).toBe(false);
+  const { entries } = await checked(url + "&activity=1", ContextInspectorResponse);
+  expect(entries.filter(e => e.activity)).toHaveLength(1);
+  const calls = entries[0]!.activity!;
+  expect(calls.map(c => c.name)).toEqual([createName, createName, createName]);
+  expect(calls.map(c => c.status)).toEqual(["failed", "succeeded", "failed"]);
+  expect(calls[0]?.validation).toEqual({ attempt: 1, kind: "unknown", path: "status" });
+  expect(JSON.stringify(calls)).not.toContain("private-user-key");
+  expect(JSON.stringify(calls)).not.toContain(title);
+  expect(entries.some(e => e.blocks.some(b => b.id === "tail:skill_plan"))).toBe(true);
+});
+
+test("three invalid attempts stop only that target, including wrapped calls, and keep the final failure", async () => {
+  const conversation = await openMain();
+  const title = "Blocked fixture";
+  let index = 0;
+  model = { async complete(input) {
+    const last = input.messages.at(-1)!;
+    const args = [{ title, status: "active" }, { request_id: "invalid", title }, { args: { title } }];
+    if (index === 2) expect(JSON.parse(last.content).input_schema.properties.title).toBeDefined();
+    if (index < 3) return { content: "", tool_calls: [issueCall(args[index++]!)] };
+    if (index++ === 3) {
+      expect(JSON.parse(last.content).attempt).toBe(3);
+      return { content: "", tool_calls: [issueCall({ name: createName, args: { title } }, "tools__invoke"),
+        { ...issueCall({ title: "Other fixture" }), id: "another" }] };
+    }
+    throw new Error("Synthetic disconnect after last batch");
+  } };
+  const result = await client().assistantChat({ conversation, request_id: requestId(), message: "Create a project" });
+  expect(result.turn.status).toBe("failed");
+  const titles = hub.modules.work.projects().map(p => p.title);
+  expect(titles).not.toContain(title);
+  expect(titles).toContain("Other fixture");
+  const { entries } = await checked("/v2/desk/context-inspector?activity=1&conversation=" + conversation, ContextInspectorResponse);
+  expect(entries[0]?.activity?.map(c => c.status)).toEqual(["failed","failed","failed","failed","succeeded"]);
 });

@@ -351,3 +351,32 @@ test("indirect private reads stay redacted and cannot unlock a later write", asy
   ]);
   expect(result.messages.some(message => message.content.includes("secret"))).toBe(false);
 });
+
+test("a lost project result cannot trigger another write or a claim of success", async () => {
+  let writes = 0, steps = 0;
+  const name = "work__project__create";
+  const f = scenario({ async complete() {
+    steps++;
+    return call("tools__invoke", { name, args: { title: "Fixture" } });
+  } }, [...extraTools(), tool(name, "write", async () => { writes++; throw Error("lost after commit"); })]);
+  const result = await f.chat("Create a project");
+  expect(result.turn.status).toBe("unknown");
+  expect(f.store.calls(result.turn.id)).toMatchObject([{ name, status: "unknown" }]);
+  expect([writes, steps]).toEqual([1, 1]);
+});
+
+test("repeated lookups refer to the original definition and remain scoped to a turn", async () => {
+  const name = "work__project__update";
+  let step = 0;
+  const f = scenario({ async complete(input) {
+    const last = input.messages.at(-1)!;
+    if (step++ % 3 === 0) return call("tools__list", { name });
+    if (step % 3 === 2) {
+      expect(JSON.parse(last.content).tools[0].name).toBe(name);
+      return call("tools__list", { name });
+    }
+    expect(JSON.parse(last.content).already_listed).toBe(input.messages.at(-3)?.tool_call_id);
+    return reply("Done");
+  } }, [...extraTools(), tool(name, "write", async () => { throw Error(); })]);
+  for (const text of ["Which actions?", "Show again"]) expect((await f.chat(text)).turn.status).toBe("done");
+});

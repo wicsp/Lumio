@@ -48,6 +48,14 @@ For AI notes, pass Markdown with `--file` and JSON arrays with `--tags` or `--so
 | work.project.create | `lumio project new <title> [--description <description>] [--file <file>] [--goal <goal>] [--repo <repo>] [--deadline <deadline>] [--workdir <workdir>] [--default-target <default-target>] [--auto-worktree <auto-worktree>] [--worktree-base <worktree-base>] [--max-concurrent <max-concurrent>] [--request-id <request-id>] --json` | Create a project, optionally with a default_target used for tasks never dispatched before. |
 | work.project.update | `lumio project update <id> [--patch <patch>] [--revision <revision>] [--description <description>] [--file <file>] [--goal <goal>] [--repo <repo>] [--deadline <deadline>] [--workdir <workdir>] [--default-target <default-target>] [--auto-worktree <auto-worktree>] [--worktree-base <worktree-base>] [--max-concurrent <max-concurrent>] [--default-plan <default-plan>] [--request-id <request-id>] --json` | Change project fields, including default_target (null clears it). |
 
+Search and inspect before writing. Only create a project on explicit request. These examples are independent.
+
+```sh
+lumio search "RULER" --json
+lumio project list --json
+lumio project new "Long context" --json
+```
+
 Additional Work commands (generated from the same CLI definitions):
 
 | Command |

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { KnowledgePassage, Id, idOf, RequestId, Revision, Timestamp } from "./common.ts";
+import { KnowledgePassage, Id, idOf, RequestId, Revision, Timestamp, ToolCallStatus } from "./common.ts";
 import { ResourceRef } from "./work.ts";
 
 /**
@@ -302,6 +302,14 @@ export const ContextInspectorEntry = z.strictObject({
   prefix_hash: z.string().min(1).max(32),
   prefix_matched: z.boolean(),
   blocks: z.array(ContextInspectorBlock),
+  // Requested by new clients only. Once per turn, on its newest snapshot.
+  activity: z.array(z.strictObject({
+    name: z.string().max(96), status: ToolCallStatus, fields: z.array(z.string().max(64)),
+    validation: z.strictObject({
+      kind: z.enum(["missing","type","unknown","constraint"]), path: z.string().max(256), attempt: z.number().int().min(1).max(3),
+    }).optional(),
+    presentations: z.array(WorkbenchPresentation).optional(),
+  })).optional(),
 });
 export type ContextInspectorEntry = z.infer<typeof ContextInspectorEntry>;
 
