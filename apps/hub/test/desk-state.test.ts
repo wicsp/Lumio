@@ -214,7 +214,7 @@ test("DeskBrief caches L2 working memory and ContextInspector estimates comparab
   expect(inspected.entries).toHaveLength(2);
   // Latest entry (turn 2) matches turn 1's static prefix hash without counting the system message twice!
   const latest = inspected.entries[0]!;
-  expect(latest.matched_prefix_tokens).toBe(latest.stable_prefix_tokens);
+  expect(latest.matched_prefix_tokens).toBeGreaterThan(latest.stable_prefix_tokens);
   expect(latest.blocks.find(b => b.source === "tools")?.content).toContain("input_schema");
   expect(latest.prefix_matched).toBe(true);
   for (const id of ["focus", "turn", "summaries", "notices", "topic_candidates", "l0_desk", "l2_brief"]) {
@@ -222,7 +222,7 @@ test("DeskBrief caches L2 working memory and ContextInspector estimates comparab
     expect(block.bytes).toBe(Buffer.byteLength(JSON.stringify(JSON.parse(block.content))));
   }
   expect(JSON.parse(latest.blocks.find(b => b.id === "tail:focus")!.content)).toEqual({ focus: { primary: { module: "knowledge", id: "pap_1" } } });
-  expect(latest.estimated_cache_hit_rate).toBe(Number((latest.stable_prefix_tokens / latest.total_tokens).toFixed(3)));
+  expect(latest.estimated_cache_hit_rate).toBe(Number((latest.matched_prefix_tokens / latest.total_tokens).toFixed(3)));
   expect(latest.blocks.some(b => b.source === "l0_desk")).toBe(true);
   expect(latest.blocks.some(b => b.source === "l2_brief")).toBe(true);
   db.query("UPDATE assistant_contexts SET request = ? WHERE turn = ?")

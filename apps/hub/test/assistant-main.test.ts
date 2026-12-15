@@ -1,3 +1,4 @@
+import { contextSnapshots } from "@lumio/storage";
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -214,10 +215,8 @@ test("validates Unicode and byte budgets, snapshots delivered focus, and uses th
     expect(JSON.stringify(projected)).not.toContain("Long next-hop detail");
     expect(JSON.stringify(projected)).not.toContain(privateRef.id);
 
-    const rows = f.hub.store.db.query<{ request: string; tool_actor: string }, [string]>(
-      "SELECT request, tool_actor FROM assistant_contexts WHERE turn=? ORDER BY step",
-    ).all(first[0]!.turn);
-    expect(rows.map(row => AssistantModelRequest.parse(JSON.parse(row.request)))).toEqual(inputs);
+    const rows = [...contextSnapshots(f.hub.store.db, first[0]!.turn)];
+    expect(rows.map(row => row.request)).toEqual(inputs);
     expect(rows.every(row => row.tool_actor === f.hub.store.assistantActor().id)).toBe(true);
 
     await events(await f.chat({

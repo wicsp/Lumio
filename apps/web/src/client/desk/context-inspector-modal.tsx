@@ -1,6 +1,6 @@
 import { VersionPanel } from "./version-panel.tsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ContextBlockSource, ContextCacheZone, ContextInspectorEntry } from "@lumio/schema";
+import type { ContextBlockSource, ContextCacheZone, ContextInspectorEntry, ContextTimeline, ContextInspectorBlock } from "@lumio/schema";
 import { ChevronDown, ChevronRight, Layers, RefreshCw, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { ago } from "../format.ts";
@@ -76,22 +76,19 @@ export function ContextInspectorModal({
   session: Session;
   conversationId?: string;
 }) {
-  const [entries, setEntries] = useState<ContextInspectorEntry[]>([]);
+  const [turns, setTurns] = useState<ContextTimeline["turns"]>([]);
   const [exporting, setExporting] = useState(false);
   const [withText, setWithText] = useState(false);
   const [count, setCount] = useState(7);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [zoneFilter, setZoneFilter] = useState<"all" | ContextCacheZone>("all");
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(["tail:l0_desk", "tail:l2_brief", "tail:focus", "tail:recall"]));
-
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await session.client.deskContextInspector(conversationId, 16, true);
-      setEntries(res.entries);
+      const res = await session.client.deskContextTimeline(7);
+      setTurns(res.turns.slice().reverse());
       setSelectedIdx(0);
     } catch (cause) {
       setError(errorText(cause));
@@ -105,22 +102,7 @@ export function ContextInspectorModal({
     else setWithText(false);
   }, [open, load]);
 
-  const active = entries[selectedIdx];
-
-  const zoneTotals = useMemo(() => {
-    const totals: Record<ContextCacheZone, number> = { stable_prefix: 0, append_history: 0, dynamic_tail: 0 };
-    if (!active) return totals;
-    for (const block of active.blocks) {
-      totals[block.cache_zone] += block.tokens;
-    }
-    return totals;
-  }, [active]);
-
-  const filteredBlocks = useMemo(() => {
-    if (!active) return [];
-    if (zoneFilter === "all") return active.blocks;
-    return active.blocks.filter(b => b.cache_zone === zoneFilter);
-  }, [active, zoneFilter]);
+  const selectedTurn = turns[selectedIdx];
 
   async function download() {
     setExporting(true);
@@ -137,15 +119,6 @@ export function ContextInspectorModal({
     } finally {
       setExporting(false);
     }
-  }
-
-  function toggleBlock(id: string) {
-    setExpandedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
   }
 
   if (!open) return null;
@@ -210,197 +183,36 @@ export function ContextInspectorModal({
           </p>
         )}
 
-        {loading && entries.length === 0 ? (
+        {loading && turns.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-sm text-[var(--pd-ink-3)]">
             正在读取最近轮次的上下文快照…
           </div>
-        ) : entries.length === 0 ? (
+        ) : turns.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center">
             <p className="text-sm font-medium text-[var(--pd-ink)]">还没有可透视的对话轮次</p>
             <p className="text-xs text-[var(--pd-ink-3)]">在底部对讲条发出一句话后，这里会展示发给模型的每一块上下文、来源、估算 Token 数与前缀匹配比例。</p>
           </div>
         ) : (
-          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,26%)_1fr] md:grid-rows-1 md:grid-cols-[220px_1fr]">
             {/* Left Turn/Step List */}
             <aside className="border-b md:border-b-0 md:border-r border-[var(--pd-edge)] bg-[var(--pd-back)]/60 overflow-y-auto p-2.5 space-y-1.5">
               <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-[var(--pd-ink-3)]">
-                最近请求快照（{entries.length}）
+                最近发言（{turns.length}）
               </div>
-              {entries.map((entry, idx) => {
-                const selected = idx === selectedIdx;
-                const pct = Math.round(entry.estimated_cache_hit_rate * 100);
-                return (
-                  <button
-                    key={`${entry.turn}:${entry.step}`}
-                    type="button"
-                    onClick={() => setSelectedIdx(idx)}
-                    className={`w-full text-left rounded-xl border px-3 py-2 transition-colors space-y-1 ${
-                      selected
-                        ? "border-[var(--pd-accent)]/50 bg-[var(--pd-paper)] shadow-xs"
-                        : "border-transparent hover:bg-[var(--pd-paper)]/70"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1 text-[11px]">
-                      <span className="pd-mono text-[var(--pd-ink-3)]">
-                        Step {entry.step} · {ago(entry.created)}
-                      </span>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                        style={{
-                          background: entry.prefix_matched ? "var(--pd-sage-soft)" : "var(--pd-ochre-soft)",
-                          color: entry.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)",
-                        }}
-                      >
-                        匹配 {pct}%
-                      </span>
-                    </div>
-                    <div className="truncate text-xs font-medium text-[var(--pd-ink)]">
-                      {entry.user_preview}
-                    </div>
-                    <div className="flex items-center justify-between text-[10.5px] text-[var(--pd-ink-3)]">
-                      <span>{entry.total_tokens.toLocaleString()} tok</span>
-                      {entry.model && <span className="truncate max-w-[110px] pd-mono">{entry.model}</span>}
-                    </div>
-                  </button>
-                );
-              })}
+              {turns.map((turn, idx) => (
+                <button type="button" key={turn.turn} onClick={() => setSelectedIdx(idx)}
+                  aria-pressed={idx === selectedIdx}
+                  className={`w-full text-left rounded-xl border px-3 py-2 space-y-1 \${idx === selectedIdx
+                    ? "border-[var(--pd-accent)]/50 bg-[var(--pd-paper)] shadow-xs"
+                    : "border-transparent hover:bg-[var(--pd-paper)]/70"}`}>
+                  <div className="line-clamp-2 break-words text-xs font-medium text-[var(--pd-ink)]">{turnTitle(turn)}</div>
+                  <div className="text-[11px] text-[var(--pd-ink-3)]">
+                    {ago(turn.created)} · {turn.snapshots} 次请求 · {turn.calls.length} 次调用
+                  </div>
+                </button>
+              ))}
             </aside>
-
-            {/* Right Inspector Details */}
-            {active && (
-              <div className="min-h-0 overflow-y-auto p-5 space-y-5">
-                {/* KPI Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
-                    <div className="text-[11px] text-[var(--pd-ink-3)]">本轮总 Token（估算）</div>
-                    <div className="mt-0.5 text-lg font-bold text-[var(--pd-ink)]">
-                      {active.total_tokens.toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
-                    <div className="text-[11px] text-[var(--pd-ink-3)]">稳定前缀 Token（估算）</div>
-                    <div className="mt-0.5 text-lg font-bold text-[var(--pd-sage)]">
-                      {active.stable_prefix_tokens.toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
-                    <div className="text-[11px] text-[var(--pd-ink-3)]">前缀匹配占比（估算）</div>
-                    <div
-                      className="mt-0.5 text-lg font-bold"
-                      style={{ color: active.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)" }}
-                    >
-                      {Math.round(active.estimated_cache_hit_rate * 100)}%
-                    </div>
-                    <div className="text-[10px] pd-mono text-[var(--pd-ink-3)]">
-                      {active.prefix_matched ? "✓ 前缀一致" : "○ 首次/变化"} · #{active.prefix_hash}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
-                    <div className="text-[11px] text-[var(--pd-ink-3)]">本轮动态尾部</div>
-                    <div className="mt-0.5 text-lg font-bold text-[var(--pd-ochre)]">
-                      {zoneTotals.dynamic_tail.toLocaleString()}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Visual Stacked Token Bar */}
-                <div className="space-y-2">
-                  <div className="h-3 w-full rounded-full overflow-hidden flex bg-[var(--pd-back)] border border-[var(--pd-edge)]">
-                    {(["stable_prefix", "append_history", "dynamic_tail"] as const).map(zone => {
-                      const pct = active.total_tokens > 0 ? (zoneTotals[zone] / active.total_tokens) * 100 : 0;
-                      if (pct <= 0) return null;
-                      return (
-                        <div
-                          key={zone}
-                          title={`${ZONE_META[zone].label}: ${zoneTotals[zone]} tok (${Math.round(pct)}%)`}
-                          style={{ width: `${pct}%`, background: ZONE_META[zone].color }}
-                        />
-                      );
-                    })}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-3">
-                      {(["stable_prefix", "append_history", "dynamic_tail"] as const).map(zone => (
-                        <span key={zone} className="inline-flex items-center gap-1.5 text-[var(--pd-ink-2)]">
-                          <span className="h-2 w-2 rounded-full" style={{ background: ZONE_META[zone].color }} />
-                          {ZONE_META[zone].label}: <strong>{zoneTotals[zone]}</strong>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      {(["all", "stable_prefix", "append_history", "dynamic_tail"] as const).map(f => (
-                        <button
-                          key={f}
-                          type="button"
-                          onClick={() => setZoneFilter(f)}
-                          className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
-                            zoneFilter === f
-                              ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]"
-                              : "text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)]"
-                          }`}
-                        >
-                          {f === "all" ? "全部" : f === "stable_prefix" ? "前缀" : f === "append_history" ? "历史" : "动态"}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {requestDetails(active)}
-                <TurnActivity current={active} entries={entries} />
-                {/* Expandable Context Blocks */}
-                <div className="space-y-2">
-                  {filteredBlocks.map(block => {
-                    const isOpen = expandedIds.has(block.id);
-                    const zone = ZONE_META[block.cache_zone];
-                    const share = active.total_tokens > 0 ? Math.round((block.tokens / active.total_tokens) * 100) : 0;
-                    return (
-                      <div
-                        key={block.id}
-                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] overflow-hidden"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleBlock(block.id)}
-                          className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--pd-back)]/60 transition-colors"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            {isOpen ? (
-                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
-                            )}
-                            <span className="truncate text-[13px] font-medium text-[var(--pd-ink)]">
-                              {blockLabels[block.id] ?? block.label}
-                            </span>
-                            <span className="hidden sm:inline shrink-0 rounded bg-[var(--pd-back)] px-1.5 py-0.5 text-[10.5px] text-[var(--pd-ink-2)]">
-                              {SOURCE_LABELS[block.source]}
-                            </span>
-                            <span
-                              className="hidden sm:inline shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
-                              style={{ background: zone.bg, color: zone.color }}
-                            >
-                              {zone.label}
-                            </span>
-                          </div>
-                          <div className="shrink-0 flex items-center gap-2 pd-mono text-[11.5px] text-[var(--pd-ink-2)]">
-                            <strong>{block.tokens.toLocaleString()} tok</strong>
-                            <span className="text-[var(--pd-ink-3)]">({share}%)</span>
-                          </div>
-                        </button>
-                        {isOpen && (
-                          <div className="border-t border-[var(--pd-edge)] bg-[var(--pd-back)]/70 p-3">
-                            <pre className="max-h-[280px] overflow-auto whitespace-pre-wrap break-words pd-mono text-[11.5px] leading-relaxed text-[var(--pd-ink)]">
-                              {block.content}
-                            </pre>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            {selectedTurn && <TurnOverview key={selectedTurn.turn} turn={selectedTurn} />}
           </div>
         )}
       </div>
@@ -451,4 +263,267 @@ export function TurnActivity({ current, entries }: { current: ContextInspectorEn
       </li>)}</ol>
     </details>}
   </section>;
+}
+
+type TimelineTurn = ContextTimeline["turns"][number];
+type Step = TimelineTurn["steps"][number];
+const turnTitle = (turn: TimelineTurn) => turn.question || turn.steps[0]?.user_preview || "未记录发言正文";
+const signed = (n: number) => (n > 0 ? "+" : "") + n.toLocaleString();
+const blockTitle = (block: ContextInspectorBlock) => blockLabels[block.id] ?? block.label;
+
+export function restoreSteps(turn: TimelineTurn) {
+  let blocks: ContextInspectorBlock[] = [];
+  return turn.steps.map(step => {
+    blocks = step.comparison.change === "append" ? [...blocks, ...step.blocks] : step.blocks;
+    return { ...step, blocks };
+  });
+}
+
+function differences(step: Step, previous: Step) {
+  if (step.comparison.change === "settings") return ["模型或推理设置"];
+  const changed = new Set<string>();
+  const before = new Map(previous.blocks.map(b => [b.id, b]));
+  for (const block of step.blocks) {
+    const old = before.get(block.id);
+    if (old && old.content !== block.content) changed.add(blockTitle(block));
+    else if (!old && !block.id.startsWith("msg:")) changed.add("新增 " + blockTitle(block));
+    before.delete(block.id);
+  }
+  for (const block of before.values()) changed.add("移除 " + blockTitle(block));
+  return changed.size ? [...changed] : ["消息顺序或续接信息"];
+}
+
+export function TurnOverview({turn}: {turn: TimelineTurn}) {
+  const steps = useMemo(() => restoreSteps(turn), [turn]);
+  const [expanded, setExpanded] = useState<number>();
+  const first = steps[0], last = steps.at(-1);
+  const incomplete = turn.snapshots !== steps.length || steps.some((s,i) => s.step !== i);
+  const calls = turn.calls;
+  const unmatched = calls.filter(c => !steps.some(s => s.step === c.first_result_step));
+  const status = { running:"进行中", done:"已完成", failed:"失败", unknown:"结果待核实", cancelled:"已取消" };
+  return <div className="min-h-0 overflow-y-auto p-4 md:p-5 space-y-4 text-[var(--pd-ink)]">
+    <header className="space-y-1.5">
+      <h3 className="font-semibold text-sm break-words line-clamp-3">{turnTitle(turn)}</h3>
+      <p className="text-xs text-[var(--pd-ink-2)]">
+        {status[turn.status]} · {turn.snapshots} 次模型请求 · {calls.length} 次工具调用
+        {last && <> · 末步输入 {last.total_tokens.toLocaleString()} · 累计输入 {steps.reduce((n,s)=>n+s.total_tokens,0).toLocaleString()} tokens</>}
+      </p>
+      <p className="text-[11px] text-[var(--pd-ink-3)]">按相邻请求的公共前缀估算，实际缓存命中与计费以模型服务为准。</p>
+      {incomplete && <p className="text-xs text-[var(--pd-crimson)]">快照不完整，仅统计可还原的步骤。</p>}
+      {!first && <p className="text-xs">本轮没有可展示的模型请求。</p>}
+    </header>
+    <div className="rounded-xl border border-[var(--pd-edge)] divide-y divide-[var(--pd-edge)] overflow-hidden">
+      {steps.map((step,i) => {
+        const previous = steps[i-1];
+        const cmp = step.comparison;
+        const rewrite = previous && cmp.scope === "within_turn" && cmp.change !== "append";
+        const receipts = calls.filter(c => c.first_result_step === step.step);
+        const raw = turn.steps[i]!;
+        const isOpen = expanded === step.step;
+        const delta = previous && cmp.scope === "within_turn" ? step.total_tokens - previous.total_tokens : undefined;
+        return <section key={step.step} className="bg-[var(--pd-paper)]">
+          <button type="button" aria-expanded={isOpen} onClick={()=>setExpanded(isOpen ? undefined : step.step)}
+            className="w-full text-left px-3 py-2.5 hover:bg-[var(--pd-back)] space-y-1">
+            <span className="flex flex-wrap items-center gap-2 text-xs">
+              {isOpen ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+              <strong>{step.step === 0 ? "初始上下文" : "Step " + step.step}</strong>
+              <span className="pd-mono">{delta === undefined ? step.total_tokens.toLocaleString() : signed(delta)} tok</span>
+              {cmp.scope !== "initial" && <span className="ml-auto text-[var(--pd-sage)]">
+                {cmp.scope === "cross_turn" ? "跨轮" : "轮内"}可复用 {step.matched_prefix_tokens.toLocaleString()} · {Math.round(step.estimated_cache_hit_rate * 100)}%
+              </span>}
+            </span>
+            {rewrite && <span className="block pl-5 text-xs text-[var(--pd-crimson)] break-words">
+              前文变化 · {differences(step,previous).join("、")} · 上一步有 {cmp.lost_tokens.toLocaleString()} tokens 无法复用
+            </span>}
+            {receipts.map((c,k) => <span key={k} className={`block pl-5 text-xs break-words \${c.status === "failed" ? "text-[var(--pd-crimson)]" : "text-[var(--pd-ink-2)]"}`}>
+              {c.skill ? "加载 Skill · " + c.skill : c.name} · {states[c.status]} {c.code ?? ""}
+              {c.recall_count !== undefined && " · " + c.recall_count + " 条回忆"}
+              {c.presentations?.map(v=>" · "+display[v])}
+            </span>)}
+          </button>
+          {isOpen && <StepDetails active={step} added={cmp.change === "append" ? raw.blocks : undefined} />}
+        </section>;
+      })}
+    </div>
+    {unmatched.length > 0 && <div className="text-xs text-[var(--pd-ink-2)]">
+      <p>未关联到具体请求的回执</p>
+      {unmatched.map((c,i)=><p key={i}>{c.name === "private" ? "私人操作" : c.name} · {states[c.status]} {c.code}</p>)}
+    </div>}
+    {last && <details className="text-xs">
+      <summary className="cursor-pointer">方法与工具回执详情</summary>
+      <TurnActivity current={{...last, activity:calls}} entries={[{...last, activity:calls}, ...steps.slice(0,-1)]}/>
+    </details>}
+    {turn.answer && <details className="text-xs">
+      <summary className="cursor-pointer">最终回复</summary>
+      <p className="mt-2 whitespace-pre-wrap break-words leading-6">{turn.answer}</p>
+    </details>}
+  </div>;
+}
+
+function StepDetails({active, added}: {active:Step; added?:ContextInspectorBlock[]}) {
+  const [full, setFull] = useState(!added);
+  const [zoneFilter, setZoneFilter] = useState<"all" | ContextCacheZone>("all");
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(["tail:l0_desk", "tail:l2_brief", "tail:focus", "tail:recall"]));
+
+  const zoneTotals = useMemo(() => {
+    const totals: Record<ContextCacheZone, number> = { stable_prefix: 0, append_history: 0, dynamic_tail: 0 };
+    if (!active) return totals;
+    for (const block of active.blocks) {
+      totals[block.cache_zone] += block.tokens;
+    }
+    return totals;
+  }, [active]);
+
+  const filteredBlocks = useMemo(() => {
+    if (!active) return [];
+    const visible = full ? active.blocks : added ?? [];
+    if (zoneFilter === "all") return visible;
+    return visible.filter(b => b.cache_zone === zoneFilter);
+  }, [active, zoneFilter, full, added]);
+
+  function toggleBlock(id: string) {
+    setExpandedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  return <div className="space-y-3 px-3 pb-3">
+    {added && <label className="flex items-center gap-2 text-xs">
+      <input type="checkbox" checked={full} onChange={e => setFull(e.target.checked)} />
+      展示完整请求（本步新增 {added.length} 块）
+    </label>}
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+          <div className="text-[11px] text-[var(--pd-ink-3)]">本步输入（估算）</div>
+          <div className="mt-0.5 text-lg font-bold text-[var(--pd-ink)]">
+            {active.total_tokens.toLocaleString()}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+          <div className="text-[11px] text-[var(--pd-ink-3)]">稳定前缀 Token（估算）</div>
+          <div className="mt-0.5 text-lg font-bold text-[var(--pd-sage)]">
+            {active.stable_prefix_tokens.toLocaleString()}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+          <div className="text-[11px] text-[var(--pd-ink-3)]">可复用前缀（估算）</div>
+          <div
+            className="mt-0.5 text-lg font-bold"
+            style={{ color: active.prefix_matched ? "var(--pd-sage)" : "var(--pd-ochre)" }}
+          >
+            {Math.round(active.estimated_cache_hit_rate * 100)}%
+          </div>
+          <div className="text-[10px] pd-mono text-[var(--pd-ink-3)]">
+            {active.prefix_matched ? "静态前缀一致" : "静态首次或变化"} · #{active.prefix_hash}
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3.5 py-2.5">
+          <div className="text-[11px] text-[var(--pd-ink-3)]">本步动态部分</div>
+          <div className="mt-0.5 text-lg font-bold text-[var(--pd-ochre)]">
+            {zoneTotals.dynamic_tail.toLocaleString()}
+          </div>
+        </div>
+      </div>
+
+      {/* Visual Stacked Token Bar */}
+      <div className="space-y-2">
+        <div className="h-3 w-full rounded-full overflow-hidden flex bg-[var(--pd-back)] border border-[var(--pd-edge)]">
+          {(["stable_prefix", "append_history", "dynamic_tail"] as const).map(zone => {
+            const pct = active.total_tokens > 0 ? (zoneTotals[zone] / active.total_tokens) * 100 : 0;
+            if (pct <= 0) return null;
+            return (
+              <div
+                key={zone}
+                title={`${ZONE_META[zone].label}: ${zoneTotals[zone]} tok (${Math.round(pct)}%)`}
+                style={{ width: `${pct}%`, background: ZONE_META[zone].color }}
+              />
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3">
+            {(["stable_prefix", "append_history", "dynamic_tail"] as const).map(zone => (
+              <span key={zone} className="inline-flex items-center gap-1.5 text-[var(--pd-ink-2)]">
+                <span className="h-2 w-2 rounded-full" style={{ background: ZONE_META[zone].color }} />
+                {ZONE_META[zone].label}: <strong>{zoneTotals[zone]}</strong>
+              </span>
+            ))}
+          </div>
+          <div className="flex items-center gap-1">
+            {(["all", "stable_prefix", "append_history", "dynamic_tail"] as const).map(f => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setZoneFilter(f)}
+                className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                  zoneFilter === f
+                    ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]"
+                    : "text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)]"
+                }`}
+              >
+                {f === "all" ? "全部" : f === "stable_prefix" ? "前缀" : f === "append_history" ? "历史" : "动态"}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {requestDetails(active)}
+
+      {/* Expandable Context Blocks */}
+      <div className="space-y-2">
+        {filteredBlocks.map(block => {
+          const isOpen = expandedIds.has(block.id);
+          const zone = ZONE_META[block.cache_zone];
+          const share = active.total_tokens > 0 ? Math.round((block.tokens / active.total_tokens) * 100) : 0;
+          return (
+            <div
+              key={block.id}
+              className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={() => toggleBlock(block.id)}
+                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-[var(--pd-back)]/60 transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)]" />
+                  )}
+                  <span className="truncate text-[13px] font-medium text-[var(--pd-ink)]">
+                    {blockLabels[block.id] ?? block.label}
+                  </span>
+                  <span className="hidden sm:inline shrink-0 rounded bg-[var(--pd-back)] px-1.5 py-0.5 text-[10.5px] text-[var(--pd-ink-2)]">
+                    {SOURCE_LABELS[block.source]}
+                  </span>
+                  <span
+                    className="hidden sm:inline shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                    style={{ background: zone.bg, color: zone.color }}
+                  >
+                    {zone.label}
+                  </span>
+                </div>
+                <div className="shrink-0 flex items-center gap-2 pd-mono text-[11.5px] text-[var(--pd-ink-2)]">
+                  <strong>{block.tokens.toLocaleString()} tok</strong>
+                  <span className="text-[var(--pd-ink-3)]">({share}%)</span>
+                </div>
+              </button>
+              {isOpen && (
+                <div className="border-t border-[var(--pd-edge)] bg-[var(--pd-back)]/70 p-3">
+                  <pre className="max-h-[280px] overflow-auto whitespace-pre-wrap break-words pd-mono text-[11.5px] leading-relaxed text-[var(--pd-ink)]">
+                    {block.content}
+                  </pre>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+  </div>;
 }

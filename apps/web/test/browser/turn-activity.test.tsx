@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ContextInspectorEntry } from "@lumio/schema";
 import { createdProject, projectArrival } from "../../src/client/desk/project-arrival.ts";
-import { TurnActivity } from "../../src/client/desk/context-inspector-modal.tsx";
+import { TurnActivity, TurnOverview, restoreSteps } from "../../src/client/desk/context-inspector-modal.tsx";
 
 test("each step shows the actual turn outcome and the current selection independently", () => {
   const current = ContextInspectorEntry.parse({
@@ -42,4 +42,27 @@ test("only confirmed new projects switch desks and explicit or busy users keep t
   expect(projectArrival("新建项目", false, true)).toBe("deferred");
   for (const message of ["只创建，不要打开", "先别切换", "留在这里", "create a project without switching"])
     expect(projectArrival(message, false, false)).toBe("deferred");
+});
+
+test("one turn shows appends once and flags a changed block without reusing removed content", () => {
+  const created = "2026-12-15T01:00:00Z";
+  const base = ContextInspectorEntry.parse({
+    turn:"fixture", step:0, created, user_preview:"one question", total_tokens:120, tools_tokens:0,
+    stable_prefix_tokens:60, matched_prefix_tokens:0, estimated_cache_hit_rate:0,
+    prefix_hash:"fixture", prefix_matched:false, blocks:[],
+  });
+  const block = {id:"tail:focus",label:"focus",source:"focus",cache_zone:"dynamic_tail",tokens:60,bytes:120,content:"initial"} as const;
+  const turn = {turn:"fixture",created,status:"done" as const,transcript:"included" as const,answer:"final",
+    snapshots:3,calls:[{name:"history__recall",created,status:"succeeded" as const,fields:[],first_result_step:1}],
+    steps:[
+      {...base,blocks:[block],comparison:{scope:"initial",change:"base",lost_tokens:0} as const},
+      {...base,step:1,total_tokens:160,matched_prefix_tokens:120,estimated_cache_hit_rate:0.75,
+        blocks:[{...block,id:"msg:1:tool",content:"extra"}],comparison:{scope:"within_turn",change:"append",lost_tokens:0} as const},
+      {...base,step:2,blocks:[{...block,content:"changed"}],comparison:{scope:"within_turn",change:"messages",lost_tokens:100} as const},
+    ]};
+  expect(restoreSteps(turn).map(s=>s.blocks.map(b=>b.content))).toEqual([["initial"],["initial","extra"],["changed"]]);
+  const html = renderToStaticMarkup(<TurnOverview turn={turn}/>);
+  for (const word of ["初始上下文","+40 tok","轮内可复用 120","前文变化","页面现场与选区","100 tokens 无法复用","最终回复"])
+    expect(html).toContain(word);
+  expect(html.match(/one question/g)).toHaveLength(1);
 });

@@ -1,3 +1,4 @@
+import { contextSnapshots } from "../src/context-snapshots.ts";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -233,5 +234,31 @@ test("an uncertain write settles later prepared calls without invoking or replay
     const f = fixture(db, model, [tool]), request = { request_id: "synthetic-unknown-pair", message: "合成写入" }; const result = await f.service.chat(request, owner);
     expect(result.turn.status).toBe("unknown"); expect(f.store.calls(result.turn.id).map(call => call.status)).toEqual(["unknown", "failed"]);
     const restarted = new AssistantService(f.store, model, [tool], f.context); restarted.recover(); expect(await restarted.chat(request, owner)).toEqual(result); expect(invoked).toBe(1);
+  } finally { db.close(); }
+});
+
+test("context append chains preserve complete requests, isolate rewrites and recover at checkpoints", () => {
+  const db = new Database(":memory:");
+  try {
+    const {store} = fixture(db, { async complete() { throw Error("unused"); } });
+    const conversation = "conv_00000000000000000000000001", turn = "turn_00000000000000000000000001";
+    store.putConversation({ id: conversation, owner, title:"Fixture", created:time, updated: time, revision:1 });
+    store.putTurn({ id: turn, conversation, created:time, request_id:"context-append-fixture", status:"done" });
+    const initial: AssistantModelRequest = { model:"synthetic", reasoning_effort:"high", tools:[],
+      messages:[{ role:"system", content:"fixed".repeat(800) },{role:"user", content:"fixture"}] };
+    const second: AssistantModelRequest = { ...initial, messages:[...initial.messages,
+      {role:"assistant",content:"",continuation:{encrypted_content:"fixture"},tool_calls:[{id:"a",name:"read",args:{}}]},
+      {role:"tool",tool_call_id:"a",content:"result"}] };
+    const changed = { ...second, messages:second.messages.map(m => m.role === "system" ? {...m,content:"changed".repeat(600)} : m) };
+    const requests = [initial, second, second, changed, changed, changed, {...changed,model:"new"}];
+    requests.forEach((r,i) => store.putContext(turn,i,r,time,i < 5 ? toolActor.id : other));
+    const rows = db.query<{request:string},[]>( "SELECT request FROM assistant_contexts ORDER BY step").all();
+    expect(rows.map(r=>JSON.parse(r.request).append_v ?? 0)).toEqual([0,1,1,0,1,0,0]);
+    expect(rows[1]!.request.length).toBeLessThan(rows[0]!.request.length / 4);
+    expect([...contextSnapshots(db,turn)].map(s=>s.request)).toEqual(requests);
+    db.exec("UPDATE assistant_contexts SET request=json_set(request,'$.count',99) WHERE step=1");
+    expect([...contextSnapshots(db,turn)].map(s=>!!s.request)).toEqual([true,false,false,true,true,true,true]);
+    db.exec("DELETE FROM assistant_contexts WHERE step=3");
+    expect([...contextSnapshots(db,turn)].find(s=>s.step===4)?.request).toBeUndefined();
   } finally { db.close(); }
 });

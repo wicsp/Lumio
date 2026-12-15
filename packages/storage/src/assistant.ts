@@ -1,3 +1,4 @@
+import { encodeContext } from "./context-snapshots.ts";
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { KnowledgeOriginal, ContextInspectorEntry, WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
@@ -429,7 +430,7 @@ export class SqliteAssistantStore implements AssistantStore {
   putContext(turn: string, step: number, input: AssistantModelRequest, created: string, toolActor?: string): void {
     if (!Number.isSafeInteger(step) || step < 0) throw new StorageError("INVALID", { key: "assistant.invalid_model_request_sequence_number", args: [] });
     this.db.query("INSERT INTO assistant_contexts(turn,step,request,created,tool_actor) VALUES(?,?,?,?,?)")
-      .run(idOf("turn").parse(turn), step, JSON.stringify(AssistantModelRequest.parse(input)), Timestamp.parse(created), toolActor === undefined ? null : idOf("act").parse(toolActor));
+      .run(idOf("turn").parse(turn), step, encodeContext(this.db, turn, step, toolActor ?? null, AssistantModelRequest.parse(input)), Timestamp.parse(created), toolActor === undefined ? null : idOf("act").parse(toolActor));
   }
   memories(owner: string): AssistantMemory[] {
     return this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_memories WHERE owner=? ORDER BY rowid").all(owner).map((row) => AssistantMemory.parse(JSON.parse(row.record)));
