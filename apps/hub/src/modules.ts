@@ -105,6 +105,8 @@ export class BusinessModules {
   readonly workbench: WorkbenchTools;
   readonly capabilities: Capabilities;
   readonly resources: Resources;
+  revisions?: import("./revisions.ts").Revisions;
+  noteMemory?: import("./note-memory.ts").NoteMemory;
   aiNotes?: AiNotes;
   trash!: Trash;
   inbox!: Inbox;
@@ -294,6 +296,7 @@ export class BusinessModules {
       this.personal?.tick();
       if (now().getTime() >= nextEmbedding) {
         nextEmbedding = now().getTime() + 10_000;
+        void this.noteMemory?.drain()?.catch(()=>{ /* durable leases expire and retry */ });
         void this.semantic.refresh(store.actors().filter(actor => actor.role === "human").map(actor => actor.id));
       }
       try { this.reconcile(); } catch { /* Persisted pending results remain for the next pass. */ }

@@ -66,7 +66,7 @@ export class Inbox {
     private readonly onReady: (capture: Capture) => void, private readonly glances: Glances, private readonly artifacts: SqliteArtifacts) {
     this.state = new InboxStore(hub.db);
     ai.knowledgeProfileInUse = (profile, nextEngine) => this.state.profileInUse(profile, nextEngine);
-    this.files = new InboxFiles(config, issue);
+    this.files = new InboxFiles(config, issue, hub.db);
     this.indexOptions = { stateDir: config.stateDir };
   }
 
@@ -527,7 +527,7 @@ export class Inbox {
         assertNoteVisible(this.hub.db, capture.entity!.id!);
         assertNoteVisible(this.hub.db, id);
         const now = this.now();
-        const note = await this.files.card(id, input, actor.actor.id, now, revision);
+        const note = await this.files.card(id, input, actor.actor.id, now, revision, owner);
         await this.files.embed(original.note, note, owner, now);
         this.update(value, { ai_note: id, card: value.summary === "deep" ? "deep" : "ready", error: undefined });
         this.hub.audit(actor, revision ? "knowledge.ainote.update" : "knowledge.ainote.create", "allow", undefined, `applied:${id}`);

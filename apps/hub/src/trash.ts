@@ -13,6 +13,7 @@ import { HubError } from "./errors.ts";
 import { text as msg } from "./messages.ts";
 
 interface TrashModules {
+  noteMemory?: {forgetConversation(id:string):void};
   work: WorkService;
   workStore: SqliteWorkStore;
   assistant: AssistantService;
@@ -149,7 +150,7 @@ export class Trash {
     return this.store.db.transaction(() => {
       let reattached_tasks: string[] | undefined;
       if (item.kind === "conversation") {
-        if (change === "purge") {this.modules.native?.beforePurge(id);this.modules.assistantStore.purge(id);}
+        if (change === "purge") {this.modules.noteMemory?.forgetConversation(id);this.modules.native?.beforePurge(id);this.modules.assistantStore.purge(id);}
         else this.modules.assistantStore.removeTrash(id);
       } else if (change === "purge") this.modules.workStore.purge(item);
       else reattached_tasks = this.modules.work.restore(item, actor);
@@ -253,7 +254,9 @@ export class Trash {
     }
     const purgeRoot = change === "purge" ? await realpath(this.config.vault) : undefined;
     this.store.db.transaction(() => {
-      if (purgeRoot) KnowledgeEditingStore.purgeHistory(this.store.db, purgeRoot, item.id);
+      if (purgeRoot) for (const note of new Set([item.id,...companions.map(move=>move.owner)])) {
+        if (note) KnowledgeEditingStore.purgeHistory(this.store.db, purgeRoot, note);
+      }
       if (change === "delete-note") {
         this.store.db.query("INSERT INTO knowledge_trash VALUES (?,?,?)").run(item.id, move.to!, JSON.stringify(item));
         if (companions.length) this.store.db.query("INSERT INTO knowledge_trash_companions VALUES (?,?)").run(item.id, JSON.stringify(companions));

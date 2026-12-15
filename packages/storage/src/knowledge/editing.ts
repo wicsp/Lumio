@@ -1,3 +1,4 @@
+import { VersionStore, type VersionOrigin } from "./versions.ts";
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { join, basename } from "node:path";
@@ -43,6 +44,7 @@ interface Receipt {
     ready: number;
 }
 interface EditingHooks {
+    origin?: VersionOrigin;
     validateNew?(): Promise<void>;
     now: Date;
     validate?(bytes: Buffer): void;
@@ -65,6 +67,7 @@ export class KnowledgeEditingStore {
    CREATE INDEX IF NOT EXISTS knowledge_edit_versions_lookup ON knowledge_edit_versions(root,note,actor,seq);`);
     }
     static purgeHistory(db: Database, root: string, note: string): void {
+        VersionStore.purge(db,root,note);
         db.query(`DELETE FROM knowledge_edits WHERE (actor,request_id) IN
             (SELECT actor,request FROM knowledge_edit_versions WHERE root=? AND note=?)`).run(root, note);
         db.query("DELETE FROM knowledge_edit_versions WHERE root=? AND note=?").run(root, note);
@@ -164,7 +167,7 @@ export class KnowledgeEditingStore {
                 await this.settle(stale, before, hooks);
             this.db.transaction(() => {
                 this.db.query("INSERT INTO knowledge_edits(actor,request_id,fingerprint,path,before,after,result) VALUES (?,?,?,?,?,?,?)").run(actor, request.request_id, fingerprint, row.path, before.toString("utf8"), after.toString("utf8"), JSON.stringify(result));
-                if (!ai && !before.equals(after)) this.db.query(
+                if (!before.equals(after)) this.db.query(
                     "INSERT INTO knowledge_edit_versions(root,note,actor,request,saved_at) VALUES(?,?,?,?,?)",
                 ).run(root, id, actor, request.request_id, hooks.now.toISOString());
             })();
@@ -207,7 +210,10 @@ export class KnowledgeEditingStore {
         }
         if (!old.equals(after))
             await hooks.finalize(result.document, after, actor);
-        this.db.transaction(() => { hooks.audit(result.document, actor); this.db.query("UPDATE knowledge_edits SET ready=1 WHERE actor=? AND request_id=?").run(actor, request.request_id); })();
+        this.db.transaction(() => {
+            new VersionStore(this.db,root).record(id,row.path,receipt!.before,receipt!.after,hooks.origin ??
+                {actor,owner:ai ? undefined : actor,writer:ai ? "ai" : "human",reason:"edit",source:ai?.currentSource},hooks.now);
+            hooks.audit(result.document, actor); this.db.query("UPDATE knowledge_edits SET ready=1 WHERE actor=? AND request_id=?").run(actor, request.request_id); })();
         return result;
     }
     /**
@@ -227,7 +233,11 @@ export class KnowledgeEditingStore {
         const result = KnowledgeUpdateResult.parse(JSON.parse(stale.result));
         if (!Buffer.from(stale.before).equals(after))
             await hooks.finalize(result.document, after, stale.actor);
-        this.db.transaction(() => { hooks.audit(result.document, stale.actor); this.db.query("UPDATE knowledge_edits SET ready=1 WHERE actor=? AND request_id=?").run(stale.actor, stale.request_id); })();
+        this.db.transaction(() => {
+            const ai = result.document.note.type === "ai-note" && result.document.frontmatter.generated_by === stale.actor;
+            new VersionStore(this.db,this.root).record(result.document.note.id!,stale.path,stale.before,stale.after,
+                {actor:stale.actor,owner:ai ? undefined : stale.actor,writer:ai ? "ai" : "human",reason:"recovered"});
+            hooks.audit(result.document, stale.actor); this.db.query("UPDATE knowledge_edits SET ready=1 WHERE actor=? AND request_id=?").run(stale.actor, stale.request_id); })();
     }
     private abandon(actor: string, request: string): void { this.db.query("UPDATE knowledge_edits SET ready=-1 WHERE actor=? AND request_id=?").run(actor, request); }
 }

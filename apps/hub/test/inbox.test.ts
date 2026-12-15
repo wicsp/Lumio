@@ -9,7 +9,7 @@ import { parseFrontmatter } from "@lumio/knowledge";
 import { newId } from "@lumio/foundation";
 import {
   AIConnection, AIProfile, AiNote, AssistantMain, Capture, CaptureCreate, CaptureCreateResult, CaptureList, KnowledgeAIBinding,
-  KnowledgeOriginal, NoteDetail, NoticeList, ORIGINAL_CAPABILITY_NAME, Paper, SearchResult, SecurityReviewResult, Source, TrashListResult, TrashRestoreResult,
+  VersionPage, RevisionResult, KnowledgeOriginal, NoteDetail, NoticeList, ORIGINAL_CAPABILITY_NAME, Paper, SearchResult, SecurityReviewResult, Source, TrashListResult, TrashRestoreResult,
   Collection, CollectionSubmit, ExecutionOverview, Glance, GlanceCreate, Job, JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
@@ -165,6 +165,15 @@ test("captures without a model, deduplicates, searches the original, then genera
     expect(refreshed).toMatchObject({ state: "ready", original: ready.original, ai_note: deep.ai_note, attempt: 2 });
     expect((await f.original(id)).frontmatter.sha256).not.toBe(original.frontmatter.sha256);
     expect((await f.original(id)).body).toContain("newxenolithmarker");
+    const history = VersionPage.parse(await (await f.api("/v2/knowledge/versions?note="+id)).json());
+    const extraction = history.versions.find(row=>row.original && row.before)!;
+    expect(extraction.before?.body).toBe(original.body);
+    expect(extraction.evidence[0]?.id).toBe(ready.id);
+    const result = await f.api("/v2/knowledge/revision-commands","POST",{
+      op:"restore",seq:extraction.seq,revision:extraction.after.revision,request_id:randomUUID(),side:"before"
+    });
+    expect(RevisionResult.parse(await result.json()).items[0]?.state).toBe("applied");
+    expect((await f.original(id)).frontmatter.sha256).toBe(original.frontmatter.sha256);
     expect(f.hub.store.db.query("SELECT 1 FROM audit WHERE actor_id=? AND operation='knowledge.ainote.update'").get(f.hub.store.inboxActor().id)).toBeTruthy();
   } finally { await f.close(); }
 });

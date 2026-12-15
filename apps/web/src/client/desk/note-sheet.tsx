@@ -1,3 +1,4 @@
+import { VersionPanel } from "./version-panel.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaperAnnotation } from "@lumio/schema";
 import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
@@ -236,6 +237,8 @@ export function NoteSheet({
     >
       {/* Paper Top-Right Actions (never overlaps top-center HUD!) */}
       <div className="pd-paper-actions">
+        {editable && doc.data && <VersionPanel key={noteId} session={session} note={noteId} revision={doc.data.revision}
+          blocked={editingBody || saveState==="saving" || !!paper.current?.writer.dirty} refresh={onRefresh}/>}
         {saveState === "saving" && <span className="text-[11px] text-[var(--pd-ink-3)] mr-1">保存中…</span>}
         {saveState === "saved" && <span className="text-[11px] text-[var(--pd-sage)] mr-1">已保存</span>}
         {editable && doc.data && !flipped && (

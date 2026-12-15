@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+import { VersionStore, originalBytes } from "@lumio/storage";
 import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +29,9 @@ export interface CapturePlan {
 export class InboxFiles {
   private readonly vault: string;
   private readonly options: { stateDir: string };
-  constructor(config: HubConfig, private readonly issue: (path: string, message: string) => void) {
+  private versions?: VersionStore;
+  constructor(config: HubConfig, private readonly issue: (path: string, message: string) => void, db?: Database) {
+    if (db && config.vault) this.versions = new VersionStore(db,config.vault);
     this.vault = config.vault;
     this.options = { stateDir: config.stateDir };
   }
@@ -84,6 +88,7 @@ export class InboxFiles {
     let existing;
     try { existing = await readOriginalFile(this.vault, plan.original); }
     catch (cause) { if (!(cause instanceof CoreError) || cause.code !== "NOTE_NOT_FOUND") throw cause; }
+    const previous = existing && await originalBytes(this.vault,plan.original);
     if (existing?.frontmatter.of === input.of && existing.frontmatter.sha256 === digest(input.body) &&
         existing.frontmatter.extractor === input.extractor && existing.frontmatter.captured === input.captured) {
       // The original was already published before an interruption.
@@ -94,6 +99,11 @@ export class InboxFiles {
       if (created.path !== plan.original) throw new CaptureFailure("extract_failed");
     }
     if (plan.entityBytes) await this.publishNote(plan.entity, plan.entityBytes);
+    const origin = {writer:"capture" as const,owner:capture.owner,actor:capture.owner,reason:"capture",source:capture.id};
+    if (this.versions) {
+      this.versions.record(input.of,plan.original,previous?.toString() ?? null,(await originalBytes(this.vault,plan.original)).toString(),origin,new Date(),true);
+      if (plan.entityBytes) this.versions.record(input.of,plan.entity.path,null,plan.entityBytes,origin);
+    }
     await this.commit([plan.original, ...(plan.entityBytes ? [plan.entity.path] : [])], capture.owner, "lumio: capture source");
   }
 
@@ -105,10 +115,11 @@ export class InboxFiles {
     await this.replaceNote(note, bytes, updated, actor, "lumio: triage capture");
   }
 
-  async card(id: string, input: KnowledgeAiNoteCreateArgs, actor: string, now: Date, revision?: string): Promise<NoteRef> {
+  async card(id: string, input: KnowledgeAiNoteCreateArgs, actor: string, now: Date, revision?: string, owner?:string): Promise<NoteRef> {
     if (!revision) {
       const note = renderAiNote(actor, input, { now, newId: () => id, tz: "UTC" });
       await this.publishNote(note.note, note.content.toString("utf8"));
+      this.versions?.record(id,note.note.path,null,note.content.toString(),{actor,owner,writer:"ai",reason:"card",model:input.model},now);
       await this.commit([note.note.path], actor, "lumio: save capture AI note");
       return note.note;
     }
@@ -118,7 +129,7 @@ export class InboxFiles {
     if (digest(bytes) !== revision || AiNote.parse(data).generated_by !== actor) throw new CaptureFailure("summary_failed");
     const updated = editKnowledgeDocument(bytes, document.note.title, input.body, now.toISOString(),
       { tags: input.tags, derived_from: input.derived_from, model: input.model });
-    await this.replaceNote(document.note, bytes, updated, actor, "lumio: save capture AI note");
+    await this.replaceNote(document.note, bytes, updated, actor, "lumio: save capture AI note",owner);
     return document.note;
   }
 
@@ -145,8 +156,9 @@ export class InboxFiles {
     return bytes;
   }
 
-  private async replaceNote(note: NoteRef, before: Buffer, after: Buffer, actor: string, message: string) {
+  private async replaceNote(note: NoteRef, before: Buffer, after: Buffer, actor: string, message: string, owner=actor) {
     if (!before.equals(after)) await writeFileAtomic(join(this.vault, note.path), after, { expectedContent: before });
+    this.versions?.record(note.id!,note.path,before.toString(),after.toString(),{actor,owner,writer:note.type==="ai-note"?"ai":"capture",reason:message});
     await this.commit([note.path], actor, message);
   }
 
