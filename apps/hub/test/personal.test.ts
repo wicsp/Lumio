@@ -429,3 +429,67 @@ test("owner workbench and saved Capture share one chat, authorization, and CalDA
       ? [tool("personal_todo_update", JSON.parse(previous.content))] : calls };
   }, true, true);
 });
+
+test("paper follow-up accepts exactly the last two public recommendations, with independent receipts and no replay", async () => {
+  const first = "https://arxiv.org/abs/2401.12345", second = "https://doi.org/10.1111/synthetic";
+  const name = "capture__import_link";
+  let step = 0;
+  await setup(async ({ hub, request }) => {
+    const { conversation } = AssistantMain.parse(await (await request("/v2/assistant/main",{ request_id: "paper-main-fixture" })).json());
+    const send = async (message: string, id: string) => AssistantChatResult.parse(await (await request("/v2/assistant/chat",
+      { conversation, request_id: "paper-accept-" + id, message })).json());
+    const initial = await send("帮我新建一个项目，叫「合成测试」，并推荐两篇经典论文。", "one");
+    expect(initial.turn.status).toBe("done");
+    expect(hub.modules.assistantStore.calls(initial.turn.id).map(c => c.name)).toEqual(["work__project__create"]);
+    expect(hub.modules.work.projects().filter(p => p.title === "合成测试")).toHaveLength(1);
+    const imported = await send("把这两篇导入", "two");
+    expect(imported.turn.status).toBe("done");
+    const calls = hub.modules.assistantStore.calls(imported.turn.id);
+    expect(calls.map(c => c.status)).toEqual(["succeeded","succeeded","failed"]);
+    expect(calls[0]?.result).toHaveProperty("capture");
+    expect(calls[1]?.result).toHaveProperty("capture");
+    expect((await send("把这两篇导入", "two")).turn.id).toBe(imported.turn.id);
+    expect(step).toBe(5);
+    const stale = await send("把这两篇导入", "three");
+    expect(hub.modules.assistantStore.calls(stale.turn.id)[0]?.status).toBe("failed");
+    expect((await send("不要导入这两篇", "four")).turn.status).toBe("done");
+  }, input => {
+    const hasImport = input.tools.some(t => t.name === name);
+    switch (++step) {
+      case 1: return reply("我只拿到网页检索工具，建项目的工具没有开放。");
+      case 2: return { content: "", tool_calls: [tool("work__project__create", { title: "合成测试" })] };
+      case 3: return reply("推荐 A (arXiv:2401.12345) 和 [B](" + second + ")。");
+      case 4:
+        expect(hasImport).toBe(true);
+        return { content: "", tool_calls: [tool(name, { url: first }), tool(name, { url: second }), tool(name, { url: "https://arxiv.org/abs/2401.99999" })] };
+      case 5: return reply("已提交。");
+      case 6: return { content: "", tool_calls: [tool(name, { url: first })] };
+      case 8: expect(hasImport).toBe(false);
+    }
+    return reply("请明确要导入哪些论文。");
+  }, false, true);
+});
+
+test("same-turn import is limited to returned paper URLs and the requested count", async () => {
+  await setup(async ({ hub, request }) => {
+    const first = "https://arxiv.org/abs/2401.12345", second = "https://arxiv.org/abs/2401.12346";
+    const name = "capture__import_link";
+    let step = 0;
+    const model = {
+      async searchWeb() { return { results: [first,second].map(url => ({url, title:"Synthetic",excerpt:"Fixture"})) }; },
+      async complete() {
+        if (++step === 1) return { content: "", tool_calls: [tool("web__search", { query: "Synthetic" })] };
+        if (step === 2) return { content: "", tool_calls: [
+          tool(name, { url: "https://arxiv.org/abs/2401.00001" }), tool(name, { url: first }), tool(name, { url: second }),
+        ] };
+        return reply("Done");
+      },
+    };
+    hub.modules.assistant.setModel(model);
+    const { conversation } = AssistantMain.parse(await (await request("/v2/assistant/main",{ request_id: "paper-find-main-fixture" })).json());
+    const result = AssistantChatResult.parse(await (await request("/v2/assistant/chat",
+      { conversation, request_id: "paper-find-import", message:"帮我搜索一篇论文并导入" })).json());
+    expect(result.turn.status).toBe("done");
+    expect(hub.modules.assistantStore.calls(result.turn.id).map(c => c.status)).toEqual(["succeeded","failed","succeeded","failed"]);
+  }, () => reply("unused"), false, true);
+});

@@ -6,7 +6,7 @@ import {
   type GlanceContextRetention, type AssistantModelMessage, type AssistantToolSpec, type FocusSnapshot, type ID_PREFIXES, type ResourceRef,
 } from "@lumio/schema";
 import {
-  fragmentMessages, fragmentRefs, messageSources, recallSources, fragmentOnSwitch, fragmentSummary, navigatedTopic, sameWorkbenchFocus, workbenchMemories, workbenchTurns, WorkbenchResources,
+  fragmentMessages, fragmentRefs, messageSources, recallSources, sourceRefs, fragmentOnSwitch, fragmentSummary, navigatedTopic, sameWorkbenchFocus, workbenchMemories, workbenchTurns, WorkbenchResources,
   type AssistantWorkbenchContext, type AssistantWorkbenchScope, type AssistantWorkbenchStore,
 } from "./workbench.ts";
 import { budgetRequest } from "./request-budget.ts";
@@ -16,8 +16,9 @@ import { captureReply, captureRetentionInstructions } from "./capture-context.ts
 import { answerRewriteInstructions, isAnswerRewrite, mainConversationInstructions, stableRuntimeInstructions } from "./prompt.ts";
 import { prepareDisclosedTools } from "./tool-disclosure.ts";
 
-import { independentProject, skillPlan, type SkillMode } from "./skills.ts";
+import { independentProject, skillPlan, guardedAction, deniesAction, type SkillMode } from "./skills.ts";
 import { ToolInputError, ToolRecovery } from "./tool-recovery.ts";
+export { guardedAction } from "./skills.ts";
 export { ToolInputError, describeInput } from "./tool-recovery.ts";
 export { estimateRequestTokens } from "./request-budget.ts";
 export { ASSISTANT_FRAGMENT_MAX_ATTEMPTS } from "./workbench.ts";
@@ -88,7 +89,7 @@ export interface AssistantContext {
   skillMode?: SkillMode;
   contextWindow?: number;
   workbench?: AssistantWorkbenchContext;
-  toolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope): readonly AssistantTool[];
+  toolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope, previousReply: () => Promise<string | undefined>): readonly AssistantTool[];
   glance?: {
     claim(owner: string, id: string, message: string): void;
     finish?(owner: string, id: string, message: string, decision?: GlanceContextRetention): Promise<void>;
@@ -469,7 +470,19 @@ export class AssistantService {
       const recallEnabled = !!resources && !rewrite && (!request.glance || !!request.capture) && !request.journal_range && !request.personal_edit;
       const recallTools = recallEnabled && this.tools.length > 0 && (history.length || this.store.otherExchanges)
         ? [recallTool(query => { requestedRecall = query; })] : [];
-      const turnTools: AssistantTool[] = [...this.tools, ...recallTools, ...(this.context.toolsForTurn?.(request, scope) ?? []),
+      // Resolve again at execution time. Never skip an ineligible previous turn to
+      // find an older answer, or offer draft/tool text as a paper recommendation.
+      const previousReply = async () => {
+        if (!recallEnabled || !workbench || !agent || !prior || prior.status !== "done" || prior.idea) return;
+        const input = this.receivedChat(owner, prior);
+        if (!input || input.glance || input.capture || input.record_idea || input.journal_range || input.personal_edit) return;
+        const entry = history.find(h => h.records[0]?.turn === prior.id);
+        const last = entry?.records.at(-1);
+        if (!entry || last?.role !== "assistant" || entry.calls.some(call => call.private_read)) return;
+        const current = new WorkbenchResources(workbench, agent, signal, scope);
+        if (await current.visible(sourceRefs(entry))) return last.content;
+      };
+      const turnTools: AssistantTool[] = [...this.tools, ...recallTools, ...(this.context.toolsForTurn?.(request, scope, previousReply) ?? []),
         ...(glance?.tool ? [glance.tool] : []), ...(glance?.readTool ? [glance.readTool] : [])];
       const tools = rewrite ? [] : state.idea && !this.context.allowVoiceActions ? turnTools.filter(tool => tool.effect === "read") : turnTools;
       const recovery = new ToolRecovery();
@@ -477,6 +490,8 @@ export class AssistantService {
       const mode = this.context.skillMode ?? "focused";
       const plan = mode !== "legacy" && !rewrite && (!request.glance || !!request.capture) && !state.idea && !request.journal_range && !request.personal_edit
         ? skillPlan(tools.map(t => t.spec), request.message, resolution?.focus?.primary?.module === "knowledge") : undefined;
+      let corrected = false;
+      let correction: string | undefined;
       let summarize = false;
       const maximum = this.context.maxSteps ?? 12;
       let pinnedDesk: { desk: string; revision: number } | undefined;
@@ -545,6 +560,10 @@ export class AssistantService {
         // Keep the prefix byte-identical across turns for KV prefix caching (current_time_utc lives in the dynamic tail).
         system += "\n\n" + stableRuntimeInstructions(deferredDomains);
         if (methods) system += methods.instructions;
+        const guard = methods && workbenchContext && !request.glance && !state.idea
+          ? guardedAction(request.message, exposedSpecs) : undefined;
+        if (guard && correction) system += "\nCapability correction: " + correction +
+          " is directly available. Re-evaluate the actual user request. Call it if authorized and clear, otherwise ask for the missing detail. Never invent an outcome or repeat a write.";
         if (summarize) system += "\nNo more tools. Explain the stopped operation and report only verified outcomes.";
         if (rewrite) {
           const preceding = await resources!.precedingExchange(history, prior?.id);
@@ -597,10 +616,13 @@ export class AssistantService {
             ...(screenImage ? { screen_image: { file: screenImage.file, sha256: screenImage.sha256 } } : {}) }) },
           { role: "user" as const, content: request.message },
         ] } : modelInput;
+        // Hold a potentially contradictory draft until we know the model's tool choice.
+        const checkAnswer = guard && !this.store.calls(state.id).some(c =>
+          c.name === guard || tools.some(t => t.spec.name === c.name && t.effect === "write"));
         this.store.putContext(state.id, step, snapshot, this.time(), this.toolActor?.id);
         emit({ type: "model_waiting", turn: state.id });
         let response = AssistantModelResponse.parse(await model.complete(modelInput, {
-          signal, ...(screenImages?.length ? { screenImages } : {}), token: (delta) => { if (!signal.aborted && !state.idea && !managedCapture) emit({ type: "token", turn: state.id, delta }); },
+          signal, ...(screenImages?.length ? { screenImages } : {}), token: (delta) => { if (!signal.aborted && !state.idea && !managedCapture && !checkAnswer) emit({ type: "token", turn: state.id, delta }); },
           reasoning: (text) => {
             for (let offset = 0; offset < text.length && !signal.aborted; offset += ASSISTANT_REASONING_DELTA_LIMIT) {
               emit({ type: "reasoning", turn: state.id, delta: text.slice(offset, offset + ASSISTANT_REASONING_DELTA_LIMIT) });
@@ -608,6 +630,18 @@ export class AssistantService {
           },
         }));
         signal.throwIfAborted();
+        if (guard && checkAnswer && !response.tool_calls.length) {
+          if (deniesAction(guard, response.content)) {
+            if (!corrected && step + 2 < maximum) {
+              corrected = true;
+              correction = guard;
+              continue;
+            }
+            response = { content: this.msg("index.unattempted_action", guard), tool_calls: [] };
+          }
+          if (response.content) emit({ type: "token", turn: state.id, delta: response.content });
+        }
+        correction = undefined;
         if (managedCapture && !response.tool_calls.length) {
           const final = captureReply(response.content);
           captureDecision = final.retention;

@@ -283,8 +283,8 @@ export class BusinessModules {
       skillMode: process.env.LUMIO_ASSISTANT_SKILLS === "legacy" ? "legacy"
         : process.env.LUMIO_ASSISTANT_SKILLS === "examples" ? "examples" : "focused",
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
-      toolsForTurn: (input, scope) =>
-        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...writingTools(config,store,this,options.authorize??authorize,now,input,scope),...(this.personal?.tools(input, scope) ?? [])] : [],
+      toolsForTurn: (input, scope, previousReply) =>
+        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
         run: this.native.run,

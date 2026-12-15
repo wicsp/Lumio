@@ -1,4 +1,4 @@
-import { AssistantError, type AssistantModel } from "@lumio/assistant";
+import { guardedAction, AssistantError, type AssistantModel } from "@lumio/assistant";
 import { AssistantModelRequest, AssistantModelResponse } from "@lumio/schema";
 import { DEEPSEEK_FLASH, DEEPSEEK_ORIGIN, WEB_SEARCH_TOOL, deepSeekCitationLinks, deepSeekSearchFailed, deepSeekWebSearchInstructions, searchDeepSeekWeb } from "./assistant-web-search.ts";
 
@@ -76,7 +76,11 @@ export class ChatCompletionsModel implements AssistantModel {
     const officialDeepSeek = url.origin === DEEPSEEK_ORIGIN;
     const showReasoning = officialDeepSeek && input.thinking === "on";
     // The foreground tool catalog controls whether this request may search at all.
-    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH && input.tools.some(tool => tool.name === WEB_SEARCH_TOOL);
+    // Prefer client search on action turns. Its results have a Lumio receipt,
+    // and the provider receives just one function catalog.
+    const user = input.messages.findLast(message => message.role === "user");
+    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH &&
+      input.tools.some(tool => tool.name === WEB_SEARCH_TOOL) && !guardedAction(user?.content ?? "", input.tools);
     const tools = [
       ...input.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })),
       ...(nativeSearch ? [{ type: "deepseek_web_search" }] : []),

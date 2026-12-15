@@ -18,11 +18,11 @@ export const skillExamples: Record<string, Record<string, unknown>> = {
 
 const cards = {
   desk: {
-    guide: "Check existing projects when needed. Create only on explicit request. A research question alone needs no project. Verify the returned ID. The desk client handles opening a newly created project. Never claim display without a presentation receipt.",
+    guide: "Check existing projects when needed. Create only on explicit request. A research question alone needs no project. When explicitly asked to create, call work__project__create before research. Verify the returned ID. The desk client handles opening a newly created project. Never claim display without a presentation receipt.",
     names: [projects, "work__project__show", projectCreate],
   },
   read: {
-    guide: "Label each paper as a recommendation unless supported by a search hit. Use search when asked to find papers. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
+    guide: "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued does not mean read. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
     names: [search, "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
   },
   write: {
@@ -51,7 +51,7 @@ export function skillPlan(specs: readonly AssistantToolSpec[], text: string, foc
   const writing = /记下|记录|写入|写到|笔记|保存|改写|\b(note|notes|write|save|record|rewrite)\b/iu.test(text);
   const signals: Record<Skill, string | undefined> = {
     desk: create || /项目|书桌|桌面|展示|打开|摆到|放到|并排|\b(projects?|desk|display|open|show)\b/iu.test(text) ? "message" : undefined,
-    read: /读|论文|文章|材料|检索|查找|搜索|对比|比较|\b(read|compare|papers?|articles?|search|find)\b/iu.test(text)
+    read: /读|论文|文章|材料|检索|查找|搜索|对比|比较|导入|\b(read|compare|papers?|articles?|search|find|import)\b/iu.test(text)
       ? "message" : focus && !create ? "focus" : undefined,
     write: available.has(save) && (!create || writing) ? "writing" : undefined,
     recall: isRecall(text) ? "message" : undefined,
@@ -104,4 +104,20 @@ export function projectSpec(spec: AssistantToolSpec): AssistantToolSpec {
   return { name: spec.name,
     description: 'Create a project only on explicit request. Example {"title":"<project title>"}. No status or request ID. For extra fields look up the full definition by name.',
     input_schema: { type: "object", properties: { title: properties.title }, required: ["title"], additionalProperties: false } };
+}
+
+const importLink = "capture__import_link";
+
+export function guardedAction(text: string, specs: readonly AssistantToolSpec[]) {
+  if (explicitlyCreatesProject(text) && !/(?:不要|不必|不用|无需|别|禁止).{0,5}(?:创建|新建|建项目)|\b(?:do not|don't|never)\b/iu.test(text)
+    && specs.some(t => t.name === projectCreate)) return projectCreate;
+  if (/导入|\bimport\b/iu.test(text) && specs.some(t => t.name === importLink)) return importLink;
+}
+
+export function deniesAction(action: string, answer: string) {
+  const topic = action === projectCreate ? /项目|project|work__project__create/iu : /导入|import|capture__import_link/iu;
+  return answer.split(/[。！？\n]/u).some(line =>
+    /(?:只(?:有|拿到|能用)|仅有).{0,15}(?:检索|搜索).{0,6}工具|only.{0,18}search tool/iu.test(line) ||
+    (topic.test(line) && /工具|权限|能力|接口|tool|access|function/iu.test(line) &&
+      /没(?:有|拿到|开放|提供|有权限)|未(?:开放|提供|启用|授权)|不可用|无权|无法使用|不能使用|未能使用|unavailable|not (?:available|enabled|provided)|no (?:access|tool)|(?:don't|do not|cannot|can't) (?:have|access|use)/iu.test(line)));
 }

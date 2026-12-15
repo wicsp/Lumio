@@ -514,3 +514,18 @@ test("DeepSeek completes tool continuations and saved conversation history; HTTP
     expect(JSON.stringify(events)).not.toContain("synthetic-private-provider-error"); expect(calls).toBe(6);
   } finally { await hub?.stop(); await rm(temp, { recursive: true, force: true }); }
 });
+
+test("Flash receives one callable catalog for project creation and imports, preserving observable search", async () => {
+  for (const [message, name] of [["帮我新建项目并查找论文","work__project__create"],["把这两篇导入","capture__import_link"]] as const) {
+    let checked = false;
+    const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" }, fake((_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.tools.map((t: { function?: { name: string } }) => t.function?.name)).toEqual([WEB_SEARCH_TOOL,name]);
+      checked = true;
+      return streamed(chunk({ content: "Synthetic" }, "stop") + "data: [DONE]\n\n");
+    }));
+    await model.complete({ messages: [{role: "user", content: message}],
+      tools: [WEB_SEARCH_TOOL,name].map(name => ({ name, description: "fixture", input_schema: {type:"object"} })) }, { token() {} });
+    expect(checked).toBe(true);
+  }
+});
