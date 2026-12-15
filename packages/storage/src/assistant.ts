@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { ContextInspectorEntry, WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
+import { KnowledgeOriginal, ContextInspectorEntry, WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
 import { ASSISTANT_FRAGMENT_MAX_ATTEMPTS, AssistantError, type AssistantFragment, type AssistantFragmentSource, type AssistantStore } from "@lumio/assistant";
 import { StorageError } from "./errors.ts";
 
@@ -319,6 +319,23 @@ export class SqliteAssistantStore implements AssistantStore {
       .run(input.tool, input.client, input.outcome);
   }
 
+  private researchEvidence(call: AssistantToolCall) {
+    if (call.status !== "succeeded") return {};
+    if (call.name === "knowledge__note__search" || call.name === "web__search")
+      return { evidence: "searched" as const };
+    if (call.name !== "knowledge__original__show") return {};
+    const original = KnowledgeOriginal.safeParse(call.result);
+    if (!original.success || !original.data.body.trim()) return {};
+    // A tool can finish after the last model request. Match the exact tool payload,
+    // not a mention of the id, truncated body, or a model's claim about reading.
+    const sent = this.turn(call.turn)?.status === "done" && this.db.query(
+      "SELECT 1 FROM assistant_contexts c, json_each(c.request,'$.messages') m WHERE c.turn=? " +
+      "AND json_extract(m.value,'$.role')='tool' AND json_extract(m.value,'$.tool_call_id')=? " +
+      "AND json_extract(m.value,'$.content')=? LIMIT 1"
+    ).get(call.turn, call.id, JSON.stringify(call.result));
+    return { evidence: sent ? "read" as const : "retrieved" as const, source_id: original.data.note.id };
+  }
+
   inspectorActivity(turn: string): NonNullable<ContextInspectorEntry["activity"]> {
     const outcomes = new Map<string, WorkbenchReceipt["outcome"][]>();
     for (const row of this.db.query<Pick<WorkbenchReceipt, "tool" | "outcome">, [string]>(
@@ -343,7 +360,7 @@ export class SqliteAssistantStore implements AssistantStore {
             path: issue.path, kind: issue.kind, attempt: result.attempt,
           }).data : undefined;
       return { name: /^[a-zA-Z0-9_]{1,96}$/.test(call.name) ? call.name : "unknown", status,
-        fields: Object.keys(call.args).filter(key => fields.has(key)), validation, presentations: outcomes.get(call.id) };
+        fields: Object.keys(call.args).filter(key => fields.has(key)), validation, ...this.researchEvidence(call), presentations: outcomes.get(call.id) };
     });
   }
 

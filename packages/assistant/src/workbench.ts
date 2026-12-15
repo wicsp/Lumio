@@ -1,3 +1,4 @@
+import { recallTerms } from "./recall.ts";
 import {
   MODULE_ID_PREFIXES, ResourceRef, toolName, WorkbenchAction,
   type AssistantConversation, type AssistantMessage, type AssistantModelMessage, type AssistantModelRequest, type FocusSnapshot,
@@ -26,7 +27,7 @@ export interface AssistantAnchorResource {
 export interface AssistantWorkbenchContext {
   isMain(conversation: AssistantConversation): boolean;
   instructions?: string;
-  organizedNotes?(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[]):Promise<unknown[]>;
+  organizedNotes?(scope:AssistantWorkbenchScope,agent:string,text:string,ids:string[],independent?:boolean):Promise<unknown[]>;
   completed?(scope:AssistantWorkbenchScope,message:string,focus?:FocusSnapshot):void;
   /** The adapter must authorize the subject and each related resource as this agent. */
   readResource(ref: ResourceRef, actor: string, signal: AbortSignal, scope: AssistantWorkbenchScope): Promise<AssistantAnchorResource | undefined>;
@@ -339,27 +340,27 @@ export class WorkbenchResources {
     for (const turn of [...history].reverse()) {
       for (const ref of discussedRefs(turn)) if (!groups.has(ref.id)) groups.set(ref.id, { ref, turn });
     }
-    // Exact text overlap only ranks candidates; the model selects the intended topic using the existing tools.
-    const normalized = query.toLowerCase();
-    const boilerplate = /^(?:继续|刚才|刚刚|上次|那个|这个|话题|讨论|看看|我们|一下|关于)$/u;
-    const terms = [...new Set([...normalized.slice(0, 2000).matchAll(/[a-z0-9]{3,}|[\p{Script=Han}]+/gu)].flatMap(([word]) => {
-      if (/^[a-z0-9]/u.test(word)) return [word];
-      const characters = Array.from(word);
-      return characters.slice(1).map((character, index) => characters[index]! + character);
-    }))].filter(term => !boilerplate.test(term)).slice(0, 32);
-    const score = (turn: HistoricalTurn) => terms.reduce((total, term) => total + Number(turn.records.some(message => message.role === "user" && message.content.toLowerCase().includes(term))), 0);
-    const candidates = [...groups.values()].sort((a, b) => score(b.turn) - score(a.turn)).slice(0, 16);
+    const terms = recallTerms(query);
+    if (!terms.length) return [];
+    const candidates = [...groups.values()].map(({ ref, turn }) => {
+      const question = turn.records[0]?.content.toLowerCase() ?? "";
+      const score = terms.filter(term => question.includes(term)).length;
+      return { ref, turn, score };
+    }).filter(candidate => candidate.score > 0).sort((a,b) => b.score - a.score).slice(0, 8);
     const topics = [];
+    const seen = new Set<string>();
     for (const { ref, turn } of candidates) {
       if (!(await this.visible(sourceRefs(turn)))) continue;
       const resource = await this.read(ref);
       if (!resource) continue;
       const reply = turn.records.findLast(message => message.role === "assistant" && message.content.trim());
+      if (seen.has(turn.records[0]!.id)) continue;
+      seen.add(turn.records[0]!.id);
       topics.push({ ref, title: excerpt(resource.title, 200), last_discussed_at: turn.records[0]!.created,
         first_message: turn.records[0]!.id, last_message: turn.records.at(-1)!.id,
-        question: excerpt(turn.records[0]!.content, 500), reply: reply && excerpt(reply.content, 700) });
+        question: excerpt(turn.records[0]!.content, 220), reply: reply && excerpt(reply.content, 260) });
     }
-    return takeWithin(topics, 12 * 1024);
+    return takeWithin(topics.slice(0, 3), 2400);
   }
 
   async observation(focus: FocusSnapshot | undefined, capturedAt: string, previous: FocusSnapshot | undefined, previousAt?: string) {
@@ -436,7 +437,7 @@ export class WorkbenchResources {
     return compactTurn({ ...preceding, index: 0 }, true);
   }
 
-  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string) {
+  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string, query = "", independent = false) {
     const anchors = [];
     const related = [];
     const contentLimit = Math.min(budgets.anchorContentBytes, Math.floor(budgets.anchorBytes / Math.max(1, resolution.anchors.length)) - 900);
@@ -470,7 +471,9 @@ export class WorkbenchResources {
     }
     const summaries = takeWithin(summarized, budgets.summaryBytes);
     const byRecency = history.map((turn, index) => ({ turn, index })).reverse();
-    const recent = byRecency.slice(0, budgets.recentTurns);
+    // Preserve unresolved writes even when starting independent work.
+    const recent = independent ? byRecency.filter(({ turn }) => turn.status === "unknown").slice(0, 1)
+      : byRecency.slice(0, budgets.recentTurns);
     const matching = byRecency.filter(({ turn, index }) => matches(discussedRefs(turn)) &&
       !summaries.some(summary => summary.start <= index && index <= summary.end)).slice(0, budgets.anchorTurns);
     const eligible = [];
@@ -479,9 +482,11 @@ export class WorkbenchResources {
     }
     const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn);
     const precedingAvailable = precedingTurn !== undefined && eligible.some(entry => entry.records[0]!.turn === precedingTurn);
-    const notices = await this.adapter.pendingNotices?.(this.scope.owner, this.actor, this.signal, this.scope) ?? [];
+    const requested = /通知|提醒列表|待处理|未读|有哪些提醒|\b(notices?|notifications?|alerts?|unread)\b/iu.test(query);
+    const notices = requested || active.size
+      ? await this.adapter.pendingNotices?.(this.scope.owner, this.actor, this.signal, this.scope) ?? [] : [];
     const visibleNotices = [];
-    for (const notice of notices.slice(0, 20)) if (await this.read(notice.ref)) visibleNotices.push(compactSummary(notice));
+    for (const notice of notices.slice(0, 20)) if ((requested || active.has(notice.ref.id)) && await this.read(notice.ref)) visibleNotices.push(compactSummary(notice));
     return {
       messages: included.messages,
       data: {

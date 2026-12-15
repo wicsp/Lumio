@@ -93,53 +93,29 @@ function parseSystemBlocks(systemText: string): { stablePrefix: string; blocks: 
   }
 
   if (tailJson) {
-    if (tailJson.desk_index) {
-      const text = JSON.stringify(tailJson.desk_index, null, 2);
-      blocks.push({
-        id: "tail:l0_desk",
-        label: "L0 Desk & Project Index",
-        source: "l0_desk",
-        cache_zone: "dynamic_tail",
-        tokens: estimateTokens(text),
-        bytes: byteLen(text),
-        content: text,
-      });
+    const remaining = { ...tailJson };
+    function add(id: string, label: string, source: ContextInspectorBlock["source"], value: unknown) {
+      if (value == null || (Array.isArray(value) && !value.length)) return;
+      const compact = JSON.stringify(value);
+      blocks.push({ id: "tail:" + id, label, source, cache_zone: "dynamic_tail",
+        tokens: estimateTokens(compact), bytes: byteLen(compact), content: JSON.stringify(value, null, 2) });
     }
-    if (tailJson.desk_brief) {
-      const text = JSON.stringify(tailJson.desk_brief, null, 2);
-      blocks.push({
-        id: "tail:l2_brief",
-        label: "L2 Project Working Memory",
-        source: "l2_brief",
-        cache_zone: "dynamic_tail",
-        tokens: estimateTokens(text),
-        bytes: byteLen(text),
-        content: text,
-      });
+    for (const [key, label, source, id] of [
+      ["desk_index", "L0 Desk & Project Index", "l0_desk", "l0_desk"],
+      ["desk_brief", "L2 Project Working Memory", "l2_brief", "l2_brief"],
+      ["skill_plan", "Skill selection", "focus"], ["working_notes", "Working notes", "memory"],
+      ["context_plan", "Context budget", "focus"], ["recall", "Read-only recall", "history"],
+      ["observed_revisions", "Observed revisions", "focus"], ["displayed_suggestions", "Displayed suggestions", "focus"],
+      ["topic_candidates", "Historical topics", "history"], ["compact_turns", "Compact turns", "history"],
+      ["summaries", "Summaries", "history"], ["notices", "Notifications", "focus"],
+      ["anchors", "Active resources", "focus"], ["related", "Related resources", "focus"],
+    ] as const) {
+      add(id ?? key, label, source, remaining[key]);
+      delete remaining[key];
     }
-    for (const [key, label] of [["skill_plan","Skill selection"],["working_notes","Working notes"],["context_plan", "Context budget"], ["recall", "Read-only recall"], ["observed_revisions", "Observed revisions"], ["displayed_suggestions", "Displayed suggestions"]] as const) {
-      if (tailJson[key] === undefined || (Array.isArray(tailJson[key]) && !tailJson[key].length)) continue;
-      const text = JSON.stringify(tailJson[key], null, 2);
-      blocks.push({ id: "tail:" + key, label, source: key === "working_notes" ? "memory" : key === "recall" ? "history" : "focus",
-        cache_zone: "dynamic_tail", tokens: estimateTokens(JSON.stringify(tailJson[key])), bytes: byteLen(JSON.stringify(tailJson[key])), content: text });
-      delete tailJson[key];
-    }
-    const restFocus: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(tailJson)) {
-      if (k !== "desk_index" && k !== "desk_brief") restFocus[k] = v;
-    }
-    if (Object.keys(restFocus).length > 0) {
-      const text = JSON.stringify(restFocus, null, 2);
-      blocks.push({
-        id: "tail:focus",
-        label: "Focus, Selection & Turn Metadata",
-        source: "focus",
-        cache_zone: "dynamic_tail",
-        tokens: estimateTokens(text),
-        bytes: byteLen(text),
-        content: text,
-      });
-    }
+    const { focus, focus_observation, ...turn } = remaining;
+    if (focus || focus_observation) add("focus", "Page & selection", "focus", { focus, focus_observation });
+    if (Object.keys(turn).length) add("turn", "Turn metadata", "focus", turn);
   }
 
   return { stablePrefix, blocks };

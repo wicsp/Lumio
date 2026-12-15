@@ -308,6 +308,8 @@ export const ContextInspectorEntry = z.strictObject({
     validation: z.strictObject({
       kind: z.enum(["missing","type","unknown","constraint"]), path: z.string().max(256), attempt: z.number().int().min(1).max(3),
     }).optional(),
+    evidence: z.enum(["searched", "retrieved", "read"]).optional(),
+    source_id: Id.optional(),
     presentations: z.array(WorkbenchPresentation).optional(),
   })).optional(),
 });

@@ -51,9 +51,9 @@ For AI notes, pass Markdown with `--file` and JSON arrays with `--tags` or `--so
 Search and inspect before writing. Only create a project on explicit request. These examples are independent.
 
 ```sh
-lumio search "RULER" --json
+lumio search "<keywords>" --json
 lumio project list --json
-lumio project new "Long context" --json
+lumio project new "<project title>" --json
 ```
 
 Additional Work commands (generated from the same CLI definitions):

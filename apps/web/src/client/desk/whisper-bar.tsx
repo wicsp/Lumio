@@ -1,5 +1,6 @@
 import {useMaterials,InputReceipts} from "./input-progress.tsx";
-import type {FocusSnapshot} from "@lumio/schema";
+import { createdProject, projectArrival } from "./project-arrival.ts";
+import { KnowledgeOriginal, type FocusSnapshot, type WorkProject } from "@lumio/schema";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
@@ -36,6 +37,7 @@ export function WhisperBar({
   onExpandChat,
   onPullRef,
   onDeskPlace,
+  onProjectCreated,
   onRefresh,
 }: {
   session: Session;
@@ -56,6 +58,7 @@ export function WhisperBar({
   onExpandChat(): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onDeskPlace?(action: { desk?: string; slot: "primary" | "reference"; paper: PaperRef; note?: string }): void;
+  onProjectCreated(project: WorkProject): boolean;
   onRefresh(): void;
 }) {
   const { client } = session;
@@ -153,6 +156,9 @@ export function WhisperBar({
     onLiveChange({ question: message, text: "" });
     let acc = "";
     let terminal = false;
+    let handledProject = false;
+    let searched = false;
+    let original = false;
     const record:Retry=retry??{request_id,message,focus:scoped};
 
     try {
@@ -177,7 +183,25 @@ export function WhisperBar({
         if (ev.type === "result") {
           terminal = true;
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
-          if (last) onCue(preview(last.content));
+          if (last) {
+            const papers = /论文|papers?\b|arxiv\.org|doi\.org/iu.test(message + " " + last.content);
+            const hint = !papers || original ? "" : searched ? "本轮有检索记录，未确认获取原文 · " : "论文推荐，未见本轮检索或原文回执 · ";
+            onCue(hint + preview(last.content));
+          }
+        } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
+          if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
+          if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
+          const project = createdProject(ev.tool);
+          if (!project || retry || ev.turn !== ev.tool.turn || handledProject) continue;
+          handledProject = true;
+          const choice = projectArrival(message, currentLocation.current !== locationKey,
+            document.visibilityState !== "visible" || !document.hasFocus() ||
+            !!document.activeElement?.closest(".pd-editor-host, .pd-title-input, [contenteditable=true], [role=dialog]"));
+          const report = (outcome: "presented" | "deferred" | "stale") =>
+            client.recordPresentation(conversation, { tool: ev.tool.id, turn: ev.turn, client: newRequestId("display"), outcome }).catch(() => {});
+          if (choice !== "open") void report(choice);
+          else if (!onProjectCreated(project)) void report("deferred");
+          else void confirmPresentation(project.id, "primary", session.signal, undefined, 2000).then(report);
         } else if (ev.type === "token") {
           acc += ev.delta;
           onLiveChange({ question: message, text: acc });

@@ -139,7 +139,7 @@ export class NoteMemory {
       return;
     return doc;
   }
-  async load(owner: string, identity: Identity, text: string, ids: string[]) {
+  async load(owner: string, identity: Identity, text: string, ids: string[], independent = false) {
     if (!this.enabled || correction.test(text)) return [];
     const human = this.hub.actors().find((a) => a.id === owner && a.role === "human");
     if (!human || this.decide(human, { operation: "assistant.memory.read" }).result !== "allow") return [];
@@ -154,6 +154,7 @@ export class NoteMemory {
       if (this.suspended(owner, rule)) continue;
       const resource = rule.resources.some((id) => ids.includes(id));
       const topic = rule.topics.some((t) => text.toLowerCase().includes(t.toLowerCase()));
+      if (independent && rule.writer === "ai" && !resource && !topic) continue;
       if ((rule.resources.length && !resource) || (rule.mode !== "always" && !resource && !topic)) continue;
       try {
         const doc = await this.accessible(owner, identity, rule);

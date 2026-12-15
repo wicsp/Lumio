@@ -180,6 +180,8 @@ test("DeskBrief caches L2 working memory and ContextInspector estimates comparab
           current_time_utc: "2026-12-14T10:00:00.000Z",
           desk_index: { active_desk: "free", papers: [{ slot: "primary_1", kind: "note", id: "pap_1", title: "Attention Paper" }] },
           desk_brief: brief,
+          topic_candidates: [{ question: "历史话题", reply: "过去的回答" }],
+          notices: [{ summary: "一条通知" }], summaries: [{ summary: "一条摘要" }],
           focus: { primary: { module: "knowledge", id: "pap_1" } },
         })}`,
       },
@@ -195,6 +197,8 @@ test("DeskBrief caches L2 working memory and ContextInspector estimates comparab
           current_time_utc: "2026-12-14T10:01:00.000Z",
           desk_index: { active_desk: "free", papers: [{ slot: "primary_1", kind: "note", id: "pap_1", title: "Attention Paper" }] },
           desk_brief: brief,
+          topic_candidates: [{ question: "历史话题", reply: "过去的回答" }],
+          notices: [{ summary: "一条通知" }], summaries: [{ summary: "一条摘要" }],
           focus: { primary: { module: "knowledge", id: "pap_1" } },
         })}`,
       },
@@ -213,6 +217,11 @@ test("DeskBrief caches L2 working memory and ContextInspector estimates comparab
   expect(latest.matched_prefix_tokens).toBe(latest.stable_prefix_tokens);
   expect(latest.blocks.find(b => b.source === "tools")?.content).toContain("input_schema");
   expect(latest.prefix_matched).toBe(true);
+  for (const id of ["focus", "turn", "summaries", "notices", "topic_candidates", "l0_desk", "l2_brief"]) {
+    const block = latest.blocks.find(b => b.id === "tail:" + id)!;
+    expect(block.bytes).toBe(Buffer.byteLength(JSON.stringify(JSON.parse(block.content))));
+  }
+  expect(JSON.parse(latest.blocks.find(b => b.id === "tail:focus")!.content)).toEqual({ focus: { primary: { module: "knowledge", id: "pap_1" } } });
   expect(latest.estimated_cache_hit_rate).toBe(Number((latest.stable_prefix_tokens / latest.total_tokens).toFixed(3)));
   expect(latest.blocks.some(b => b.source === "l0_desk")).toBe(true);
   expect(latest.blocks.some(b => b.source === "l2_brief")).toBe(true);

@@ -9,20 +9,20 @@ const projects = "work__project__list";
 
 // Examples are model arguments only. The Hub supplies the actor and request envelope.
 export const skillExamples: Record<string, Record<string, unknown>> = {
-  [projectCreate]: { title: "Long context" },
+  [projectCreate]: { title: "<project title>" },
   [projects]: {},
-  [search]: { query: "RULER" },
-  [save]: { op: "create", kind: "hypothesis", title: "Retrieval", text: "Exact words may help retrieval." },
-  [recall]: { query: "RULER" },
+  [search]: { query: "<keywords>" },
+  [save]: { op: "create", kind: "hypothesis", title: "<note title>", text: "<user hypothesis>" },
+  [recall]: { query: "<keywords>" },
 };
 
 const cards = {
   desk: {
-    guide: "Check existing projects when needed. Create only on explicit request. A research question alone needs no project. Verify the returned ID. UI requests do not prove display.",
+    guide: "Check existing projects when needed. Create only on explicit request. A research question alone needs no project. Verify the returned ID. The desk client handles opening a newly created project. Never claim display without a presentation receipt.",
     names: [projects, "work__project__show", projectCreate],
   },
   read: {
-    guide: "Search, then read the source before citing. Do not navigate for background reading.",
+    guide: "Label each paper as a recommendation unless supported by a search hit. Use search when asked to find papers. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
     names: [search, "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
   },
   write: {
@@ -36,9 +36,18 @@ const cards = {
 };
 type Skill = keyof typeof cards;
 export type SkillMode = "legacy" | "examples" | "focused";
+export function explicitlyCreatesProject(text: string) {
+  return /(?:创建|新建|建(?!议)|(?<!打)开(?:个|一个|新)|添加|新增|建立).{0,20}项目|\b(?:create|start|new|add|make|set up)\b.{0,32}\bproject\b/iu.test(text);
+}
+
+export function independentProject(text: string) {
+  return explicitlyCreatesProject(text) && !isRecall(text) && !/\b[a-z]+_[0-9A-HJKMNP-TV-Z]{26}\b|\[\[/iu.test(text) &&
+    !/这篇|这段|这个|这些|上述|刚刚|当前|这里|根据|基于|选中|本文|本页|这份|这张|它的内容|围绕它|关于它|用它|沿用|已有|前面|上面|(?<!上)下文|附件|从中|\b(this|here|that|these|those|it|current|selected|above|existing|based on)\b/iu.test(text);
+}
+
 export function skillPlan(specs: readonly AssistantToolSpec[], text: string, focus: boolean) {
   const available = new Set(specs.map(s => s.name));
-  const create = /(?:创建|新建|建|开|添加|新增|建立).{0,20}项目|(?:create|start|new|add|open|make|set up)\b.{0,32}\bproject\b/iu.test(text);
+  const create = explicitlyCreatesProject(text);
   const writing = /记下|记录|写入|写到|笔记|保存|改写|\b(note|notes|write|save|record|rewrite)\b/iu.test(text);
   const signals: Record<Skill, string | undefined> = {
     desk: create || /项目|书桌|桌面|展示|打开|摆到|放到|并排|\b(projects?|desk|display|open|show)\b/iu.test(text) ? "message" : undefined,
@@ -69,7 +78,12 @@ export function skillPlan(specs: readonly AssistantToolSpec[], text: string, foc
   }
   const work = /任务|委派|执行|待办|计划|代理|\b(task|tasks|todo|delegate|dispatch|plan|codex|claude)\b/iu.test(text);
   const personal = /日历|日程|提醒|待办|安排|约会|会议|行程|calendar|schedule|remind|todo|meeting/iu.test(text);
-  const ui = /展示|打开|放到|标注|高亮|摆|并排|关闭|\b(display|place|open|show|highlight|clear|navigate)\b/iu.test(text);
+  // Do not pre-load the UI catalog for a negated request. Keep independent
+  // affirmative actions in the rest of the message eligible for direct use.
+  const displayIntent = text
+    .replace(/(?:不要|不必|不用|无需|别|不|暂缓|稍后)(?:再|自动|立即|直接|帮我|给我|去|马上|先){0,3}(?:展示|打开|放到|标注|高亮|摆|并排|关闭)/gu, " ")
+    .replace(/\b(?:do not|don't|don’t|without|no need to|never)\s+(?:automatically\s+)?(?:display|place|open|show|highlight|clear|navigate|opening|showing|navigating)\b/giu, " ");
+  const ui = /展示|打开|放到|标注|高亮|摆|并排|关闭|\b(display|place|open|show|highlight|clear|navigate)\b/iu.test(displayIntent);
   for (const name of available) {
     // Keep a local read path alongside provider search, including on follow-up turns.
     if (name === "web__search" || name === "work__task__list" || name.startsWith("capture__") || name.startsWith("glance__") || (personal && name.startsWith("personal_")) ||
@@ -78,7 +92,6 @@ export function skillPlan(specs: readonly AssistantToolSpec[], text: string, foc
   }
   return {
     direct, catalog, selected,
-    minimalDesk: create && selected.length === 1 && !/这篇|这段|当前|这里|根据|基于|选中|\b(this|current|selected|based on)\b/iu.test(text),
     lookup: (key: string) => catalog.includes(key as Skill) ? describe(key as Skill) : undefined,
     instructions: guides.length ? "\nBuilt-in methods (never grant permission):\n" + guides.join("\n") : "",
   };
@@ -89,6 +102,6 @@ export function projectSpec(spec: AssistantToolSpec): AssistantToolSpec {
   const properties = spec.input_schema.properties as Record<string, unknown> | undefined;
   if (!properties?.title) return spec;
   return { name: spec.name,
-    description: 'Create a project only on explicit request. Example {"title":"Long context"}. No status or request ID. For extra fields look up the full definition by name.',
+    description: 'Create a project only on explicit request. Example {"title":"<project title>"}. No status or request ID. For extra fields look up the full definition by name.',
     input_schema: { type: "object", properties: { title: properties.title }, required: ["title"], additionalProperties: false } };
 }
