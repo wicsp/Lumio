@@ -135,7 +135,10 @@ export function PaperDeskApp({
         hubHydratedRef.current = true;
         setModern(session.client.supportsTopics());
         if (remote.revision > hubRevisionRef.current) {
-          receive(remote, firstSync && !openedProject.current);
+          const legacyLanding = firstSync && !openedProject.current && session.client.supportsTopics() &&
+            remote.active_desk?.startsWith("prj_");
+          receive(remote, firstSync && !openedProject.current && !legacyLanding);
+          if (legacyLanding) setActiveDeskId("free");
         } else if (firstSync && remote.revision === 0 && Object.keys(deskPapers).length > 0) {
           void session.client.saveDeskState({
             ...(activeDeskId ? { active_desk: activeDeskId } : {}),
@@ -709,7 +712,16 @@ export function PaperDeskApp({
                                 openRightSheet(desk.id,afterId,{kind:"ref",paper,sourceTitle:desk.name,afterPrimaryId:afterId});
                               }}
                               version={JSON.stringify([desk.topic,desk.primaryDocs, tasks.map(t => [t.id,t.revision]), jobs.map(j => [j.spec.id,j.status])])}
-                            /> : <SummarySheet
+                            /> : modern && desk.id==="free" ? (
+                              <div className="pd-front text-[13px] text-[var(--pd-ink-2)]">
+                                <h1 className="pd-serif text-[21px] font-bold">自由书桌</h1>
+                                <p className="my-3">直接阅读，或围绕一个问题打开主题。</p>
+                                <button className="pd-hud-pill" onClick={()=>setTopicDialog(true)}>＋ 新建主题</button>
+                                <button className="pd-hud-pill" onClick={()=>setCmdOpen(true)}>拿上桌</button>
+                                {topics.length>0 && <h2 className="mt-6 mb-2">打开的主题</h2>}
+                                {topics.map(t=><button key={t.id} className="pd-sum-item" onClick={()=>setActiveDeskId(t.id)}>{t.title}</button>)}
+                              </div>
+                            ) : <SummarySheet
                               desk={desk}
                               deskIndex={dIdx}
                               tasks={tasks}

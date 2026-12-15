@@ -13,7 +13,7 @@ import {
   Collection, CollectionSubmit, ExecutionOverview, Glance, GlanceCreate, Job, JobResult, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, type AssistantModelRequest, type CaptureCommand,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
-import { captureNetwork, fetchCapture, isPublicAddress, type CaptureNetwork } from "../src/inbox-fetch.ts";
+import { captureNetwork, fetchCapture, fetchPaper, isPublicAddress, type CaptureNetwork } from "../src/inbox-fetch.ts";
 import { startHub } from "../src/server.ts";
 
 const captures = "/v2/inbox/captures";
@@ -682,4 +682,50 @@ test("a spoken capture can answer while the same owner has an active main turn",
     }
     expect(result).toMatchObject({ state: "completed", answer: "Synthetic capture answer", material: { kind: "screen" } });
   } finally { release.resolve(); await main; await f.close(); }
+});
+
+test("paper network failures have one bounded second GET, never retry a rejection or cancellation",async()=>{
+ let requests=0,lookups=0;
+ const next=async(status:number)=>{
+  requests=lookups=0;
+  const network:CaptureNetwork={
+   async lookup(){lookups++;return ["93.184.216.34"]},
+   async request(){requests++;if(requests===1&&!status)throw Error("connection reset");return response("synthetic",requests===1?status:200)}
+  };
+  return fetchPaper(article,new AbortController().signal,network);
+ };
+ for(const status of [0,503]){
+  expect((await next(status)).body).toBe("synthetic");
+  expect([lookups,requests]).toEqual([2,2]);
+ }
+ for(const status of [401,403,404,429]){
+  await expect(next(status)).rejects.toThrow();
+  expect(requests).toBe(1);
+ }
+ const controller=new AbortController();
+ requests=0;
+ await expect(fetchPaper(article,controller.signal,{async lookup(){return ["93.184.216.34"]},
+  async request(){requests++;controller.abort();throw Error("cancel")}})).rejects.toThrow();
+ expect(requests).toBe(1);
+});
+
+test("only owner-scoped assistant paper receipts are visible; retry reuses the failed capture",async()=>{
+ const f=await fixture();
+ try{
+ const inbox=f.hub.modules.inbox;
+ const owner=f.owner.actor.id;
+ const cap=await inbox.submitMaterial(owner,{channel:"web",request_id:"import:"+randomUUID(),url:"https://arxiv.org/abs/2611.09999"});
+ const failed=await f.wait(cap.id);
+ expect(failed.state).toBe("failed");
+ expect(inbox.importedPaper(owner,cap.id).id).toBe(cap.id);
+ expect(()=>inbox.importedPaper(f.other.actor.id,cap.id)).toThrow();
+ const request=randomUUID();
+ const retry=()=>inbox.retryPaper(f.hub.store.recoveryIdentity(owner),cap.id,failed.revision,request,async()=>{});
+ expect((await retry()).attempt).toBe(2);
+ await f.wait(cap.id);
+ expect((await retry()).attempt).toBe(2);
+ expect((await f.get(cap.id)).attempt).toBe(2);
+ const web=await f.create(article);
+ expect(()=>inbox.importedPaper(owner,web.capture.id)).toThrow();
+ }finally{await f.close()}
 });

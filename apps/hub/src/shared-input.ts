@@ -54,7 +54,7 @@ function captured(c: Capture): InputItem {
   return {
     kind: "link",
     capture: c.id,
-    name: c.title,
+    name: c.title ?? (c.kind==="paper" && c.url?.startsWith("https://arxiv.org/abs/") ? "arXiv "+c.url.slice("https://arxiv.org/abs/".length) : undefined),
     state: c.state === "ready" || c.state === "failed" ? c.state : "pending",
     note: c.entity?.id,
     detail: c.error?.code,
@@ -292,7 +292,7 @@ export class SharedInput {
             | { capture?: string; items?: { note: string; state: string; kind?: string }[] }
             | undefined;
           const state = call.status === "failed" ? "failed" : call.status === "unknown" ? "unknown" : "pending";
-          if (call.name === "capture__import_link" && inbox)
+          if ((call.name === "capture__import_link" || call.name==="capture__retry") && inbox)
             push(result?.capture ? findCapture(result.capture) : { kind: "link", state });
           if (
             (call.name === "work__task__create" || call.name === "work__task__update") &&

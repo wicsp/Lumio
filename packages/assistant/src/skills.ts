@@ -19,7 +19,7 @@ export const skillExamples: Record<string, Record<string, unknown>> = {
 
 const cards = {
   desk: {
-    guide: "For research open a temporary topic via topic__manage {op:open,title,scope} with an optional existing editable home note ID. Look for previous notes and discussions on resumption. A new topic creates a blank Idea. Open does not need ui__navigate. Home contains reasoning, evidence and links only. Use op scope to correct the desk focus, attention to watch/exclude a task, home to change the entry, close to remove the current desk only. Never delete a project to close a desk. Only explicitly requested persistent engineering projects use work__project__create and ui__navigate.",
+    guide: 'For research use topic__manage. On resumption first find earlier notes and conversations. Open creates a blank Idea unless home is an existing public note ID. No navigation needed. Scope describes the research question and granularity only. Keep operational instructions, tasks and status out of scope and home. Home holds ideas, evidence and links. All non-open calls require id from desk_index.active_desk, never the home ID. Examples: {"op":"close","id":"<desk_id>"}, {"op":"scope","id":"<desk_id>","scope":"<focus>"}, {"op":"attention","id":"<desk_id>","task":"<task_id>","mode":"watch"}, {"op":"home","id":"<desk_id>","home":"<note_id>"}. Attention accepts watch, exclude or auto. Close removes only the layout. Only explicitly requested persistent engineering projects use work__project__create and ui__navigate.',
     names: ["topic__manage", projects, "work__project__show", projectCreate, "ui__navigate","ui__desk_place"],
   },
   dispatch: {
@@ -27,11 +27,11 @@ const cards = {
     names: ["execution__target__list","execution__job__list","execution__job__show","work__task__list","work__task__show","work__task__create","work__task__dispatch"],
   },
   read: {
-    guide: "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Respect the exact requested number of papers. Omit unsolicited alternatives. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued does not mean imported or read. On ambiguous references ask for the exact links instead of retrying. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
-    names: [search, "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
+    guide: "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Respect the exact requested number of papers. Omit unsolicited alternatives. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued only means accepted. Do not claim a project will contain the paper. Verify capture__status({capture:<exact cap_ ID>}) before stating progress or absence. On explicit retry, check status first then use capture__retry for failed papers. Never poll in a loop. On ambiguous references ask for the exact links instead of retrying. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
+    names: [search, "capture__status","capture__retry", "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
   },
   write: {
-    guide: "Save only if asked. Read targets and sources first. For rewriting use writing__read with evidence:true. Preserve later human corrections, distinguish source excerpts, quotes and hypotheses, and verify missing passages. Keep hypotheses distinct from quotes. Check the receipt.",
+    guide: "Save only if asked. Read targets and sources first with writing__read({note:<exact note ID>}). Copy IDs verbatim. Omit evidence unless rewriting, then set evidence:true. Edit via writing__save({op:edit,changes:[{note,revision,kind,text,sources}]}). Copy the revision and supply a list of source note IDs. Omit replace for append. Preserve later human corrections, distinguish source excerpts, quotes and hypotheses, and verify missing passages. Keep hypotheses distinct from quotes. Check the receipt.",
     names: ["writing__read", save],
   },
   recall: {

@@ -710,3 +710,51 @@ test("a task can appear at multiple scales without a project, attention is tempo
     await f.close();
   }
 });
+
+test("a different desk sharing the same home does not inherit automatic recent messages", async () => {
+  const f = await fixture();
+  try {
+    const talk = async (title: string, text: string) => {
+      const desk = f.hub.modules.deskStore.get(f.actor.id);
+      const next = DeskState.parse(
+        await (
+          await f.call(
+            "desk?topics=command",
+            {
+              request_id: randomUUID(),
+              expected_revision: desk.revision,
+              action: { op: "open", home: id, title, scope: title },
+            },
+            undefined,
+            "PUT",
+          )
+        ).json(),
+      );
+      const response = await f.call("assistant/chat", {
+        conversation: f.main,
+        request_id: randomUUID(),
+        message: text,
+        focus: {
+          section: "knowledge",
+          primary: { module: "knowledge", id },
+          scene: {
+            desk: next.active_desk,
+            revision: next.revision,
+            displayed: [],
+            timezone: "Asia/Singapore",
+            captured_at: new Date().toISOString(),
+          },
+        },
+      });
+      expect(response.status).toBe(200);
+      return JSON.stringify(f.requests.at(-1)?.messages);
+    };
+    const first = await talk("experiment", "synthetic-first-6892");
+    expect(first).toContain("synthetic-first-6892");
+    const later = await talk("thesis", "synthetic-second-9461");
+    expect(later).toContain("synthetic-second-9461");
+    expect(later).not.toContain("synthetic-first-6892");
+  } finally {
+    await f.close();
+  }
+});

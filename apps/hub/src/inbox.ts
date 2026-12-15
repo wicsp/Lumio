@@ -90,6 +90,24 @@ export class Inbox {
 
   collectionCapture(id: string, owner: string): Capture { return this.state.get(id, owner).capture; }
 
+  importedPaper(owner:string,id:string){
+    const {input,capture,fromCollection}=this.state.get(id,owner);
+    if(fromCollection||!input.request_id.startsWith("import:")||input.channel!=="web"||!input.url||
+      input.content||capture.kind!=="paper"||capture.triage==="discard")throw inboxMissing();
+    return capture;
+  }
+
+  async retryPaper(identity:Identity,id:string,revision:number,request:string,guard:()=>Promise<void>){
+    const result=await this.exclusive(async()=>{
+      await guard();
+      const capture=this.importedPaper(identity.actor.id,id);
+      if(capture.entity||capture.original)throw inboxConflict();
+      return this.command(id,CaptureCommand.parse({request_id:request,action:{op:"retry"},expected_revision:revision}),identity);
+    });
+    this.schedule();
+    return result;
+  }
+
   async saveCollection(owner: string, request_id: string, source: CollectionSubmit, material: CollectionMaterial, displayTitle?: string): Promise<Capture> {
     if (!this.config.vault) throw invalid("knowledge.no_vault");
     const channel = source.entry === "extension" ? "extension" : source.entry.startsWith("desktop-") ? "desktop" : "share";

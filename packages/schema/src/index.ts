@@ -1,4 +1,4 @@
-import { AttachmentRead, WritingRead, WritingSave, ImportLink, SharedReading, DeskFile, InputItem, InputProgress } from "./shared-input.ts";
+import { CaptureReceiptQuery, AttachmentRead, WritingRead, WritingSave, ImportLink, SharedReading, DeskFile, InputItem, InputProgress } from "./shared-input.ts";
 export * from "./shared-input.ts";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "./revisions.ts";
 export * from "./revisions.ts";
@@ -104,7 +104,7 @@ export const CONTRACTS = {
   "knowledge-graph-edge": KnowledgeGraphEdge,
   "knowledge-document": KnowledgeDocument,
   "knowledge-edit-history": KnowledgeEditHistory,
-  "attachment-read": AttachmentRead, "writing-read": WritingRead, "writing-save": WritingSave, "import-link": ImportLink, "shared-reading": SharedReading, "input-item": InputItem, "desk-file": DeskFile, "input-progress": InputProgress,
+  "capture-receipt-query": CaptureReceiptQuery, "attachment-read": AttachmentRead, "writing-read": WritingRead, "writing-save": WritingSave, "import-link": ImportLink, "shared-reading": SharedReading, "input-item": InputItem, "desk-file": DeskFile, "input-progress": InputProgress,
   "retention-inventory":RetentionInventory, "knowledge-version-links": VersionLinks, "knowledge-versions": VersionPage, "knowledge-revision-command": RevisionCommand, "knowledge-revision-result": RevisionResult,
   "memory-catalog": MemoryCatalog, "memory-setting": MemorySetting,
   "knowledge-update-request": KnowledgeUpdateRequest,

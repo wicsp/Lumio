@@ -6,7 +6,7 @@ import { CAPTURE_LIMITS, type CaptureError } from "@lumio/schema";
 import { text as msg } from "./messages.ts";
 
 export class CaptureFailure extends Error {
-  constructor(readonly code: CaptureError["code"]) { super(code); }
+  constructor(readonly code: CaptureError["code"], readonly transient = false) { super(code); }
   description(): CaptureError { return { code: this.code, message: msg(`inbox.${this.code}`) }; }
 }
 
@@ -165,7 +165,7 @@ export async function fetchCapture(
             continue;
           }
           if ([401, 403, 407].includes(response.status)) throw new CaptureFailure("login_required");
-          if (response.status < 200 || response.status >= 300) throw new CaptureFailure("fetch_failed");
+          if (response.status < 200 || response.status >= 300) throw new CaptureFailure("fetch_failed", [408, 502, 503, 504].includes(response.status));
           const type = response.header("content-type") ?? "";
           if (!accepted(type) || ![undefined, "identity"].includes(response.header("content-encoding"))) throw new CaptureFailure("unsupported");
           if (Number(response.header("content-length")) > CAPTURE_LIMITS.max_fetch_bytes) throw new CaptureFailure("too_large");
@@ -189,7 +189,7 @@ export async function fetchCapture(
     })(), signal);
   } catch (cause) {
     if (cause instanceof CaptureFailure) throw cause;
-    throw new CaptureFailure(timeout.aborted ? "timeout" : "fetch_failed");
+    throw new CaptureFailure(timeout.aborted ? "timeout" : "fetch_failed", !stopping.aborted);
   }
 }
 
@@ -200,4 +200,17 @@ function raceAbort<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
     if (signal.aborted) abort();
     void task.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
+}
+
+// A second GET belongs to the same in-progress extraction. Never replay a
+// stored capture command, change proxy policy, or retry a rejected URL.
+export async function fetchPaper(...args:Parameters<typeof fetchCapture>){
+  const [url,stop,network,accept,redirect]=args;
+  try{return await fetchCapture(...args)}
+  catch(error){
+    if(stop.aborted||!(error instanceof CaptureFailure)||!error.transient)throw error;
+    await raceAbort(Bun.sleep(450),stop);
+    stop.throwIfAborted();
+    return fetchCapture(url,stop,network,accept,redirect);
+  }
 }

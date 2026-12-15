@@ -115,7 +115,10 @@ function label(item: InputItem) {
     rejected: t("Rejected"),
     stored: t("Original stored"),
   }[item.state];
-  return kind + " · " + state;
+  const failure = item.detail==="fetch_failed"?"抓取失败":item.detail==="timeout"?"抓取超时":
+    item.detail==="extract_failed"?"解析失败":item.detail==="login_required"?"需要登录":undefined;
+  const title = item.kind==="link" && item.name ? item.name.slice(0,48) : kind;
+  return title + " · " + (item.state==="failed" && failure ? failure : state);
 }
 export function InputReceipts({
   session,

@@ -3,7 +3,7 @@ import { DOMParser } from "linkedom";
 import TurndownService from "turndown";
 import { parseArxivMetadata, parseCrossrefMetadata, paperIdentity, rewriteBibtexKey, generateCitekey } from "@lumio/knowledge";
 import { CAPTURE_LIMITS, type CaptureContent, type CaptureKind, type KnowledgeCreateRequest } from "@lumio/schema";
-import { CaptureFailure, fetchCapture, validateCaptureUrl, type CaptureNetwork } from "./inbox-fetch.ts";
+import { CaptureFailure, fetchCapture, fetchPaper, validateCaptureUrl, type CaptureNetwork } from "./inbox-fetch.ts";
 
 const tracking = /^(?:utm_.+|fbclid|gclid|dclid|msclkid|igshid|mc_cid|mc_eid|mkt_tok)$/i;
 const arxivPath = /^\/(?:abs|pdf|html)\/(.+?)(?:\.pdf)?\/?$/i;
@@ -146,7 +146,7 @@ export async function extractCapture(
     const arxiv = paperUrl.hostname === "arxiv.org";
     const id = paperIdentity(url, arxiv ? "arxiv" : "doi")!;
     const provider = arxiv ? "export.arxiv.org" : "api.crossref.org";
-    const metadata = await fetchCapture(arxiv
+    const metadata = await fetchPaper(arxiv
       ? `https://${provider}/api/query?id_list=${encodeURIComponent(id)}`
       : `https://${provider}/works/${encodeURIComponent(id)}`,
     signal, network, type => /^(?:application\/(?:atom\+xml|json)|text\/xml)(?:;|$)/i.test(type),
@@ -155,7 +155,7 @@ export async function extractCapture(
     if (paperIdentity(arxiv ? parsed.arxiv : parsed.doi, arxiv ? "arxiv" : "doi") !== id) throw new CaptureFailure("extract_failed");
     if (!content) {
       if (arxiv) {
-        const html = await fetchCapture(`https://arxiv.org/html/${id}`, signal, network,
+        const html = await fetchPaper(`https://arxiv.org/html/${id}`, signal, network,
           type => /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(type),
           target => target.protocol === "https:" && !target.port && target.hostname === "arxiv.org");
         ({ body, lang } = htmlText(html.body, html.url, true));
