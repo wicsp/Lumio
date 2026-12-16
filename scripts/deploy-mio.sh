@@ -158,4 +158,50 @@ for folder in "$updates"/*; do
     rm -rf -- "$folder"
   fi
 done
+# Rotate only complete deployment snapshots. Caller holds deployment.lock.
+rotate_business_backups() (
+  set -euo pipefail
+  cd "$staging" || return 1
+  local dir created rows count=0 days=0 last="" item
+  local -a retained=() expired=()
+  rows=$(
+    for dir in deploy.????????; do
+      [[ "$dir" =~ ^deploy\.[A-Za-z0-9]{8}$ && -d "$dir" && ! -L "$dir" ]] || continue
+      [[ ! -e "$dir/.keep" && ! -L "$dir/.keep" ]] || continue
+      [[ -d "$dir/business" && ! -L "$dir/business" ]] || continue
+      [[ -f "$dir/business/hub.sqlite" && -d "$dir/business/files" && -f "$dir/business/manifest.json" ]] || continue
+      [[ ! -L "$dir/business/hub.sqlite" && ! -L "$dir/business/files" && ! -L "$dir/business/manifest.json" ]] || continue
+      created=$(jq -er 'select(.schema_version == 1) | .created' "$dir/business/manifest.json") || continue
+      [[ "$created" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]] || continue
+      printf '%s %s\n' "$created" "$dir"
+    done | LC_ALL=C sort -r
+  ) || return 1
+  while read -r created dir; do
+    [[ -n "$dir" ]] || continue
+    count=$((count+1))
+    if [[ "${created:0:10}" != "$last" ]]; then
+      days=$((days+1))
+      last=${created:0:10}
+      if (( days <= 7 )); then retained+=("$dir"); continue; fi
+    fi
+    if (( count <= 5 )) || [[ "$staging/$dir" == "$stage" ]]; then retained+=("$dir"); else expired+=("$dir"); fi
+  done <<< "$rows"
+  echo "Mio backups: $count eligible, ${#retained[@]} retained, ${#expired[@]} expired."
+  (( ${#expired[@]} )) || return 0
+  for dir in "${retained[0]}" "${retained[1]}"; do
+    "$loader" --library-path "$libs" "$binary" hub backup verify "$staging/$dir/business" >/dev/null || return 1
+    echo "Verified backup $dir."
+  done
+  [[ "$1" == apply ]] || return 0
+  for dir in "${expired[@]}"; do
+    [[ "$dir" =~ ^deploy\.[A-Za-z0-9]{8}$ && ! -L "$dir" && ! -e "$dir/.keep" && ! -L "$dir/.keep" ]] || return 1
+    rm -rf -- "$dir/business" || return 1
+    # Leave any unrelated files in place.
+    for item in previous-updates.json ._lumio ._updates; do
+      if [[ -f "$dir/$item" ]]; then rm -f -- "$dir/$item" || return 1; fi
+    done
+    rmdir "$dir" 2>/dev/null || true
+  done
+)
+if ! rotate_business_backups apply; then echo "Mio backup rotation stopped. Check retained snapshots." >&2; fi
 echo "Verified $version at $public_url with a fresh Mio Runtime heartbeat."

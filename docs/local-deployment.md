@@ -38,6 +38,8 @@ bun run scripts/deploy-local.ts
 
 日常 Hub 已迁移到 Mio 时，开发机通过 SSH 发布新版本，Mac 继续运行执行器和 Lumio Capture。
 
+Mio 部署通过外网和本机验收后，在部署锁内轮换 `deploy.XXXXXXXX/business`。保留最新五份和最近七个有部署的 UTC 日各最后一份，另保留本次快照及在部署目录标有 `.keep` 的快照。自动清理前再次验证最新两份，校验失败则跳过清理。人工备份、非标准目录及独立的 vault 不参与轮换。
+
 正式 vault 位于 Mio 的 `/var/lib/lumio-mio-trial/vault`，Git 元数据在其中的 `.git`。知识文件和 Git 历史从 Mio 管理，业务数据通过 Hub 的业务备份命令备份。
 
 从装有仓库固定 Bun 版本的开发机运行：
