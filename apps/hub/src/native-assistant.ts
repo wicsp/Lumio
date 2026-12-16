@@ -1,3 +1,4 @@
+import { CoreError } from "@lumio/foundation";
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import {
   AIConfiguration,
@@ -65,6 +66,7 @@ type Active = {
   foreground?: ForegroundContext;
   signal: AbortSignal;
   returnedTools: Map<string, string>;
+  failedLookups?: Map<string, string>;
   resolve: (v: { text: string; status: "done" | "failed" | "unknown" | "cancelled"; error?: string }) => void;
   stopping?: ReturnType<typeof setTimeout>;
 };
@@ -1114,6 +1116,14 @@ export class NativeAssistant {
       if (old.status === "done") return Response.json({ result: JSON.parse(old.result!) });
       throw problem("native.unknown", "CONFLICT");
     }
+    // A new MCP request ID must not restart an identical, deterministically failed lookup.
+    // A write can make a missing note available, so it invalidates this turn-local cache.
+    const lookup = foreground && tool?.effect === "read" && tool.capability?.startsWith("knowledge.")
+      ? JSON.stringify([name, args]) : undefined;
+    const previousFailure = lookup && active.failedLookups?.get(lookup);
+    if (previousFailure) return Response.json({ result: {
+      error: previousFailure, hint: "Already checked this reference. Do not retry. Use a verified shared note ID or report the missing source.",
+    } });
     this.ai.db
       .query("INSERT INTO native_operations VALUES(?,?,?,?,?,'running',NULL)")
       .run(s.id, input.request_id, active.turn, name, JSON.stringify(input.args));
@@ -1136,10 +1146,13 @@ export class NativeAssistant {
       const execute = async () => {
         if (!foreground || !tool || foreground.actor !== this.hub.assistantActor().id)
           throw problem("native.forbidden", "FORBIDDEN");
-        const result = await tool.execute(args as Record<string, unknown>, {
+        // This restriction belongs to the trusted executor, never to the model's arguments.
+        const context: Parameters<typeof tool.execute>[1] & { sharedOnly: true } = {
+          sharedOnly: true,
           actor: foreground.actor, owner: s.owner, request: callId, signal: active.signal,
           record: metadata => { call = { ...call, ...metadata }; this.modules.assistantStore.putCall(call); },
-        });
+        };
+        const result = await tool.execute(args as Record<string, unknown>, context);
         if (call.private_read) throw problem("native.forbidden", "FORBIDDEN");
         return { result: (await foreground.readRecall(callId)) ?? result, change: call.change };
       };
@@ -1151,6 +1164,7 @@ export class NativeAssistant {
           active: () => this.active.get(s.id) === active && !active.stopping,
           emit: active.workbenchEvent,
         }) };
+      if (write) active.failedLookups?.clear();
       const payload = JSON.stringify(outcome.result ?? null);
       const content = tool?.transient || name === "history__recall" ? '{"transient":true}' : payload;
       const result = JSON.parse(content);
@@ -1180,16 +1194,17 @@ export class NativeAssistant {
       }
       return response;
     } catch (e) {
+      const failure = e instanceof ToolInputError ? "invalid_input" : e instanceof HubError ? e.params.key
+        : e instanceof CoreError && !write ? e.code : "native.tool_failed";
       const known = e instanceof ToolInputError || (foreground && !write) || e instanceof HubError && ["FORBIDDEN", "INVALID", "NOT_FOUND", "CONFLICT"].includes(e.code);
       this.ai.db
         .query("UPDATE native_operations SET status=? WHERE session=? AND request=?")
         .run(known ? "failed" : "unknown", s.id, input.request_id);
-      this.modules.assistantStore.putCall({
-        ...call,
-        status: known ? "failed" : "unknown",
-        error: "native.tool_failed",
-        finished: new Date().toISOString(),
-      });
+      call = { ...call, status: known ? "failed" : "unknown", error: failure, finished: new Date().toISOString() };
+      this.modules.assistantStore.putCall(call);
+      if (foreground) active.event({ type: "tool", turn: active.turn, tool: call });
+      if (lookup && (failure === "NOTE_NOT_FOUND" || failure === "AMBIGUOUS_REFERENCE"))
+        (active.failedLookups ??= new Map()).set(lookup, failure);
       if (!known && write) {
         const current = this.ai.session(s.id)!;
         current.quarantined = true;
@@ -1198,8 +1213,15 @@ export class NativeAssistant {
         this.ai.invalidate(s.id);
         await this.interrupt(s.id);
       }
-      if (foreground && known) return Response.json({ result: { error: e instanceof ToolInputError ? e.problem :
-        e instanceof HubError ? e.params.key : "Tool failed or was not authorized" } });
+      if (foreground && known) {
+        const hint = failure === "editing.paper_selection"
+          ? "No import submitted. Ask for the exact URL if the cited recommendation is unavailable. Do not repeat the same call."
+          : failure === "NOTE_NOT_FOUND" || failure === "AMBIGUOUS_REFERENCE"
+            ? "No unique visible match. Search shared notes and use the returned note ID. Do not try more title variants."
+            : failure === "native.forbidden" || failure === "server.request_not_authorized"
+              ? "Access denied. Stop retrying this operation." : undefined;
+        return Response.json({ result: { error: e instanceof ToolInputError ? e.problem : failure, hint } });
+      }
       if (known) throw action || aiNote || (def && isTaskProposalCapability(def.name)) ? e : problem("native.tool_failed", "FORBIDDEN");
       throw problem("native.unknown", "CONFLICT");
     }

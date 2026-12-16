@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -179,6 +179,22 @@ test("assistant can adjust prerequisites through the task update tool while cycl
   expect(current.dependencies).toEqual([added.id]);
   expect(current.outcome).toBe(dependent.outcome);
   expect((await client().workTask(added.id)).task.dependencies).toEqual([]);
+});
+
+test("semantic ranking differences on public notes cannot mark the API turn private", async () => {
+  const rank = spyOn(hub.modules.semantic, "search").mockImplementation(async (_owner, lexical) =>
+    ({ ...lexical, total: lexical.total + 1 }));
+  let step = 0;
+  model = { async complete() {
+    return step++ === 0 ? { content: "", tool_calls: [{ id:"synthetic", name:"knowledge__note__search",
+      args:{query:"English Index",type:"paper"} }] } : {content:"Synthetic answer",tool_calls:[]};
+  }};
+  const chat = await client().assistantChat({ request_id: requestId(), message: "Search shared fixture" });
+  const [call] = await client().assistantTools(chat.conversation.id);
+  expect(call?.status).toBe("succeeded");
+  expect(call?.private_read).not.toBe(true);
+  expect(call?.result).toMatchObject({total:2});
+  expect(rank).toHaveBeenCalledTimes(1);
 });
 
 test("private reads require the in-process tool closure and a human owner; each read is marked and audited", async () => {
