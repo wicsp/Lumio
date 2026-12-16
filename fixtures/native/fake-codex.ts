@@ -105,6 +105,10 @@ createInterface({ input: process.stdin }).on("line", line => {
             case "thread/start":
             case "thread/resume":
                 foreground = p.config?.["features.shell_tool"] === false;
+                if (m.method === "thread/resume" && !saved.calls) {
+                    send({ id: m.id, error: { code: -32000, message: "Empty threads have no persisted rollout" } });
+                    break;
+                }
                 if ((await readFile(join(home, "config.toml"), "utf8")).includes('"ephemeral"') && !authorized) {
                     send({ id: m.id, error: { code: -32000, message: "Synthetic authorization required" } });
                     break;

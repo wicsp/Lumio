@@ -347,10 +347,13 @@ export class NativeManager {
         ? [resolve(process.argv[1]), "native-mcp"]
         : ["runtime", "native-mcp"],
     };
-    this.state(id, { state: r.thread ? "recovering" : "starting" });
-    const reply = await c.rpc.request(r.thread ? "thread/resume" : "thread/start", {
+    // Preflight can allocate a thread ID before Codex has a rollout to resume.
+    // Once a turn was submitted, never silently replace its history.
+    const thread = r.initialized || r.contextRevision ? r.thread : undefined;
+    this.state(id, { state: thread ? "recovering" : "starting" });
+    const reply = await c.rpc.request(thread ? "thread/resume" : "thread/start", {
       ...this.settings(id, mcp),
-      ...(r.thread ? { threadId: r.thread, excludeTurns: true } : {}),
+      ...(thread ? { threadId: thread, excludeTurns: true } : {}),
     });
     this.verifyPolicy(reply, id);
     const latest = this.record(id);
