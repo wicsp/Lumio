@@ -44,6 +44,10 @@ export function isTaskProposalCapability(name: string): boolean {
 }
 
 export function assistantToolDescription(def: (typeof CAPABILITIES)[number]): string {
+  if (def.name === "knowledge.note.search")
+    return def.summary.en + " Search by title fragment or identifier. Reuse hits[].note.id for show, original and desk actions. A match alone does not verify the original.";
+  if (def.name === "knowledge.note.show" || def.name === ORIGINAL_CAPABILITY_NAME)
+    return def.summary.en + " Use a verified note ID from search or links, not a guessed title. If unavailable, do not retry variants of the title.";
   if (isTaskProposalCapability(def.name)) {
     return `${def.summary.en} First read the task with ${toolName("work.task.show")} and pass its revision as expected_revision. Use ${toolName("execution.target.list")} to check delegation targets.`;
   }
@@ -72,7 +76,7 @@ export class Capabilities {
     return CAPABILITIES.map(def => ({
       spec: { name: toolName(def.name), description: assistantToolDescription(def), input_schema: def.args.toJSONSchema() },
       capability: def.name, effect: def.kind,
-      execute: async (args, context) => {
+      execute: async (args, context: Parameters<AssistantTool["execute"]>[1] & { sharedOnly?: boolean }) => {
         const actor = this.store.assistantActor();
         if (actor.id !== context.actor) throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
         const humanOwner = this.store.actors().some(value => value.id === context.owner && value.role === "human");
@@ -83,7 +87,7 @@ export class Capabilities {
           conversation = humanOwner && turn ? this.modules.resources.conversationSource(context.owner, turn) : undefined;
           if (!conversation) throw new HubError("FORBIDDEN", { key: "knowledge.ai_note_source_unavailable", args: [] });
         }
-        const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner, false, conversation, humanOwner ? context.owner : undefined,
+        const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner && !context.sharedOnly, false, conversation, humanOwner ? context.owner : undefined,
           humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true);
         context.record?.({ capability: def.name, change: outcome.change, private_read: outcome.private_read });
         return outcome.result;
@@ -172,16 +176,28 @@ export class Capabilities {
     let result: unknown, privateRead = false;
     if (name.startsWith("knowledge.")) {
       if (!this.knowledge) throw new HubError("INVALID", { key: "server.no_knowledge_directory_configured_work_and_execution_are_available_i", args: [] });
+      // Visibility is decided before semantic ranking. Different rankings are not evidence of private data.
+      if (name === "knowledge.note.search") {
+        const owner = semanticOwner ?? (identity.actor.role === "human" ? identity.actor.id : undefined);
+        const type = args.type as NonNullable<Parameters<KnowledgeService["search"]>[1]>["type"];
+        const limit = (args.limit as number | undefined) ?? 20;
+        const semantic = !includePrivate && owner && this.modules.semantic;
+        const search = (privateNotes: boolean) => this.knowledge!.search(String(args.query), {
+          includePrivate: privateNotes, type, limit: semantic ? Math.max(30, limit) : limit,
+        });
+        const lexical = await search(includePrivate || humanConversation);
+        if (humanConversation) {
+          // Count differences matter even if the visible page contains only public hits.
+          const shared = await search(false);
+          privateRead = lexical.total !== shared.total || JSON.stringify(lexical.hits) !== JSON.stringify(shared.hits);
+          if (privateRead) this.store.audit(identity, name, "allow", undefined, "private-read");
+        }
+        const ranked = semantic && !privateRead ? await semantic.search(owner!, lexical, type, limit)
+          : { ...lexical, hits: lexical.hits.slice(0, limit) };
+        return { result: def.result.parse(ranked), ...(privateRead ? { private_read: true } : {}) };
+      }
       const read = async (privateAllowed: boolean) => {
         const options = { includePrivate: privateAllowed };
-        if (name === "knowledge.note.search") {
-          const owner = semanticOwner ?? (identity.actor.role === "human" ? identity.actor.id : undefined);
-          const type = args.type as NonNullable<Parameters<KnowledgeService["search"]>[1]>["type"];
-          const limit = (args.limit as number | undefined) ?? 20;
-          const semantic = !privateAllowed && owner && this.modules.semantic;
-          const lexical = await this.knowledge!.search(String(args.query), { ...options, type, limit: semantic ? Math.max(30, limit) : limit });
-          return semantic ? semantic.search(owner!, lexical, type, limit) : lexical;
-        }
         assertNoteVisible(this.store.db, String(args.ref));
         if (name === "knowledge.note.show") {
           const detail = await this.knowledge!.show(String(args.ref), options);

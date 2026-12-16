@@ -653,7 +653,25 @@ test("a foreground execution segment hands off the existing main, its focus, too
     const result = await (await mcp("tools__invoke", args, req)).text();
     expect(await (await mcp("tools__invoke", args, req)).text()).toBe(result);
     expect((await mcp("tools__invoke", {name:"personal__calendar",args:{}})).ok).toBe(false);
-    event(id, { type:"complete", status:"done", text:"First native answer" }, packet.turn);
+    const invoke = async (name:string,args:object) =>
+      NativeMCPResult.parse(await (await mcp("tools__invoke",{name,args})).json()).result;
+    const rank = spyOn(f.hub.modules.semantic,"search").mockImplementation(async (_owner,lexical) => ({
+      ...lexical, total: lexical.total+1,
+    }));
+    const hits = await invoke("knowledge__note__search",{query:"English Index",type:"paper"});
+    expect(hits).toMatchObject({total:2, hits:[{note:{id:publicRef.id}}]});
+    expect(rank).toHaveBeenCalledTimes(1);
+    expect(await invoke("knowledge__note__search",{query:"privateonly"})).toMatchObject({hits:[]});
+    expect(await invoke("knowledge__note__show",{ref:"Private"})).toMatchObject({error:"NOTE_NOT_FOUND"});
+    expect(await invoke("knowledge__note__show",{ref:"Private"})).toMatchObject({hint:expect.stringContaining("Already checked")});
+    expect(await invoke("knowledge__note__show",{ref:publicRef.id})).toMatchObject({note:{id:publicRef.id}});
+    const stored = f.hub.modules.assistantStore.calls(packet.turn);
+    expect(stored.some(c=>c.private_read)).toBe(false);
+    expect(stored.filter(c=>c.status==="failed").map(c=>c.error)).toEqual(["NOTE_NOT_FOUND"]);
+    expect(JSON.stringify(stored)).not.toContain("私密发现");
+    rank.mockRestore();
+    const link = "https://arxiv.org/pdf/2401.12345";
+    event(id, { type:"complete", status:"done", text:"First native answer "+link }, packet.turn);
     const events = await first;
     expect(events.filter(e => e.type === "ui")).toHaveLength(1);
     expect((await mcp("skill__load", { skill: "read" })).ok).toBe(false);
@@ -662,6 +680,17 @@ test("a foreground execution segment hands off the existing main, its focus, too
     const packet2 = await next.promise;
     expect(packet2.session).toBe(id);
     expect(packet2.context).not.toBe(packet.context);
+    expect(packet2.context).toContain(link);
+    expect(await invoke("capture__import_link",{url:"https://arxiv.org/abs/2401.77777"}))
+      .toMatchObject({error:"editing.paper_selection"});
+    const time = new Date().toISOString();
+    const enqueue = spyOn(f.hub.modules.inbox,"submitMaterial").mockResolvedValue({
+      id:"cap_00000000000000000000000001",owner,channel:"web",kind:"paper",state:"queued",card:"none",
+      attempt:1,revision:1,created:time,updated:time,
+    });
+    expect(await invoke("capture__import_link",{url:link})).toHaveProperty("capture");
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    enqueue.mockRestore();
     event(id, {type:"complete",status:"done",text:"Second native answer"}, packet2.turn);
     await second;
     await native.setForeground(owner,{request_id:randomUUID(),expected_revision:1,profile:null});
