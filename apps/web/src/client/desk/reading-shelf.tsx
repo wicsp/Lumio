@@ -1,57 +1,47 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReadingReceipt } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
+import { active, readingFeed } from "./reading-feed.ts";
 
 const labels = {
   queued: "排队中", assigned: "已接收", running: "精读中", done: "已完成",
   cancelled: "已取消", cancelling: "取消中", failed: "未完成", unknown: "待核实",
   unavailable: "原文已变", waiting_for_human: "待核实",
 };
-const active = (r: ReadingReceipt) => ["queued","assigned","running","cancelling"].includes(r.status);
 
 export function ReadingShelf({ session, desk, sources, compact, revision, open, follow }: {
   session: Session; desk: string; sources?: string[]; compact?: boolean; revision?: boolean; follow?(job: string): void; open(id: string): void;
 }) {
-  const [items, setItems] = useState<ReadingReceipt[]>([]);
+  const feed = readingFeed(session.client);
+  const items = useSyncExternalStore(feed.subscribe, feed.snapshot);
+  const { refresh } = feed;
   const [expanded, expand] = useState(false);
   const [selected, select] = useState<ReadingReceipt>();
   const [error, setError] = useState("");
-  const [version, refresh] = useState(0);
+  const previous = useRef(revision);
   useEffect(() => {
-    if (!session.client.readings) return;
-    let closed = false, timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      let delay = 45000;
-      try {
-        const results = await session.client.readings();
-        if (closed) return;
-        setItems(results);
-        if (results.some(active)) delay = 4000;
-      } catch { delay = 15000; }
-      if (!closed && compact) timer = setTimeout(poll, delay);
-    };
-    void poll();
-    return () => { closed = true; clearTimeout(timer); };
-  }, [session, version, revision, compact, desk]);
+    if (previous.current && !revision) void refresh();
+    previous.current = revision;
+  }, [refresh, revision]);
   useEffect(() => { select(undefined); expand(false); }, [desk]);
   const shown = compact ? items : items.filter(r => r.desk === desk || r.sources.some(s => sources?.includes(s)));
   if (!shown.length) return null;
   const count = shown.filter(active).length;
   const toggle = async (item: ReadingReceipt) => {
     setError("");
-    if (selected?.job === item.job) { select(undefined); return; }
+    if (selected?.job === item.job && selected.status === item.status) { select(undefined); return; }
     try { select(await session.client.reading(item.job)); } catch (e) { setError(errorText(e)); }
   };
   return <div className={compact ? "relative text-xs self-end" : "my-3 text-xs"}>
     <button type="button" className="bg-[var(--pd-paper)] rounded-full py-1 px-2 shadow-sm" aria-expanded={expanded}
-      onClick={() => { expand(!expanded); refresh(n => n + 1); select(undefined); }}>
+      onClick={() => { expand(!expanded); void refresh(); select(undefined); }}>
       后台精读 · {count ? count + " 项进行中" : labels[shown[0]!.status]} {expanded ? "▾" : "▴"}
     </button>
     {expanded && <section aria-label="后台精读记录" className={(compact ? "absolute right-0 bottom-full z-30 w-[min(90vw,440px)] shadow-xl " : "") +
       "my-1 max-h-[55vh] overflow-y-auto bg-[var(--pd-paper)] text-[var(--pd-ink)] border border-[var(--pd-edge)] rounded-xl p-3"}>
       <div className="flex justify-between text-[var(--pd-ink-3)]">
         <span>{compact ? "全部书桌 · 最近精读" : "与本桌相关"}</span>
-        <button type="button" onClick={() => refresh(n => n + 1)}>刷新</button>
+        <button type="button" onClick={() => void refresh()}>刷新</button>
       </div>
       {error && <p role="alert">{error}</p>}
       {shown.map(row => <article key={row.job} className="py-3 border-b border-[var(--pd-edge)] last:border-none">
@@ -63,9 +53,9 @@ export function ReadingShelf({ session, desk, sources, compact, revision, open, 
           <span>{row.runtime} · {row.model} · {new Date(row.created).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span>
           {follow && <button type="button" onClick={() => { follow(row.job); expand(false); }}>补充问题</button>}
           {active(row) && row.status !== "cancelling" && <button type="button" onClick={() => {
-            void session.client.cancelReading(row.job).then(() => refresh(n=>n+1)).catch(e => setError(errorText(e)));
+            void session.client.cancelReading(row.job).then(refresh).catch(e => setError(errorText(e)));
           }}>取消精读</button>}
-          {row.status === "done" && <button type="button" onClick={() => void toggle(row)}>{selected?.job===row.job ? "收起" : "查看报告"}</button>}
+          {row.status === "done" && <button type="button" onClick={() => void toggle(row)}>{selected?.job===row.job && selected.report ? "收起" : "查看报告"}</button>}
         </div>
         {row.error && <p>{row.error}</p>}
         {selected?.job === row.job && <div className="mt-2 leading-relaxed whitespace-pre-wrap break-words">

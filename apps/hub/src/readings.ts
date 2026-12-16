@@ -189,7 +189,7 @@ export class Readings {
       this.hub.db.query("UPDATE assistant_readings SET report=? WHERE job=? AND cancelled=0").run(JSON.stringify(report), job);
       return ack;
     } catch {
-      if (!this.m.signal.aborted) this.hub.db.query("UPDATE assistant_readings SET failure=? WHERE job=?")
+      if (!this.m.signal.aborted) this.hub.db.query("UPDATE assistant_readings SET failure=? WHERE job=? AND cancelled=0")
         .run(signal.aborted ? msg("reading.interrupted") : failure, job);
       throw invalid();
     } finally { this.running.delete(job); }
@@ -225,7 +225,7 @@ export class Readings {
     if (!row || row.owner !== owner || !this.m.resources.conversationSource(owner, row.turn)) throw missing();
     this.hub.db.transaction(() => {
       if (!active.has(this.jobs.get(row.job).status)) return;
-      this.hub.db.query("UPDATE assistant_readings SET cancelled=1, report=NULL WHERE job=?").run(row.job);
+      this.hub.db.query("UPDATE assistant_readings SET cancelled=1, report=NULL, failure=NULL WHERE job=?").run(row.job);
       this.jobs.cancel(row.job);
     }).immediate();
     this.running.get(row.job)?.abort();
