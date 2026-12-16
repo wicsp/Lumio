@@ -78,6 +78,18 @@ export interface AssistantTool {
   ownerPrivate?: true;
   execute(args: Record<string, unknown>, context: { actor: string; owner: string; request: string; record?: (metadata: Pick<AssistantToolCall, "capability" | "change" | "private_read">) => void; signal?: AbortSignal }): Promise<unknown>;
 }
+/** The turn owns tool access. A native thread never retains executable closures. */
+export interface ForegroundContext {
+  input: AssistantModelRequest;
+  tools: readonly AssistantTool[];
+  actor: string;
+  readRecall(call: string): Promise<unknown>;
+}
+export function foregroundSpecs() {
+  const plan = onDemandPlan([]);
+  return prepareDisclosedTools<AssistantTool>([loadSkill(plan), recallTool(() => {}, true)], false, plan, true, true).exposedSpecs;
+}
+
 export interface AssistantContext {
   text?: (key: string, ...args: unknown[]) => string;
   now(): Date;
@@ -107,10 +119,11 @@ export interface AssistantContext {
   resolveModel?(profile:string,owner:string):{model:AssistantModel;settings:Pick<AssistantModelRequest,"model"|"thinking"|"reasoning_effort">};
   /** ADR 0083：请求和会话都没指定 Profile 时，账号的默认助手 Profile。没有时用构造时传入的模型。 */
   defaultProfile?(owner:string):string|undefined;
+  foreground?(owner: string): { profile: string; session?: string } | undefined;
   native?:{
     cancel?(conversation:string):void;
     validate(conversation:AssistantConversation,request:AssistantChatRequest):void;
-    run(input:{conversation:AssistantConversation;turn:AssistantTurn;request:AssistantChatRequest;memories:AssistantMemory[];signal:AbortSignal;event:(event:AssistantEvent)=>void}):Promise<{text:string;status:"done"|"failed"|"unknown"|"cancelled";error?:string}>;
+    run(input:{foreground?:ForegroundContext;conversation:AssistantConversation;turn:AssistantTurn;request:AssistantChatRequest;memories:AssistantMemory[];signal:AbortSignal;event:(event:AssistantEvent)=>void}):Promise<{text:string;status:"done"|"failed"|"unknown"|"cancelled";error?:string}>;
   };
 }
 
@@ -421,17 +434,29 @@ export class AssistantService {
         this.store.putTurn(state);
         emit({ type: "idea_saved", turn: state.id, idea });
       }
-      if(conversation.native_session){
+      const workbench = this.mainWorkbench(conversation);
+      const target = workbench && !request.glance && !request.personal_edit && !request.journal_range
+        ? this.context.foreground?.(owner) : undefined;
+      const nativeSession = target?.session;
+      const deliver = async (memories: AssistantMemory[], anchors: ResourceRef[], foreground?: ForegroundContext) => {
         if(!this.context.native)throw new AssistantError("INVALID",{key:"ai.unavailable",args:[]});
-        const outcome=await this.context.native.run({conversation,turn:state,request,memories:await this.memories(owner),signal,event:emit});
+        const outcome=await this.context.native.run({
+          conversation: nativeSession ? { ...conversation, native_session: nativeSession } : conversation,
+          turn:state,request,memories,signal,event:emit,foreground,
+        });
         const reply=AssistantMessage.parse({id:this.context.id("amsg"),conversation:state.conversation,turn:state.id,role:"assistant",content:outcome.text,created:this.time()});
-        if(outcome.text)this.store.putMessage(reply);
+        if(outcome.text) {
+          this.store.putMessage(reply);
+          if (anchors.length) this.store.putMessageAnchors(reply.id, anchors);
+        }
         state={...state,status:outcome.status,error:outcome.error,finished:this.time()};this.store.putTurn(state);
         const result=this.result(state,owner);emit(outcome.status==="done"?{type:"result",turn:state.id,messages:result.messages}:{type:"error",turn:state.id,error:outcome.error??this.msg("ai.unknown")});return result;
-      }
-      const profile=request.profile??conversation.profile??this.context.defaultProfile?.(owner);selected=profile?this.context.resolveModel?.(profile,owner):undefined;model=selected?.model??model;
+      };
+      if (conversation.native_session) return await deliver(await this.memories(owner), []);
+      const profile = target?.profile ?? request.profile ?? conversation.profile ?? this.context.defaultProfile?.(owner);
+      selected = profile && !nativeSession ? this.context.resolveModel?.(profile, owner) : undefined;
+      model = selected?.model ?? model;
       const records = this.store.messages(state.conversation);
-      const workbench = this.mainWorkbench(conversation);
       const scope: AssistantWorkbenchScope = { owner, conversation: conversation.id, turn: state.id };
       const agent = this.toolActor?.id;
       const resources = workbench && agent ? new WorkbenchResources(workbench, agent, signal, scope) : undefined;
@@ -468,7 +493,7 @@ export class AssistantService {
       const resolution = await resources?.resolve(request.message, previous, focus, focusChanged);
       if (resolution && state.idea) resolution.anchors = [{ module: "knowledge" as const, id: state.idea }, ...resolution.anchors.filter(ref => ref.id !== state.idea)].slice(0, 8);
       signal.throwIfAborted();
-      const mode = this.context.skillMode ?? "focused";
+      const mode = nativeSession ? "stable" : this.context.skillMode ?? "focused";
       const stable = mode === "stable" && !!resources && !request.glance && !state.idea &&
         !request.personal_edit && !request.journal_range;
       const zone = focus?.scene?.timezone;
@@ -513,7 +538,9 @@ export class AssistantService {
         ...(workbench && !request.glance && !state.idea ? [clockTool(() => this.context.now(), turn.user.created)] : []),
         ...(this.context.toolsForTurn?.(request, scope, previousReply) ?? []),
         ...(glance?.tool ? [glance.tool] : []), ...(glance?.readTool ? [glance.readTool] : [])];
-      const tools = state.idea && !this.context.allowVoiceActions ? turnTools.filter(tool => tool.effect === "read") : turnTools;
+      const tools = nativeSession
+        ? turnTools.filter(tool => !tool.ownerPrivate && (!tool.transient || tool.spec.name === "writing__read") && tool.spec.name !== "web__search")
+        : state.idea && !this.context.allowVoiceActions ? turnTools.filter(tool => tool.effect === "read") : turnTools;
       const recovery = new ToolRecovery();
       const listed = new Map<string, string>();
       const catalog = stable ? onDemandPlan(tools.map(t => t.spec)) : undefined;
@@ -536,13 +563,14 @@ export class AssistantService {
         signal.throwIfAborted();
         const liveMessages = messages.slice();
         let workbenchContext: Awaited<ReturnType<WorkbenchResources["context"]>> | undefined;
+        let readRecall: ForegroundContext["readRecall"] = async () => undefined;
         if (workbench && agent && resolution && !ownerPrivate) {
           const current = step === 0 ? resources! : new WorkbenchResources(workbench, agent, signal, scope);
           // Recheck focus and its selection on each subsequent model request.
           const safeFocus = step === 0 ? resolution.focus : (await current.resolve(request.message, previous, focus, focusChanged)).focus;
           workbenchContext = await current.context({ ...resolution, focus: safeFocus }, localHistory,
             desk?.startsWith("desk_") ? [] : this.store.recentFragments(conversation.id, anchors), prior?.id);
-          if (recallEnabled && (requestedRecall || recallRequests.size)) {
+          if (recallEnabled && (nativeSession || requestedRecall || recallRequests.size)) {
             const visible = (refs: ResourceRef[]) => current.visible(refs);
             const read = async (lookup: RecallQuery) => {
               if (lookup.day && !lookup.message && !lookup.resource && !lookup.query.trim()) {
@@ -552,6 +580,10 @@ export class AssistantService {
               const other = !lookup.day && !lookup.resource ? this.store.otherExchanges?.(owner, conversation.id,
                 lookup.query.toLowerCase().trim(), lookup.message) ?? [] : [];
               return recall(recallSources(history, other, true), lookup, zone, visible);
+            };
+            readRecall = async call => {
+              const query = recallRequests.get(call);
+              return query && read(query);
             };
             if (requestedRecall) Object.assign(workbenchContext.data, { recall: await read(requestedRecall) });
             // Only the sent snapshot receives evidence. Preserve a separate result per
@@ -660,6 +692,14 @@ export class AssistantService {
         ] } : modelInput;
         this.store.putContext(state.id, step, snapshot, this.time(), this.toolActor?.id);
         emit({ type: "model_waiting", turn: state.id });
+        if (nativeSession) {
+          if (!agent || !stable) throw new AssistantError("INVALID", { key: "ai.unavailable", args: [] });
+          const result = await deliver(memories, anchors, { input: modelInput, tools: activeTools, actor: agent, readRecall });
+          if (result.turn.status === "done") {
+            try { workbench?.completed?.(scope, turn.user.id, focus); } catch { /* Reply already committed. */ }
+          }
+          return result;
+        }
         let response = AssistantModelResponse.parse(await model.complete(modelInput, {
           signal, ...(screenImages?.length ? { screenImages } : {}), token: (delta) => { if (!signal.aborted && !state.idea && !managedCapture) emit({ type: "token", turn: state.id, delta }); },
           reasoning: (text) => {

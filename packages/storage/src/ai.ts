@@ -40,6 +40,9 @@ export class SqliteAIStore {
    UPDATE ai_quota SET record=json_object('settings',json_extract(record,'$.settings')) WHERE connection=NEW.id;
  END;
  CREATE TABLE IF NOT EXISTS ai_profiles(id TEXT PRIMARY KEY,owner TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));
+ CREATE TABLE IF NOT EXISTS assistant_foreground(owner TEXT PRIMARY KEY, profile TEXT, revision INTEGER NOT NULL, session TEXT);
+ CREATE TABLE IF NOT EXISTS native_segments(session TEXT PRIMARY KEY,conversation TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS native_segments_by_conversation ON native_segments(conversation);
  CREATE TABLE IF NOT EXISTS native_sessions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,conversation TEXT NOT NULL UNIQUE,record TEXT NOT NULL CHECK(json_valid(record)),token_hash TEXT,agent TEXT);
  CREATE TABLE IF NOT EXISTS native_events(session TEXT NOT NULL,sequence INTEGER NOT NULL,turn TEXT,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(session,sequence));
  CREATE TABLE IF NOT EXISTS native_deliveries(session TEXT NOT NULL,turn TEXT NOT NULL UNIQUE,command TEXT NOT NULL,state TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(session,turn));
@@ -49,6 +52,18 @@ export class SqliteAIStore {
  `);
   }
   installConversationPurge() {
+    // Foreground sessions use their own unique storage key. The old trigger
+    // and records stay untouched, including on databases created before ADR 0120.
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS foreground_conversation_purge AFTER DELETE ON assistant_conversations BEGIN
+      INSERT OR IGNORE INTO native_retired_sessions SELECT id,json_extract(record,'$.runtime') FROM native_sessions
+        WHERE id IN (SELECT session FROM native_segments WHERE conversation=OLD.id);
+      DELETE FROM native_events WHERE session IN (SELECT session FROM native_segments WHERE conversation=OLD.id);
+      DELETE FROM native_deliveries WHERE session IN (SELECT session FROM native_segments WHERE conversation=OLD.id);
+      DELETE FROM native_operations WHERE session IN (SELECT session FROM native_segments WHERE conversation=OLD.id);
+      DELETE FROM native_sessions WHERE id IN (SELECT session FROM native_segments WHERE conversation=OLD.id);
+      UPDATE assistant_foreground SET session=NULL WHERE session IN (SELECT session FROM native_segments WHERE conversation=OLD.id);
+      DELETE FROM native_segments WHERE conversation=OLD.id;
+    END`);
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS native_conversation_purge AFTER DELETE ON assistant_conversations BEGIN
       INSERT OR IGNORE INTO native_retired_sessions SELECT id,json_extract(record,'$.runtime') FROM native_sessions WHERE conversation=OLD.id;
       DELETE FROM native_events WHERE session IN (SELECT id FROM native_sessions WHERE conversation=OLD.id);
@@ -151,6 +166,11 @@ export class SqliteAIStore {
   session(id: string) {
     const r = this.db.query<{ record: string }, [string]>("SELECT record FROM native_sessions WHERE id=?").get(id);
     return r ? NativeSession.parse(JSON.parse(r.record)) : undefined;
+  }
+  addSegment(v: NativeSession) {
+    this.db.query("INSERT INTO native_segments VALUES(?,?)").run(v.id, v.conversation);
+    this.db.query("INSERT INTO native_sessions(id,owner,conversation,record) VALUES(?,?,?,?)")
+      .run(v.id, v.owner, v.id, JSON.stringify(NativeSession.parse(v)));
   }
   putSession(v: NativeSession) {
     NativeSession.parse(v);

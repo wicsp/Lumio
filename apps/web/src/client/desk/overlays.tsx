@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Capture, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
 import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sparkles, Sun } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
+import { ForegroundPicker } from "./foreground-picker.tsx";
 import { openUsageDialog } from "../ai-usage.ts";
 import { captureInput } from "../capture-input.ts";
 import { newRequestId, taskCreateCommand } from "../commands.ts";
@@ -730,7 +731,7 @@ export function DeskQuickSettings({
   return (
     <aside
       aria-label={t("Settings")}
-      className="fixed top-[52px] left-1/2 -translate-x-1/2 z-48 w-[min(320px,calc(100vw-24px))] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-4 shadow-[var(--pd-shadow-float)] space-y-3.5"
+      className="fixed top-[52px] max-h-[calc(100dvh-68px)] overflow-y-auto left-1/2 -translate-x-1/2 z-48 w-[min(320px,calc(100vw-24px))] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-4 shadow-[var(--pd-shadow-float)] space-y-3.5"
     >
       <div className="flex items-center justify-between">
         <span className="text-xs font-semibold text-[var(--pd-ink)]">{name} · {t("Paper desk")}</span>
@@ -760,6 +761,7 @@ export function DeskQuickSettings({
         </button>
       </div>
 
+      <ForegroundPicker session={session} />
       <button
         type="button"
         onClick={() => { onClose(); openUsageDialog(session.client); }}

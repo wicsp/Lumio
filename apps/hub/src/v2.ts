@@ -707,7 +707,11 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       }
     }
     const profile = parsed.data.profile ?? (conversation ? conversation.profile : undefined);
-    if (main && profile) {
+    const foreground = main && !parsed.data.glance && !parsed.data.personal_edit && !parsed.data.journal_range
+      ? modules.native.foreground(owner) : undefined;
+    if (foreground?.profile && profile && profile !== foreground.profile)
+      throw new HubError("CONFLICT", { key: "ai.conflict", args: [] });
+    if (main && profile && !foreground?.session) {
       const selected = modules.ai.get(owner, profile);
       if (selected.profile.engine !== "lumio" || !selected.connection.base_url)
         throw new HubError("INVALID", { key: "ai.api_profile_required", args: [] }, { reason: "ai-api-profile-required" });
@@ -715,7 +719,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     // A model can be silent while thinking. The chat deadline below bounds the turn.
     server.timeout(request, 0);
     await modules.assistantConfig.refresh();
-    const signal = AbortSignal.any([...(native || parsed.data.keep_running ? [] : [request.signal]), modules.signal, AbortSignal.timeout(native ? 1800000 : 120000)]);
+    const signal = AbortSignal.any([...(native || foreground?.session || parsed.data.keep_running ? [] : [request.signal]), modules.signal, AbortSignal.timeout(native || foreground?.session ? 1800000 : 120000)]);
     const includePersonal = request.headers.get("X-Lumio-Personal-Receipts") === "1";
     const chat = (event?: (value: AssistantEvent) => void) => {
       const run = () => modules.assistant.chat(parsed.data, owner, { signal, event });

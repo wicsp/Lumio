@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import {
   AIConfiguration,
+  ForegroundBinding, ForegroundUpdate,
   NativeCreate,
   NativeAction,
   NativeSession,
@@ -23,7 +24,7 @@ import {
 } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import type { SqliteAIStore } from "@lumio/storage";
-import type { AssistantContext } from "@lumio/assistant";
+import { foregroundSpecs, ToolInputError, type ForegroundContext, type AssistantContext } from "@lumio/assistant";
 import type { AssistantService } from "@lumio/assistant";
 import type { SqliteAssistantStore } from "@lumio/storage";
 import type { AIConfigurationService } from "./ai-config.ts";
@@ -61,6 +62,8 @@ type Active = {
   turn: string;
   event: (e: AssistantEvent) => void;
   workbenchEvent?: (e: AssistantEvent) => void;
+  foreground?: ForegroundContext;
+  signal: AbortSignal;
   returnedTools: Map<string, string>;
   resolve: (v: { text: string; status: "done" | "failed" | "unknown" | "cancelled"; error?: string }) => void;
   stopping?: ReturnType<typeof setTimeout>;
@@ -78,6 +81,7 @@ export class NativeAssistant {
       instance?: string;
       isolation?: string;
       connectionAuth?: boolean;
+      foreground?: boolean;
       connectionUsage?: boolean;
       claudeUsage?: boolean;
       antigravityUsage?: boolean;
@@ -187,7 +191,7 @@ export class NativeAssistant {
     const current = this.authViews.get(s.connection.id);
     if (this.authChanges.has(s.connection.id) || (current?.runtime === s.runtime && current.view.state !== "ready"))
       throw problem("native.connection_sign_in", "CONFLICT");
-    if (current?.runtime === s.runtime && current.view.binding?.account !== s.connection_auth.account)
+    if (current?.runtime === s.runtime && (current.view.binding?.account !== s.connection_auth.account || (s.capabilities.includes("skill__load") && current.view.binding.generation !== s.connection_auth.generation)))
       throw problem("native.account_changed", "CONFLICT");
   }
   private sessionView(s: NativeSession): NativeSession {
@@ -319,7 +323,7 @@ export class NativeAssistant {
     });
     return new Response(stream, {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Lumio-Native-Channel": id,
-        "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
+        "X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
     });
   }
   channelOpen(ws: Socket) {
@@ -376,6 +380,7 @@ export class NativeAssistant {
       link.instance = m.instance;
       link.isolation = m.isolation;
       link.connectionAuth = m.connection_auth;
+      link.foreground = m.foreground;
       link.connectionUsage = m.connection_auth && m.connection_usage;
       link.claudeUsage = m.claude_usage;
       link.antigravityUsage = m.antigravity_usage;
@@ -509,7 +514,122 @@ export class NativeAssistant {
   private hubUrl() {
     return `http://${this.config.hostname.includes(":") ? `[${this.config.hostname}]` : this.config.hostname}:${this.config.port}`;
   }
-  async create(owner: string, raw: unknown, options: { main?: boolean } = {}) {
+  private selection(owner: string) {
+    return this.ai.db.query<{profile: string | null; session: string | null; revision: number}, [string]>(
+      "SELECT profile,session,revision FROM assistant_foreground WHERE owner=?"
+    ).get(owner) ?? { profile: null, session: null, revision: 0 };
+  }
+
+  foreground(owner: string): ForegroundBinding {
+    const { profile, revision, session } = this.selection(owner);
+    if (!profile) return { profile, revision, state: "default", effective: this.modules.ai.defaultAssistantProfile(owner) };
+    const p = this.ai.profile(profile);
+    const s = session && this.ai.session(session);
+    const state = !p || p.owner !== owner ? "unavailable" :
+      p.engine === "lumio" ? "ready" :
+      !s || s.owner !== owner || s.profile.id !== profile ? "unavailable" :
+      s.quarantined ? "unknown" : !this.online(s.runtime) ? "offline" :
+      this.active.has(s.id) ? "running" : this.sessionView(s).view.state === "ready" ? "ready" : "unavailable";
+    return ForegroundBinding.parse({ profile, revision, session: session ?? undefined, effective: profile, state });
+  }
+
+  target(owner: string) {
+    const row = this.selection(owner);
+    if (!row.profile) return;
+    const { profile } = this.modules.ai.get(owner, row.profile);
+    if (profile.engine === "lumio" && !row.session) return { profile: row.profile };
+    if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
+    return { profile: row.profile, session: row.session };
+  }
+
+  private retireSegment(id: string) {
+    const s = this.ai.session(id);
+    if (!s || s.quarantined || this.active.has(id) || s.view.state === "closed") return;
+    this.ai.invalidate(id);
+    s.view = { ...s.view, state: "closed", approval: undefined };
+    this.put(s);
+    try { this.send(s.runtime, { type: "action", command: randomUUID(), session: id, input: { action: "close" } }); }
+    catch { /* The retired MCP credential stays revoked. */ }
+  }
+
+  private async waitReady(owner: string, id: string) {
+    const end = Date.now() + 45000;
+    let s = this.owned(id, owner);
+    while (["starting", "recovering"].includes(s.view.state) && this.online(s.runtime) && Date.now() < end) {
+      await Bun.sleep(100);
+      s = this.owned(id, owner);
+    }
+    if (s.view.state !== "ready" || s.quarantined || !this.online(s.runtime))
+      throw problem(s.view.error || "native.not_ready", "CONFLICT");
+    this.current(s);
+    this.checkAccount(s);
+    const model = s.profile.model === "default" ? s.view.default_model : s.profile.model;
+    const info = s.view.models.find(m => m.id === model);
+    if (!info || (s.profile.effort && s.profile.effort !== "default" && !info.efforts.includes(s.profile.effort)))
+      throw problem("native.unsupported_model");
+    return s;
+  }
+
+  async setForeground(owner: string, raw: unknown) {
+    const input = ForegroundUpdate.parse(raw);
+    const scope = "foreground:" + owner;
+    const fingerprint = JSON.stringify(input);
+    const prior = this.ai.receipt(scope, input.request_id, fingerprint);
+    if (prior) {
+      if (!prior.matches) throw problem("ai.conflict", "CONFLICT");
+      return ForegroundBinding.parse(prior.result);
+    }
+    const conversation = this.modules.assistantMain.ensure(owner, new Date()).conversation;
+    const guard = () => {
+      if (this.selection(owner).revision !== input.expected_revision ||
+          !this.modules.assistantMain.isMain(owner, conversation) ||
+          this.modules.assistantStore.turns(conversation).some(t => t.status === "running"))
+        throw problem("ai.conflict", "CONFLICT");
+      if (this.ai.sessions(owner).some(s => s.conversation === conversation && s.quarantined))
+        throw problem("native.unknown", "CONFLICT");
+    };
+    guard();
+    const previous = this.selection(owner);
+    const selected = input.profile && this.modules.ai.get(owner, input.profile);
+    let segment: NativeSession | undefined;
+    try {
+      if (selected && selected.profile.engine === "codex") {
+        segment = await this.create(owner, { request_id: randomUUID(), profile: input.profile }, { attach: conversation });
+        segment = await this.waitReady(owner, segment.id);
+      } else if (selected && (selected.profile.engine !== "lumio" || selected.connection.host !== "hub" || !selected.connection.base_url))
+        throw problem("ai.engine_mismatch");
+      const next = this.ai.db.transaction(() => {
+        guard();
+        if (selected && (this.ai.profile(selected.profile.id)?.revision !== selected.profile.revision ||
+            this.ai.connection(selected.connection.id)?.revision !== selected.connection.revision))
+          throw problem("ai.conflict", "CONFLICT");
+        this.ai.db.query("INSERT OR REPLACE INTO assistant_foreground(owner,profile,revision,session) VALUES (?,?,?,?)")
+          .run(owner, input.profile, previous.revision + 1, segment?.id ?? null);
+        const binding = this.foreground(owner);
+        this.ai.putReceipt(scope, input.request_id, fingerprint, binding);
+        return binding;
+      }).immediate();
+      if (previous.session) this.retireSegment(previous.session);
+      return next;
+    } catch (cause) {
+      if (segment && this.selection(owner).session !== segment.id) this.retireSegment(segment.id);
+      throw cause;
+    }
+  }
+
+  private async checkForeground(s: NativeSession, conversation: AssistantConversation) {
+    const link = this.sockets.get(s.runtime);
+    if (!link?.ready || !link.foreground || !link.connectionAuth) throw problem("native.runtime_offline", "CONFLICT");
+    if (s.quarantined || s.conversation !== conversation.id || !this.modules.assistantMain.isMain(s.owner, conversation.id)
+        || this.selection(s.owner).session !== s.id || s.profile.revision !== this.ai.profile(s.profile.id)?.revision
+        || s.connection.revision !== this.ai.connection(s.connection.id)?.revision)
+      throw problem("native.rebuild_required", "CONFLICT");
+    if (s.view.state === "offline") await this.action(s.id, s.owner, { action: "resume" });
+    else await this.authCommand(s.connection, "status");
+    return this.waitReady(s.owner, s.id);
+  }
+
+  async create(owner: string, raw: unknown, options: { main?: boolean; attach?: string } = {}) {
     const input = NativeCreate.parse(raw),
       fingerprint = JSON.stringify(options.main ? { input, main: true } : input);
     const receipt = this.ai.receipt(owner, input.request_id, fingerprint);
@@ -522,13 +642,16 @@ export class NativeAssistant {
     const runtime = this.hub.runtimes(new Date()).find((r) => r.registration.name === connection.host);
     if (!runtime || !this.online(runtime.actor)) throw problem("native.runtime_offline", "CONFLICT");
     if (this.ai.sessions(owner).some((s) => s.quarantined)) throw problem("native.unknown", "CONFLICT");
+    if (options.attach && (!this.sockets.get(runtime.actor)?.foreground ||
+        !this.sockets.get(runtime.actor)?.connectionAuth || !this.modules.assistantMain.isMain(owner, options.attach)))
+      throw problem("native.rebuild_required", "CONFLICT");
     const connectionView = this.sockets.get(runtime.actor)?.connectionAuth ? await this.authCommand(connection, "status") : undefined;
     if (connectionView && (connectionView.state !== "ready" || !connectionView.binding || this.authChanges.has(connection.id)))
       throw problem("native.connection_sign_in", "CONFLICT");
     const time = new Date().toISOString(),
       id = newId("ais", new Date(), randomBytes),
-      conversation = newId("conv", new Date(), randomBytes),
-      capabilities = [
+      conversation = options.attach ?? newId("conv", new Date(), randomBytes),
+      capabilities = options.attach ? foregroundSpecs().map(t => t.name) : [
         ...CAPABILITIES.map((c) => toolName(c.name)),
         ...(options.main ? workbenchToolSpecs.map(spec => spec.name) : []),
       ];
@@ -576,7 +699,7 @@ export class NativeAssistant {
       if (current.profile.revision !== profile.revision || current.connection.revision !== connection.revision) {
         throw problem("ai.conflict", "CONFLICT");
       }
-      this.modules.assistantStore.putConversation(
+      if (!options.attach) this.modules.assistantStore.putConversation(
         AssistantConversation.parse({
           id: conversation,
           title: input.title ?? profile.name,
@@ -589,15 +712,21 @@ export class NativeAssistant {
         }),
       );
       if (options.main) this.modules.assistantMain.bindMain(owner, conversation);
-      this.ai.putSession(s);
+      if (options.attach) this.ai.addSegment(s);
+      else this.ai.putSession(s);
       this.ai.putReceipt(owner, input.request_id, fingerprint, id);
     })();
-    this.open(s);
+    try { this.open(s); }
+    catch (cause) { if (options.attach) this.retireSegment(s.id); throw cause; }
     return s;
   }
   readonly run = async (input: Parameters<NonNullable<AssistantContext["native"]>["run"]>[0],
     workbenchEvent?: (event: AssistantEvent) => void) => {
     let s = this.owned(input.conversation.native_session!, input.conversation.owner);
+    if (input.foreground) {
+      if (!s.capabilities.includes("skill__load")) throw problem("native.rebuild_required");
+      s = await this.checkForeground(s, input.conversation);
+    }
     // Keep the accepted turn pending while its Runtime drains and reconnects. Never send it twice.
     const waiting = this.hub.runtimes(new Date()).some(runtime => runtime.actor === s.runtime && runtimeDraining(runtime));
     while (waiting && (this.hub.runtimes(new Date()).some(runtime => runtime.actor === s.runtime && runtimeDraining(runtime)) ||
@@ -616,6 +745,8 @@ export class NativeAssistant {
     }
     if (input.signal.aborted) return { text: "", status: "cancelled" as const };
     this.validate(input.conversation, input.request);
+    if (input.foreground && (this.selection(s.owner).session !== s.id || !this.sockets.get(s.runtime)?.foreground))
+      throw problem("native.rebuild_required","CONFLICT");
     const context_revision = createHash("sha256")
       .update(JSON.stringify(input.memories.map((m) => [m.id, m.revision])))
       .digest("hex");
@@ -642,7 +773,9 @@ export class NativeAssistant {
       message: input.request.message,
       model: selectedModel,
       effort: selectedEffort,
-      context: input.memories.map((m) => m.content).join("\n"),
+      context: input.foreground
+        ? JSON.stringify(input.foreground.input.messages.slice(0, -1).map(({role, content}) => ({role, content})))
+        : input.memories.map((m) => m.content).join("\n"),
       context_revision,
     };
     const result = new Promise<{
@@ -650,10 +783,10 @@ export class NativeAssistant {
       status: "done" | "failed" | "unknown" | "cancelled";
       error?: string;
     }>((resolve) => this.active.set(s.id, {
-      turn: input.turn.id, event: input.event, workbenchEvent, returnedTools: new Map(), resolve,
+      turn: input.turn.id, event: input.event, workbenchEvent, foreground: input.foreground, signal: input.signal, returnedTools: new Map(), resolve,
     }));
     const abort = () => {
-      void this.interrupt(s.id);
+      void this.interrupt(s.id, !!input.foreground);
     };
     input.signal.addEventListener("abort", abort, { once: true });
     try {
@@ -761,6 +894,10 @@ export class NativeAssistant {
     if (identity.actor.role !== "human") throw problem("native.forbidden", "FORBIDDEN");
     const path = new URL(request.url).pathname,
       owner = identity.actor.id;
+    if (path === "/v2/ai/foreground" && ["GET", "PUT"].includes(request.method)) {
+      const value = request.method === "GET" ? this.foreground(owner) : await this.setForeground(owner, await request.json());
+      return Response.json(value, { headers: { "Cache-Control": "no-store" } });
+    }
     if (path === "/v2/ai/decision-binding" && (request.method === "GET" || request.method === "PUT")) {
       const gate = this.modules.ai.decisionGate;
       const binding = request.method === "GET" ? gate.binding(owner) :
@@ -895,12 +1032,14 @@ export class NativeAssistant {
       !this.online(s.runtime)
     )
       throw problem("native.forbidden", "FORBIDDEN");
+    const segment = s.capabilities.includes("skill__load");
     const defs = CAPABILITIES.filter((c) => s.capabilities.includes(toolName(c.name)));
     const workbench = this.modules.assistantMain.isMain(s.owner, s.conversation)
       ? workbenchToolSpecs.filter(spec => s.capabilities.includes(spec.name)) : [];
     if (id[2] === "tools" && request.method === "GET")
       return Response.json({
         tools: [
+          ...(segment ? foregroundSpecs().map(spec => ({ name: spec.name, description: spec.description, inputSchema: spec.input_schema })) : []),
           ...defs.map((c) => ({
             name: toolName(c.name),
             description: assistantToolDescription(c),
@@ -913,12 +1052,22 @@ export class NativeAssistant {
     const input = NativeMCPRequest.parse({ ...((await request.json()) as object), session: s.id }),
       def = defs.find((c) => toolName(c.name) === input.tool),
       action = workbench.find(spec => spec.name === input.tool),
-      name = def?.name ?? action?.name,
       active = this.active.get(s.id);
+    const foreground = active?.foreground;
+    if (segment && (!foreground || !s.capabilities.includes(input.tool) || active?.stopping || active?.signal.aborted ||
+        this.selection(s.owner).session !== s.id || this.ai.token(s.id)?.token_hash !== meta.token_hash))
+      throw problem("native.forbidden", "FORBIDDEN");
+    const invocation = input.tool === "tools__invoke";
+    const args = invocation ? input.args.args ?? {} : input.args;
+    if (!args || typeof args !== "object" || Array.isArray(args)) throw problem("ai.invalid");
+    const tool = foreground?.tools.find(t => t.spec.name !== "tools__invoke" &&
+      t.spec.name === (invocation ? input.args.name : input.tool));
+    const name = tool?.spec.name ?? def?.name ?? action?.name;
+    const write = tool?.effect === "write" || def?.kind === "write";
     if (
       !name ||
       !active ||
-      (def?.kind === "write" && this.ai.sessions(s.owner).some((v) => v.quarantined)) ||
+      (write && this.ai.sessions(s.owner).some((v) => v.quarantined)) ||
       !["running", "awaiting_approval"].includes(s.view.state)
     )
       throw problem("native.forbidden", "FORBIDDEN");
@@ -938,7 +1087,7 @@ export class NativeAssistant {
       >("SELECT name,args,turn,status,result FROM native_operations WHERE session=? AND request=?")
       .get(s.id, input.request_id);
     if (old) {
-      if (old.name !== name || old.args !== JSON.stringify(input.args) || (action && old.turn !== active.turn)) throw problem("ai.conflict", "CONFLICT");
+      if (old.name !== name || old.args !== JSON.stringify(input.args) || ((action || segment) && old.turn !== active.turn)) throw problem("ai.conflict", "CONFLICT");
       if (old.status === "done") return Response.json({ result: JSON.parse(old.result!) });
       throw problem("native.unknown", "CONFLICT");
     }
@@ -951,16 +1100,27 @@ export class NativeAssistant {
     let call = AssistantToolCall.parse({
       id: callId,
       turn: active.turn,
-      name: input.tool,
-      args: input.args,
+      name: tool?.spec.name ?? input.tool,
+      args: tool?.transient ? {} : args,
       status: "running",
-      capability: def?.name,
+      capability: tool?.capability ?? def?.name,
       created: new Date().toISOString(),
     });
     this.modules.assistantStore.putCall(call);
     try {
       const identity = { actor, label: `native-${s.id}` };
-      const outcome = def
+      if (foreground && tool) active.event({ type: "tool", turn: active.turn, tool: call });
+      const execute = async () => {
+        if (!foreground || !tool || foreground.actor !== this.hub.assistantActor().id)
+          throw problem("native.forbidden", "FORBIDDEN");
+        const result = await tool.execute(args as Record<string, unknown>, {
+          actor: foreground.actor, owner: s.owner, request: callId, signal: active.signal,
+          record: metadata => { call = { ...call, ...metadata }; this.modules.assistantStore.putCall(call); },
+        });
+        if (call.private_read) throw problem("native.forbidden", "FORBIDDEN");
+        return { result: (await foreground.readRecall(callId)) ?? result, change: call.change };
+      };
+      const outcome = foreground ? await execute() : def
         ? await this.modules.capabilities.execute(def.name, input.args, identity, input.request_id, { conversation })
         : { result: await this.modules.workbench.execute(name, input.args, {
           owner: s.owner, conversation: s.conversation, turn: active.turn, tool: callId, identity,
@@ -968,7 +1128,8 @@ export class NativeAssistant {
           active: () => this.active.get(s.id) === active && !active.stopping,
           emit: active.workbenchEvent,
         }) };
-      const content = JSON.stringify(outcome.result ?? null);
+      const payload = JSON.stringify(outcome.result ?? null);
+      const content = tool?.transient || name === "history__recall" ? '{"transient":true}' : payload;
       const result = JSON.parse(content);
       this.ai.db.transaction(() => {
         this.ai.db
@@ -988,14 +1149,15 @@ export class NativeAssistant {
           }),
         );
       })();
-      const response = Response.json({ result });
+      if (foreground) active.event({ type: "tool", turn: active.turn, tool: call });
+      const response = Response.json({ result: JSON.parse(payload) });
       if (active.workbenchEvent) {
         const cards = workbenchSearchCards(result);
         if (cards.length) active.returnedTools.set(callId, JSON.stringify(cards));
       }
       return response;
     } catch (e) {
-      const known = e instanceof HubError && ["FORBIDDEN", "INVALID", "NOT_FOUND", "CONFLICT"].includes(e.code);
+      const known = e instanceof ToolInputError || (foreground && !write) || e instanceof HubError && ["FORBIDDEN", "INVALID", "NOT_FOUND", "CONFLICT"].includes(e.code);
       this.ai.db
         .query("UPDATE native_operations SET status=? WHERE session=? AND request=?")
         .run(known ? "failed" : "unknown", s.id, input.request_id);
@@ -1005,7 +1167,7 @@ export class NativeAssistant {
         error: "native.tool_failed",
         finished: new Date().toISOString(),
       });
-      if (!known && def?.kind === "write") {
+      if (!known && write) {
         const current = this.ai.session(s.id)!;
         current.quarantined = true;
         current.view = { ...current.view, state: "unknown", error: "native.unknown" };
@@ -1013,6 +1175,8 @@ export class NativeAssistant {
         this.ai.invalidate(s.id);
         await this.interrupt(s.id);
       }
+      if (foreground && known) return Response.json({ result: { error: e instanceof ToolInputError ? e.problem :
+        e instanceof HubError ? e.params.key : "Tool failed or was not authorized" } });
       if (known) throw action || aiNote || (def && isTaskProposalCapability(def.name)) ? e : problem("native.tool_failed", "FORBIDDEN");
       throw problem("native.unknown", "CONFLICT");
     }
@@ -1022,7 +1186,7 @@ export class NativeAssistant {
       throw problem("native.unknown", "CONFLICT");
   }
   cancelConversation(id: string) {
-    const s = this.ai.sessions().find((s) => s.conversation === id);
+    const s = this.ai.sessions().find((s) => s.conversation === id && s.view.state !== "closed");
     if (!s) return;
     this.ai.invalidate(s.id);
     if (this.active.has(s.id) || ["running", "awaiting_approval"].includes(s.view.state)) void this.interrupt(s.id);

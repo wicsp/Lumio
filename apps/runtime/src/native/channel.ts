@@ -88,6 +88,7 @@ export async function runNativeChannel(
             protocol: 1,
             instance: randomUUID(),
             version: "1",
+            ...(connectionAuth && response.headers.get("x-lumio-foreground") === "1" && { foreground: true as const }),
             isolation: process.platform === "darwin" ? "macos-seatbelt" : "unsupported",
             ...(connectionAuth ? { connection_auth: true } : {}),
             ...(connectionUsage ? { connection_usage: true } : {}),
