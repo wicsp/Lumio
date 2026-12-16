@@ -971,3 +971,14 @@ test("recovery cleans an orphan pending capture after its conversation was purge
   expect(JSON.stringify(cleaned)).not.toContain(privateMarker);
   expect((await f.request(`/v2/glances/${second.id}/image`)).status).toBe(404);
 }, async () => retainedReply("[NOTE_ONLY]")));
+
+test("a long wiki reference becomes a readable discussion title without changing the quoted message", () => fixture(async f => {
+  const { conversation } = AssistantMain.parse(await (await f.request("/v2/assistant/main", "POST", { request_id: randomUUID() })).json());
+  const message = "Retry [[idea_00000000000000000000000004|the earlier keyboard discussion]]";
+  await f.request("/v2/assistant/chat", "POST", { request_id: randomUUID(), conversation, message });
+  const calls = AssistantToolCall.array().parse(await (await f.request("/v2/assistant/conversations/" + conversation + "/tools")).json());
+  const { idea } = calls[0]!.result as { idea: string };
+  const note = NoteDetail.parse(await (await f.request("/v2/knowledge/notes/" + idea)).json());
+  expect(note.note.title).toBe("Retry the earlier keyboard discussion");
+  expect(note.body).toContain(message);
+}, input => input.messages.at(-1)!.role === "user" ? assistantCall("knowledge.idea.save_discussion") : capturedAnswer("Saved.")));
