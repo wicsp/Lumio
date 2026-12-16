@@ -24,6 +24,8 @@ export class MainChatRecovery {
     globalThis.document?.addEventListener?.("visibilitychange", this.resume);
   }
 
+  get requestId() { return this.pending; }
+
   private remember(request?: string) {
     if (request) this.store.write(this.key, request);
     else if (this.store.read(this.key) === this.pending) this.store.remove(this.key);

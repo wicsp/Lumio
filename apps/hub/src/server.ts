@@ -219,6 +219,12 @@ async function startHubInstance(config: HubConfig, options: {
             status = response.status;
             return response;
           }
+          if (url.pathname === "/v2/runtime/reading" && request.method === "POST") {
+            server.timeout(request, 175);
+            const ack = await modules!.readings.invoke(identity!, await request.json().catch(() => null), request.signal);
+            status = 200;
+            return Response.json(ack);
+          }
           if(url.pathname.startsWith("/v2/runtime/native")){const response=await modules!.native.channel(request,identity!);status=response.status;return response;}
           if (url.pathname.startsWith("/v2/execution/updates/")) {
             // Allow stalls during large downloads through a reverse proxy.

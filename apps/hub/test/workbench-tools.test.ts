@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { Jobs } from "../src/jobs.ts";
+import { checkedReport } from "../src/readings.ts";
+import { ReadingList, ReadingReceipt } from "@lumio/schema";
+import { expect, spyOn, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -60,6 +63,96 @@ async function stream(response: Response): Promise<AssistantEvent[]> {
 const ui = (events: AssistantEvent[]) => events.filter(event => event.type === "ui");
 const failed = (events: AssistantEvent[]) => events.flatMap(event =>
   event.type === "tool" && event.tool.status === "failed" ? [event.tool.result] : []);
+
+test("background reading is scoped, versioned and delivered only on a matching Job result", async () => {
+  const args = { sources: [publicRef.id], question: "Compare synthetic evidence" };
+  let requested = false;
+  const f = await fixture({ async complete() {
+    if (requested) return done;
+    requested = true;
+    return call(...[1,2].map(() => ({id:randomUUID(),name:"tools__invoke",args:{name:"reading__start",args}})));
+  } });
+  try {
+    const { ai, capabilities } = f.hub.modules;
+    const owner = f.owner.actor.id;
+    const connection = ai.connection(owner, {name:"Test", host:"hub", kind:"openai-compatible", base_url:"https://models.example/v1"});
+    const profile = ai.profile(owner, {name:"Reader", connection:connection.id, engine:"lumio", model:"synthetic"});
+    const main = f.seed();
+    const runtime = f.credential("server","runtime");
+    const other = f.credential("other");
+    f.hub.store.registerRuntime(runtime.actor.id, {protocol_version:2, name:"server", tags:[], engines:[], max_concurrent:1, features:["reading"]},new Date());
+    let body = "Original evidence for a test.";
+    const execute = capabilities.execute.bind(capabilities);
+    spyOn(capabilities, "execute").mockImplementation(async (...params) => {
+      if (params[0] !== "knowledge.original.show") return execute(...params);
+      expect(params[2].actor.role).toBe("agent");
+      return { result: { note: {id:publicRef.id,type:"paper",title:"Test",path:"test.md"}, path:"test.original.md",
+        frontmatter:{of:publicRef.id, captured:new Date().toISOString(), extractor:"fixture@1",sha256:"a".repeat(64)},body } };
+    });
+    const selected = ai.model(owner, profile.id);
+    spyOn(ai,"model").mockReturnValue(selected);
+    spyOn(ai,"defaultAssistantProfile").mockReturnValue(profile.id);
+    let runs = 0;
+    spyOn(selected.model,"complete").mockImplementation(async input => {
+      expect(input.tools).toHaveLength(0);
+      runs++;
+      return {content:JSON.stringify({answer:"Synthetic [1]", evidence:[{source:publicRef.id,quote:body}]}),tool_calls:[]};
+    });
+    const list = async () => ReadingList.parse(await (await f.api("/v2/assistant/readings")).json());
+    const start = async () => {
+      requested = false;
+      const events = await stream(await f.chat(main));
+      const items = await list();
+      expect(items, JSON.stringify(events.slice(-3))).not.toHaveLength(0);
+      return items[0]!;
+    };
+    const item = await start();
+    expect(item.status).toBe("queued");
+    expect(await list()).toHaveLength(1);
+    expect(await (await f.api("/v2/assistant/readings",undefined,other.token)).json()).toEqual([]);
+    const jobs = new Jobs(f.hub.store);
+    const read = async () => ReadingReceipt.parse(await (await f.api("/v2/assistant/readings/"+item.job)).json());
+    const spec = jobs.get(item.job).spec;
+    expect(spec.run).toEqual({ kind:"reading" });
+    expect(JSON.stringify(spec)).not.toContain(args.question);
+    const invoke = (lease=spec.lease) => f.api("/v2/runtime/reading",{job:item.job,lease},runtime.token);
+    expect((await invoke()).ok).toBe(false);
+    jobs.ack(runtime.actor.id,[item.job],new Date());
+    expect((await invoke("wrong-lease-value")).ok).toBe(false);
+    expect((await invoke()).ok).toBe(true);
+    expect((await invoke()).ok).toBe(true);
+    expect(runs).toBe(1);
+    expect((await read()).report).toBeUndefined();
+    jobs.result(runtime.actor.id,{job:item.job,lease:spec.lease,status:"done",finished:new Date().toISOString()});
+    expect((await read()).report?.answer).toBe("Synthetic [1]");
+    body = "Changed text";
+    expect((await read()).status).toBe("unavailable");
+    const second = await start();
+    expect(second.job).not.toBe(item.job);
+    const cancel = (token:string) => f.api("/v2/assistant/readings/cancel",{job:second.job},token);
+    expect((await cancel(other.token)).ok).toBe(false);
+    expect(ReadingReceipt.parse(await (await cancel(f.owner.token)).json()).status).toBe("cancelled");
+    expect(jobs.get(second.job).status).toBe("cancelled");
+    const third = await start();
+    jobs.ack(runtime.actor.id,[third.job],new Date());
+    const submitted = jobs.get(third.job).spec;
+    expect(ReadingReceipt.parse(await (await f.api("/v2/assistant/readings/cancel",{job:third.job})).json()).status).toBe("cancelling");
+    expect((await f.api("/v2/runtime/reading",{job:third.job,lease:submitted.lease},runtime.token)).ok).toBe(false);
+    jobs.result(runtime.actor.id,{job:third.job,lease:submitted.lease,status:"done",finished:new Date().toISOString()});
+    const late = ReadingReceipt.parse(await (await f.api("/v2/assistant/readings/"+third.job)).json());
+    expect(late.status).toBe("cancelled");
+    expect(late.report).toBeUndefined();
+    expect(runs).toBe(1);
+  } finally { await f.close(); }
+});
+
+test("background reading requires evidence from every authorized original", () => {
+  const original = {id:publicRef.id,body:"An observed result."};
+  const answer = JSON.stringify({answer:"Test",evidence:[{source:original.id,quote:original.body}]});
+  expect(checkedReport(answer,[original]).answer).toBe("Test");
+  expect(()=>checkedReport(answer,[{...original,body:"Not the same"}])).toThrow();
+  expect(()=>checkedReport(answer,[original,{...original,id:missingRef.id}])).toThrow();
+});
 
 test("passage panels are negotiated and check the tool actor's access to each source", async () => {
   const passage = { id: publicRef.id, revision: "a".repeat(64), line: 2, count: 1 };

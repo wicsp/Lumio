@@ -1,3 +1,4 @@
+import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
 import {writingTools} from "./shared-writing.ts";
@@ -92,6 +93,7 @@ export class BusinessModules {
   readonly notifications: Notifications;
   readonly jobActivity: JobActivity;
   readonly notices: Notices;
+  readonly readings: Readings;
   readonly explorations: Explorations;
   private readonly watchdog: Watchdog;
   readonly workStore: SqliteWorkStore;
@@ -262,6 +264,7 @@ export class BusinessModules {
     this.explorations = new Explorations(store, this,
       () => options.assistantModel ?? (config.assistantModel ? configuredModel(config.assistantModel) : undefined),
       { max_tokens: config.explorationMaxTokens, max_ms: config.explorationMaxMs }, now, this.signal);
+    this.readings = new Readings(store, this, config.localRuntime, now);
     this.watchdog = new Watchdog(store, this.notices, () => this.workStore.tasks(), config.watchdogIntervalMinutes * 60_000, now);
     this.funAsr = new FunAsr(options.funAsr, this.signal);
     // Work's live database projects are public; the knowledge vault is never consulted.
@@ -287,7 +290,7 @@ export class BusinessModules {
         : process.env.LUMIO_ASSISTANT_SKILLS === "focused" ? "focused" : "stable",
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
-        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
       foreground: owner => this.native.target(owner),
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
@@ -314,6 +317,7 @@ export class BusinessModules {
       try { this.native.usage.tick(); } catch { /* The next tick can retry quota collection. */ }
       void this.notifications.drain().catch(() => {});
       void this.notices.drain().catch(() => { /* Pending sources are retained for the next pass. */ });
+      try { this.readings.expireQueued(); } catch { /* Check unclaimed work again on the next tick. */ }
       try { this.watchdog.tick(); } catch { /* The next interval reads the current state again. */ }
       void this.explorations.drain().catch(() => { /* Failures are recorded on the exploration. */ });
       void this.assistant.drainWorkbenchSummaries(this.signal).catch(() => { /* The durable queue retains the source range. */ });
@@ -454,6 +458,8 @@ export class BusinessModules {
     this.workCommands.resumeCoordinators();
   }
   runtimeRound(job: Job): void {
+    // Reading delivery is private to the originating assistant owner.
+    if (job.spec.run.kind === "reading") return;
     const task = job.spec.source?.task;
     if (task && this.workStore.executions(task).some(execution => execution.job === job.spec.id)) return;
     this.notices.round(job);

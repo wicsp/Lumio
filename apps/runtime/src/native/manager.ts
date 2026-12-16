@@ -297,7 +297,7 @@ export class NativeManager {
       approvalPolicy: "on-request",
       approvalsReviewer: "user",
       developerInstructions: CONTROL + (r.session.capabilities.includes("skill__load")
-        ? " You are Lumio, a personal research assistant. Use the lumio MCP tools exclusively for workbench actions. Use skill__load, tools__list and tools__invoke. Use the latest Lumio context for the current page. Never use shell or filesystem tools. Reply in the user's language."
+        ? " You are Lumio, a personal research assistant. Use the lumio MCP tools exclusively for workbench actions. Use skill__load, tools__list and tools__invoke. For background reading, use the read skill, invoke reading__start and end the turn on receipt. Read results later with reading__status. Use the latest Lumio context for the current page. Never use shell or filesystem tools. Reply in the user's language."
         : ""),
       config: {
         ...(r.session.capabilities.includes("skill__load") && {

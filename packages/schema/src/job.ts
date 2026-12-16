@@ -58,7 +58,7 @@ export const CommandRun = z.strictObject({
 });
 
 const UserJobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun]);
-export const JobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun, ProjectOperationRun]);
+export const JobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun, ProjectOperationRun, z.strictObject({ kind: z.literal("reading") })]);
 
 /** 这一轮来自哪里。命令行直接提交的 command 任务可以没有来源。 */
 export const JobSource = z.strictObject({
@@ -194,7 +194,7 @@ export const Job = z.strictObject({
  */
 export const PROJECT_OPERATIONS_FEATURE = "project_operations";
 export const MANAGED_GIT_FEATURE = "managed_git";
-export const RUNTIME_FEATURES = ["stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const;
+export const RUNTIME_FEATURES = ["reading", "stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const;
 
 /**
  * 执行器启动时登记自己的能力。

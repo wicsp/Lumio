@@ -1,3 +1,4 @@
+import { ReadingInvocation, ReadingAck } from "@lumio/schema";
 import { projectOperationFailure, type RuntimeProjectOperations } from "./project-operations.ts";
 import { prepareProjectWorktree, ProjectWorktreeBranchError } from "./project-worktree.ts";
 import { createHash } from "node:crypto";
@@ -171,6 +172,27 @@ export class Executor {
     const fail = (error: string) => finish({ job: spec.id, lease: spec.lease, started, finished: new Date().toISOString(), status: "failed", error });
     let workdir = spec.workdir === "~" ? homedir() : spec.workdir.startsWith("~/") ? join(homedir(), spec.workdir.slice(2)) : spec.workdir;
     const run = spec.run;
+    if (run.kind === "reading") {
+      const controller = new AbortController();
+      placeholder.operation = controller;
+      const timer = setTimeout(() => this.stop(spec.id, "timeout"), spec.timeout_seconds * 1000);
+      const fields = { job: spec.id, lease: spec.lease, started };
+      try {
+        const response = await fetch(this.config.url + "/v2/runtime/reading", {
+          method: "POST", signal: controller.signal, redirect: "error",
+          headers: { Authorization: "Bearer " + this.config.token, "Content-Type": "application/json" },
+          body: JSON.stringify(ReadingInvocation.parse({ job: spec.id, lease: spec.lease })),
+        });
+        if (!response.ok || ReadingAck.parse(await response.json()).job !== spec.id) throw new Error("reading");
+        controller.signal.throwIfAborted();
+        await finish({ ...fields, finished: new Date().toISOString(), status: "done" });
+      } catch {
+        await finish({ ...fields, finished: new Date().toISOString(),
+          status: placeholder.reason === "cancelled" ? "cancelled" : "failed",
+          error: controller.signal.aborted ? msg("executor.timed_out") : "Reading unavailable" });
+      } finally { clearTimeout(timer); }
+      return;
+    }
     if (run.kind === "project-operation") {
       if (!this.projectOperations) { await fail(msg("project-operation.unavailable")); return; }
       const controller = new AbortController();
