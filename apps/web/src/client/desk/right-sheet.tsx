@@ -234,6 +234,7 @@ function ChatSheetBody({
   );
 
   const pane = useRef<HTMLDivElement>(null);
+  const previous = useRef<HTMLDivElement>(null);
   const latest = useRef<HTMLDivElement>(null);
   const following = useRef(false);
   // Only the streaming answer needs to be parsed again on each delta.
@@ -244,21 +245,32 @@ function ChatSheetBody({
   const question = live ? "live" : messages[last]?.id;
   const start = live ? (messages.at(-1)?.role === "user" && messages.at(-1)?.content === live.question
     ? messages.length - 1 : messages.length) : last < 0 ? messages.length : last;
-  function jump() {
-    const box = pane.current, target = latest.current;
-    if (!box || !target) return;
-    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top
+  function questionOffset(box: HTMLElement) {
+    return (latest.current?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top
       - (box.firstElementChild?.clientHeight ?? 0) - 12;
+  }
+  function jump() {
+    const box = pane.current;
+    if (box && latest.current) box.scrollTop += questionOffset(box);
   }
 
   useLayoutEffect(() => {
     const box = pane.current;
     if (!box || !question || !conversationId || !history.data) return;
     const saved = chatPositions.get(session);
+    following.current = !!live;
     if (!live && saved?.conversation === conversationId && saved.question === question) box.scrollTop = saved.top;
     else jump();
-    following.current = !!live;
-  }, [conversationId, question, !!history.data, session]);
+    // Earlier messages can reflow after the final text arrives (fonts, formulae, pane width).
+    // Keep the question anchored until the reader deliberately scrolls away.
+    if (live || !previous.current) return;
+    const observer = new ResizeObserver(() => {
+      const bookmark = chatPositions.get(session);
+      if (bookmark?.conversation !== conversationId || bookmark.question !== question) jump();
+    });
+    observer.observe(previous.current);
+    return () => observer.disconnect();
+  }, [conversationId, question, history.data, session]);
 
   useLayoutEffect(() => {
     const box = pane.current;
@@ -292,7 +304,10 @@ function ChatSheetBody({
     <div ref={pane} className="pd-pane-content pd-chat-scroll" onScroll={event => {
       const box = event.currentTarget;
       if (live) following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-      else if (conversationId && question) chatPositions.set(session, { conversation: conversationId, question, top: box.scrollTop });
+      else if (conversationId && question) {
+        if (Math.abs(questionOffset(box)) < 4) chatPositions.delete(session);
+        else chatPositions.set(session, { conversation: conversationId, question, top: box.scrollTop });
+      }
     }}>
       <div className="pd-chat-bar">
         <h1>长讨论</h1>
@@ -308,7 +323,9 @@ function ChatSheetBody({
         )}
 
         <div className="flex flex-col gap-3">
-          {messages.slice(0, start).map(message)}
+          {start > 0 && <div ref={previous} className="flex flex-col gap-3">
+            {messages.slice(0, start).map(message)}
+          </div>}
           <div ref={latest} className="pd-current-turn flex flex-col gap-3">
             {!live && messages.slice(start).map(message)}
             {live && (

@@ -401,6 +401,7 @@
 .pd-markdown h1 { font-size: 1.35rem; }
 .pd-markdown h2 { font-size: 1.12rem; }
 .pd-markdown h3 { font-size: 1rem; }
+.pd-markdown hr { border-top: 1px solid var(--pd-edge); margin-block: 1.25em; }
 .pd-markdown p { margin: 0 0 0.9em; }
 .pd-markdown ul, .pd-markdown ol { margin: 0.6em 0 0.9em; padding-left: 1.4em; }
 .pd-markdown li { margin: 0.25em 0; }

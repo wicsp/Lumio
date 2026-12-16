@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { TopicCard, TopicDialog } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, TopicAction, Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
 import { Settings } from "lucide-react";
@@ -294,6 +294,23 @@ export function PaperDeskApp({
     });
   }, []);
 
+  // Use the committed pane order, including any discussion or reference between papers.
+  const pendingPrimary = useRef<{ desk: string; key: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const pending = pendingPrimary.current;
+    pendingPrimary.current = undefined;
+    if (!pending || activeDesk.id !== pending.desk || activePrimaryByDesk[pending.desk] !== pending.key) return;
+    const strip = stripRefs.current[pending.desk];
+    if (!strip) return;
+    const panes = Array.from(strip.children);
+    const index = panes.findIndex(pane => pane.classList.contains("active"));
+    if (index < 0) return;
+    const roles = panes.map((pane, i): PaneRole => !i ? "summary" :
+      pane.classList.contains("reference") ? "reference" : "primary");
+    initializedScroll.current.add(pending.desk);
+    scrollDeskToIndex(pending.desk, roles, index);
+  }, [activeDesk, activePrimaryByDesk, scrollDeskToIndex]);
+
   const addPrimary = useCallback((deskId: string, paper: PaperRef) => {
     const desk = desks.find(d => d.id === deskId);
     const base = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
@@ -302,13 +319,14 @@ export function PaperDeskApp({
       setCue(`每张桌子最多放 ${MAX_PRIMARY_DOCS} 篇主文档，请先点某篇纸张右上角的「收离桌面」腾出位置。`);
       return;
     }
-    setDeskPapers(prev => ({ ...prev, [deskId]: res.list }));
+    setDeskPapers(prev => {
+      const next = addPrimaryPaper(prev[deskId] ?? base, paper);
+      return next.added ? { ...prev, [deskId]: next.list } : prev;
+    });
     const key = paperKey(paper);
+    pendingPrimary.current = { desk: deskId, key };
     setActivePrimaryByDesk(prev => ({ ...prev, [deskId]: key }));
-    const idx = res.list.findIndex(item => paperKey(item) === key);
-    const roles: PaneRole[] = ["summary", ...res.list.map(() => "primary" as const)];
-    setTimeout(() => scrollDeskToIndex(deskId, roles, idx + 1, true), 40);
-  }, [desks, deskPapers, scrollDeskToIndex]);
+  }, [desks, deskPapers]);
 
   const putAwayPrimary = useCallback((deskId: string, paper: PaperRef) => {
     const key = paperKey(paper);
