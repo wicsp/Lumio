@@ -24,6 +24,7 @@ export const ReadingInvocation = ReadingCancel.extend({
 });
 export const ReadingAck = ReadingCancel.extend({ accepted: z.literal(true) });
 export const ReadingReport = z.strictObject({
+  basis: z.string().trim().min(1).max(2000).optional(),
   answer: z.string().trim().min(1).max(6000),
   evidence: z
     .array(z.strictObject({ source: ReadingSource, quote: z.string().trim().min(8).max(350) }))
