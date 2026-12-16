@@ -67,7 +67,7 @@ test("Mio reserves non-root disk space before uploading and cleans an interrupte
         "systemctl() { echo Environment=LUMIO_PUBLIC_URL=https://example.invalid; }",
         "flock() { return 0; }",
         'df() { echo "disk 999999 0 $fake_avail 0% /"; }',
-        "du() { echo 300; }",
+        "du() { if [ ! -e measured ]; then touch measured; echo 0; return 1; fi; echo 300; }",
       ].join("\n"),
     );
     expect(cmd).toContain("staging=$PWD");

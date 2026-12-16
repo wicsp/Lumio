@@ -71,10 +71,10 @@ export function presentedInDesk(id: string, slot: "primary" | "reference" | "ann
   return false;
 }
 
-export async function confirmPresentation(id: string, slot: "primary" | "reference" | "annotation", signal: AbortSignal, body?: string, timeout = 230) {
+export async function confirmPresentation(id: string, slot: "primary" | "reference" | "annotation", signal: AbortSignal, body?: string, timeout = 5000) {
   const deadline = performance.now() + timeout;
   do {
-    await new Promise(resolve => setTimeout(resolve, 32));
+    await new Promise(resolve => setTimeout(resolve, 80));
     if (signal.aborted || document.visibilityState !== "visible") break;
     if (presentedInDesk(id, slot, body)) return "presented" as const;
   } while (performance.now() < deadline);

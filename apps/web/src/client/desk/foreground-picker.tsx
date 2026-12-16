@@ -1,8 +1,32 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AIConfiguration, ForegroundBinding } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
+import { NativeSessionPanel } from "../native-session.ts";
 import { lang } from "../i18n.ts";
+
+/** Share the native review controls. Closing a reviewed segment never replays a turn. */
+function ForegroundReview({session, id, refresh}: {session: Session; id: string; refresh(): void}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [stopped, setStopped] = useState(false);
+  const updated = useRef(refresh);
+  updated.current = refresh;
+  useEffect(() => {
+    const node = host.current!;
+    let mounted = true;
+    const panel = new NativeSessionPanel(session.client, () => {
+      if (mounted) setStopped(panel.session?.view.stopped === true);
+      if (mounted && panel.session?.view.state === "closed" && !panel.session.quarantined) updated.current();
+    }, () => {}, () => {});
+    node.replaceChildren(panel.element, panel.activity);
+    panel.bind(id);
+    return () => { mounted = false; panel.dispose(); node.replaceChildren(); };
+  }, [session.client, id]);
+  return <>
+    {stopped && <p>{lang() === "zh" ? "执行器已确认进程停止，请核查工具结果。" : "Runtime confirmed the process stopped. Check tool results."}</p>}
+    <div ref={host} className="space-y-1 [&_textarea]:w-full [&_select]:max-w-full" />
+  </>;
+}
 
 /** The Hub is authoritative. A pending preflight never changes the active selection. */
 export function ForegroundPicker({ session }: { session: Session }) {
@@ -53,7 +77,9 @@ export function ForegroundPicker({ session }: { session: Session }) {
     <p className="text-[11px] text-[var(--pd-ink-3)]">{zh
       ? "仅影响主对话。选择 Codex 后，聊天和相关资料会经所选设备发送给 OpenAI。"
       : "Main chat only. Codex sends chat and relevant context to OpenAI via the selected device."}</p>
-    {binding.profile && active?.engine === "codex" && <button type="button" disabled={pending}
+    {binding.session && binding.state === "unknown" && <ForegroundReview session={session} id={binding.session}
+      refresh={() => { void client.foreground().then(binding => setData({ config, binding })).catch(cause => setError(errorText(cause))); }} />}
+    {binding.profile && binding.state !== "unknown" && active?.engine === "codex" && <button type="button" disabled={pending}
       className="underline" onClick={() => void save(binding.profile!)}>
       {zh ? "重新检查并新建执行会话" : "Recheck and start a fresh session"}
     </button>}

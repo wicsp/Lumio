@@ -31,6 +31,7 @@ interface Client {
   instance: string;
   closing: boolean;
   text: string;
+  finalText?: string;
   turn?: string;
   nativeTurn?: string;
   accessHash?: string;
@@ -443,6 +444,7 @@ export class NativeManager {
     this.store.put(latest);
     c.turn = v.turn;
     c.text = "";
+    c.finalText = undefined;
     this.state(v.session, { state: "running", model: undefined, effort: undefined });
     try {
       const result = await c.rpc.request("turn/start", {
@@ -589,6 +591,12 @@ export class NativeManager {
       this.emit(id, { type: "reasoning", delta: text(p.delta, 65536) }, c.turn);
     else if ((method === "item/started" || method === "item/completed") && c.turn) {
       const i = p.item ?? {};
+      // Codex streams progress and the final answer as separate agent messages.
+      // Keep deltas live, but only hand the completed answer to future turns.
+      if (method === "item/completed" && i.type === "agentMessage" &&
+          (i.phase === "final_answer" || i.phase == null) && typeof i.text === "string" && i.text.trim()) {
+        c.finalText = text(i.text, 2000000);
+      }
       if (["commandExecution", "fileChange", "mcpToolCall"].includes(i.type)) {
         if (method === "item/started" && i.type === "commandExecution") c.commandStarted = true;
         if (method === "item/started") c.effects.add(String(i.id));
@@ -644,7 +652,7 @@ export class NativeManager {
       r.pendingCommand = undefined;
       this.store.put(r);
       this.state(id, { state: retire ? "offline" : "ready", stopped: retire, approval: undefined });
-      this.emit(id, { type: "complete", status: cancelled ? "cancelled" : "done", text: c.text.slice(0, 2000000) }, turn);
+      this.emit(id, { type: "complete", status: cancelled ? "cancelled" : "done", text: c.finalText ?? c.text.slice(0, 2000000) }, turn);
       if (!retire) this.scheduleIdle(id, c);
     }
   }
@@ -744,7 +752,11 @@ export class NativeManager {
       try {
         if (c.pending) await this.respond(id, c, false);
         await c.rpc.request("turn/interrupt", { threadId: r.thread, turnId: c.nativeTurn }, 10000);
-      } catch { if (c.turn) await this.unknown(id, c); }
+      } catch {
+        // A turn may have terminated while the interrupt RPC was in flight.
+        // Its terminal notification is authoritative. Keep the watchdog armed.
+        return;
+      }
       return;
     }
     if (a.action === "close") {
