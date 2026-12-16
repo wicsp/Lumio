@@ -45,8 +45,11 @@ old=$(readlink -f "$config/current-lumio")
 old_version=$("$loader" --library-path "$libs" "$old" --version)
 printf '%s  %s/deploy.tar.gz\n' "$digest" "$stage" | sha256sum -c
 tar -xzf "$stage/deploy.tar.gz" -C "$stage"
+rm -f -- "$stage/deploy.tar.gz"
 test "$("$loader" --library-path "$libs" "$stage/lumio" --version)" = "$version"
 binary=$(nix-store --add-fixed sha256 "$stage/lumio")
+test -x "$binary"
+rm -f -- "$stage/lumio"
 
 check_idle() {
   BUN_BE_BUN=1 "$loader" --library-path "$libs" "$binary" -e '
