@@ -373,8 +373,11 @@ test("browser presentation receipts distinguish missing, deferred and displayed 
   } finally { await f.close(); }
 });
 
-test("a prompt browser acknowledgment reaches the tool result before the assistant replies", async () => {
-  const f = await fixture({ complete: async input => input.messages.at(-1)?.role === "tool" ? done : call(tool("ui.clear")) });
+test.each([
+  { action: tool("ui.clear"), delay: 0, outcome: "deferred" },
+  { action: tool("ui.desk_place", { slot: "primary", target: publicRef }), delay: 500, outcome: "presented" },
+] as const)("browser acknowledgment after $delay ms reaches the tool result before the assistant replies", async ({action, delay, outcome}) => {
+  const f = await fixture({ complete: async input => input.messages.at(-1)?.role === "tool" ? done : call(action) });
   try {
     const main = f.seed(), client = randomUUID();
     const response = await f.chat(main, { workbench_receipts: true });
@@ -386,15 +389,16 @@ test("a prompt browser acknowledgment reaches the tool result before the assista
       for (const line of lines.filter(Boolean)) {
         const event = AssistantEvent.parse(JSON.parse(line));
         if (event.type === "ui") {
+          if (delay) await Bun.sleep(delay);
           const receipt = await f.api("/v2/assistant/conversations/" + main + "/presentations", {
-            tool: event.tool, turn: event.turn, client, outcome: "deferred",
+            tool: event.tool, turn: event.turn, client, outcome,
           });
           expect(receipt.ok).toBe(true);
         }
         if (event.type === "tool" && event.tool.status === "succeeded") result = event.tool.result;
       }
     }
-    expect(result).toMatchObject({ requested: true, outcome: "deferred" });
+    expect(result).toMatchObject({ requested: true, outcome });
   } finally { await f.close(); }
 });
 
