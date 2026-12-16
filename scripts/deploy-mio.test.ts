@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportCommit, fetchMioMain, mioActivation, mioPeakKiB, mioSsh, mioUpdatePlatforms } from "./deploy-mio.ts";
@@ -98,4 +98,33 @@ test("Mio reserves non-root disk space before uploading and cleans an interrupte
       for (const stage of stages) expect(readdirSync(join(temp, stage))).toEqual([]);
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
+});
+
+test("Mio rotation verifies the newest two, preserves pins and daily recovery points and skips foreign paths", () => {
+  const temp = mkdtempSync(join(tmpdir(), "lumio-rotation-"));
+  try {
+    const script = readFileSync(join(import.meta.dir,"deploy-mio.sh"),"utf8").split("rotate_business_backups() (")[1]!.split("\n)\n")[0]!;
+    const run = (mode: string, fail: string) => Bun.spawnSync(["bash","-c",`
+      staging=$PWD stage="" loader=verify libs=x binary=x
+      verify() { [[ "$7" != *"$fail"* ]]; }
+      rotate_business_backups() (${script}
+      )
+      rotate_business_backups "$mode"
+    `], {cwd: temp, env:{PATH:process.env.PATH,mode,fail}});
+    for(let i=1;i<=16;i++) {
+      const path = join(temp,"deploy."+String(i).padStart(8,"0"),"business");
+      mkdirSync(join(path,"files"),{recursive:true});
+      writeFileSync(join(path,"hub.sqlite"),"fixture");
+      writeFileSync(join(path,"manifest.json"),JSON.stringify({schema_version:1,created:new Date(Date.UTC(2026,1,Math.min(i,10),i)).toISOString()}));
+    }
+    writeFileSync(join(temp,"deploy.00000001",".keep"),"");
+    symlinkSync("deploy.00000002",join(temp,"deploy.abcdefgh"));
+    const remain = () => readdirSync(temp).sort();
+    expect(run("preview","never").success).toBe(true);
+    expect(run("apply","00000015").success).toBe(false);
+    expect(remain()).toHaveLength(17);
+    expect(run("apply","never").success).toBe(true);
+    expect(remain()).toEqual([1,4,5,6,7,8,9,12,13,14,15,16].map(i=>"deploy."+String(i).padStart(8,"0")).concat("deploy.abcdefgh"));
+    expect(run("apply","never").success).toBe(true);
+  } finally { rmSync(temp,{recursive:true,force:true}); }
 });
