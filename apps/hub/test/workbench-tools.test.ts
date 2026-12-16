@@ -247,7 +247,17 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
     expect(packet.input).toContain("Synthetic B");
     expect((await invoke(b!.job,remote.token)).ok).toBe(false);
     expect((await invoke(a!.job,local.token)).ok).toBe(true);
+    expect((await readings.get(owner,a!.job)).report).toBeUndefined();
     finish(a!.job,local.actor.id);
+    const child = ReadingReceipt.parse(await readings.get(owner,a!.job));
+    expect(child.job).toBe(a!.job);
+    expect(child.status).toBe("done");
+    expect(child.report?.answer).toBe("200 total, 2 selected");
+    expect(child.report?.basis).toBeUndefined();
+    expect(child.sources).toEqual([publicRef.id]);
+    expect(child.workers).toBeUndefined();
+    expect(child.report?.evidence.map(e=>e.source)).toEqual([publicRef.id]);
+    await expect(readings.get(remote.actor.id,a!.job)).rejects.toThrow();
     const answer = JSON.stringify({answer:"two",basis:"independent comparison",citations:[1]});
     expect((await invoke(b!.job,remote.token,answer)).ok).toBe(true);
     expect(eligible()).toBe(false);
@@ -263,6 +273,7 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
     expect(final.workers?.[0]?.report?.basis).toBeUndefined();
     first = "A changed at the same path.";
     expect((await readings.get(owner,item.job)).status).toBe("unavailable");
+    expect((await readings.get(owner,a!.job)).status).toBe("unavailable");
     const second = await start();
     expect(second.job).not.toBe(item.job);
     const remoteJob = second.workers![1]!.job;
@@ -270,6 +281,7 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
     endpoints[0]!.fingerprint="b".repeat(64);
     expect((await invoke(remoteJob,remote.token)).ok).toBe(false);
     await readings.cancel(owner,{job:second.job});
+    expect((await readings.get(owner,remoteJob)).status).toBe("cancelling");
     expect(jobs.get(second.workers![0]!.job).status).toBe("cancelled");
     expect((await start()).job).toBe(second.job);
     register(remote.actor.id,"lab",new Date(Date.now()-200000));
