@@ -344,9 +344,10 @@ export function PaperDeskApp({
       if (i === pIdx || (pIdx < 0 && i === docs.length - 1)) roles.push("reference");
     });
     if (docs.length === 0) roles.push("reference");
-    const targetPaneIdx = pIdx >= 0 ? pIdx + 1 : 0;
+    const targetPaneIdx = payload.kind === "chat" && (vw < 860 || pIdx < 0)
+      ? roles.indexOf("reference") : pIdx >= 0 ? pIdx + 1 : 0;
     requestAnimationFrame(() => scrollDeskToIndex(deskId, roles, targetPaneIdx, true));
-  }, [desks, scrollDeskToIndex]);
+  }, [desks, scrollDeskToIndex, vw]);
 
   const closeRightSheet = useCallback((deskId: string) => {
     const exitId = `${deskId}:ref`;
@@ -1059,6 +1060,8 @@ export function PaperDeskApp({
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
         onClearSelection={() => setSelection(undefined)}
         cue={cue}
+        chatOpen={right?.kind === "chat"}
+        autoExpand={!right && !blockArrival.current && !dirty.size}
         onCue={setCue}
         onClearCue={() => setCue("")}
         onConversationReady={setConversationId}

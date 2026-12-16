@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorText, type Session } from "../api.ts";
 import { artifactPresentation } from "../artifact-row.ts";
 import { answerCommand, newRequestId } from "../commands.ts";
@@ -207,6 +207,10 @@ function MessageNotes({session,message,onPullRef}:{session:Session;message:strin
   </details>;
 }
 
+// Keep only a position, scoped to the current authenticated client. A different last
+// question always takes priority over the bookmark.
+const chatPositions = new WeakMap<Session, { conversation: string; question: string; top: number }>();
+
 function ChatSheetBody({
   session,
   conversationId,
@@ -229,28 +233,73 @@ function ChatSheetBody({
     Boolean(conversationId),
   );
 
+  const pane = useRef<HTMLDivElement>(null);
+  const latest = useRef<HTMLDivElement>(null);
+  const following = useRef(false);
+  // Only the streaming answer needs to be parsed again on each delta.
+  const messages = useMemo(() => (history.data?.messages ?? []).map(msg => ({
+    ...msg, html: renderMarkdown(msg.content),
+  })), [history.data]);
+  const last = messages.findLastIndex(msg => msg.role === "user");
+  const question = live ? "live" : messages[last]?.id;
+  const start = live ? (messages.at(-1)?.role === "user" && messages.at(-1)?.content === live.question
+    ? messages.length - 1 : messages.length) : last < 0 ? messages.length : last;
+  function jump() {
+    const box = pane.current, target = latest.current;
+    if (!box || !target) return;
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top
+      - (box.firstElementChild?.clientHeight ?? 0) - 12;
+  }
+
+  useLayoutEffect(() => {
+    const box = pane.current;
+    if (!box || !question || !conversationId || !history.data) return;
+    const saved = chatPositions.get(session);
+    if (!live && saved?.conversation === conversationId && saved.question === question) box.scrollTop = saved.top;
+    else jump();
+    following.current = !!live;
+  }, [conversationId, question, !!history.data, session]);
+
+  useLayoutEffect(() => {
+    const box = pane.current;
+    if (box && live?.text && following.current) box.scrollTop = box.scrollHeight;
+  }, [live?.text]);
+
+  const message = (msg: (typeof messages)[number]) => (
+    <div
+      key={msg.id}
+      className={
+        msg.role === "user"
+          ? "self-end max-w-[86%] rounded-2xl rounded-tr-sm bg-[var(--pd-accent-soft)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--pd-ink)]"
+          : "min-w-0 px-1 py-2"
+      }
+    >
+      <div
+        className="pd-markdown text-[13.5px]"
+        dangerouslySetInnerHTML={{ __html: msg.html }}
+        onClick={event => {
+          const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
+          if (!targetNote) return;
+          event.preventDefault();
+          onPullRef({ kind: "note", id: targetNote }, "助手对话");
+        }}
+      />
+      {msg.role==="user" && <MessageNotes session={session} message={msg.id} onPullRef={onPullRef}/>}
+    </div>
+  );
+
   return (
-    <div className="pd-pane-content">
-      <div className="absolute top-3.5 right-4 z-10">
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
-        >
-          收走 ×
-        </button>
+    <div ref={pane} className="pd-pane-content pd-chat-scroll" onScroll={event => {
+      const box = event.currentTarget;
+      if (live) following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+      else if (conversationId && question) chatPositions.set(session, { conversation: conversationId, question, top: box.scrollTop });
+    }}>
+      <div className="pd-chat-bar">
+        <h1>长讨论</h1>
+        <button type="button" onClick={jump}>回到最新</button>
+        <button type="button" onClick={onClose}>收起</button>
       </div>
       <div className="pd-front space-y-4">
-        <div className="flex items-center gap-2 text-[11.5px] text-[var(--pd-ink-3)]">
-          <span className="rounded px-1.5 py-0.5 font-semibold text-[11px] bg-[var(--pd-accent-soft)] text-[var(--pd-accent)]">
-            临时长讨论纸
-          </span>
-          <span>聊完随时收走，不常驻侧栏</span>
-        </div>
-        <h1 className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">
-          与助手的深度推演
-        </h1>
-
         {history.loading && !history.data && <p className="text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
         {history.error !== undefined && (
           <p className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
@@ -259,42 +308,24 @@ function ChatSheetBody({
         )}
 
         <div className="flex flex-col gap-3">
-          {history.data?.messages.map(msg => (
-            <div
-              key={msg.id}
-              className={
-                msg.role === "user"
-                  ? "self-end max-w-[86%] rounded-2xl rounded-tr-sm bg-[var(--pd-accent-soft)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--pd-ink)]"
-                  : "max-w-[96%] rounded-2xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-3.5 py-2.5 text-[13.5px]"
-              }
-            >
-              <div
-                className="pd-markdown text-[13.5px]"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
-                onClick={event => {
-                  const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
-                  if (!targetNote) return;
-                  event.preventDefault();
-                  onPullRef({ kind: "note", id: targetNote }, "助手对话");
-                }}
-              />
-              {msg.role==="user" && <MessageNotes session={session} message={msg.id} onPullRef={onPullRef}/>}
-            </div>
-          ))}
-          {live && (
-            <>
-              <div className="self-end max-w-[86%] rounded-2xl rounded-tr-sm bg-[var(--pd-accent-soft)] px-3.5 py-2.5 text-[13.5px]">
-                {live.question}
-              </div>
-              <div className="max-w-[96%] rounded-2xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-3.5 py-2.5 text-[13.5px]">
-                {live.text ? (
-                  <div className="pd-markdown text-[13.5px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(live.text) }} />
-                ) : (
-                  <span className="text-xs text-[var(--pd-ink-3)]">思考中…</span>
-                )}
-              </div>
-            </>
-          )}
+          {messages.slice(0, start).map(message)}
+          <div ref={latest} className="pd-current-turn flex flex-col gap-3">
+            {!live && messages.slice(start).map(message)}
+            {live && (
+              <>
+                <div className="self-end max-w-[86%] rounded-2xl rounded-tr-sm bg-[var(--pd-accent-soft)] px-3.5 py-2.5 text-[13.5px]">
+                  {live.question}
+                </div>
+                <div className="min-w-0 px-1 py-2">
+                  {live.text ? (
+                    <div className="pd-markdown text-[13.5px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(live.text) }} />
+                  ) : (
+                    <span className="text-xs text-[var(--pd-ink-3)]">思考中…</span>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

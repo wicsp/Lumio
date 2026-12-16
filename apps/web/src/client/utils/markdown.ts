@@ -1,3 +1,4 @@
+import { parser } from "@lezer/markdown";
 import { markdownImageAt, previewImageUrl } from "./markdown-images.ts";
 /**
  * 安全 Markdown 渲染（ADR 0026）：生成 HTML，不依赖 DOM。公式模块载入前保留可读的原文。
@@ -117,11 +118,52 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
   return out;
 }
 
-const LIST_ITEM = /^\s*([-*+]|\d+\.)\s+/;
+const LIST_ITEM = /^[ \t]*([-*+]|\d{1,9}[.)])[ \t]+/m;
+type MarkdownNode = ReturnType<typeof parser.parse>["topNode"];
+
+// Use the editor's CommonMark tree for list boundaries, indentation and continuation
+// lines. Keep the same safe inline renderer (including Lumio links) at every depth.
+function renderList(node: MarkdownNode, source: string, inline: (s: string) => string, depth = 0): string {
+  if (depth >= 32) return escapeHtml(source.slice(node.from, node.to));
+  const tag = node.name === "OrderedList" ? "ol" : "ul";
+  const start = tag === "ol" ? Number.parseInt(source.slice(node.from, node.from + 9), 10) : 1;
+  const items = node.getChildren("ListItem").map(item => {
+    const body: string[] = [];
+    for (let part = item.firstChild; part; part = part.nextSibling) {
+      if (part.name === "ListMark") continue;
+      if (part.name === "OrderedList" || part.name === "BulletList") {
+        body.push(renderList(part, source, inline, depth + 1));
+        continue;
+      }
+      const text = source.slice(part.from, part.to);
+      if (part.name === "FencedCode" || part.name === "CodeBlock") {
+        const code = part.getChildren("CodeText").map(t => source.slice(t.from, t.to)).join("\n");
+        body.push("<pre><code>" + escapeHtml(code || text) + "</code></pre>");
+      } else {
+        const html = text.trimEnd().split("\n").map(line => inline(line.trimStart())).join("<br>");
+        body.push(body.length ? "<p>" + html + "</p>" : html);
+      }
+    }
+    return "<li>" + body.join("") + "</li>";
+  });
+  const attr = Number.isInteger(start) && start !== 1 ? ' start="' + start + '"' : "";
+  return "<" + tag + attr + ">" + items.join("") + "</" + tag + ">";
+}
+
+function listBlocks(source: string) {
+  const lists = new Map<number, MarkdownNode>();
+  if (LIST_ITEM.test(source)) {
+    const root = parser.parse(source).topNode;
+    for (let node = root.firstChild; node; node = node.nextSibling)
+      if (node.name === "OrderedList" || node.name === "BulletList") lists.set(node.from, node);
+  }
+  return lists;
+}
 
 export function renderMarkdown(source: string, imageOrigins?: ReadonlySet<string>): string {
   const inline = (text: string) => renderInline(text, imageOrigins);
   source = source.replace(/\r\n?/g, "\n");
+  const lists = listBlocks(source);
   const lines = source.split("\n"), blocks = new Map(richBlocks(source).map(block => [block.from, block]));
   const offsets: number[] = []; let offset = 0;
   for (const line of lines) { offsets.push(offset); offset += line.length + 1; }
@@ -150,11 +192,20 @@ export function renderMarkdown(source: string, imageOrigins?: ReadonlySet<string
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) { flush(); const level = Math.min(heading[1]!.length + 1, 6); out.push(`<h${level}>${inline(heading[2]!)}</h${level}>`); continue; }
-    const list = /^\s*([-*+]|\d+\.)\s+/.exec(line);
+    const list = lists.get(offsets[i]! + line.length - line.trimStart().length);
     if (list) {
-      flush(); const ordered = /\d/.test(list[1]!); const items: string[] = [];
-      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i]!)) items.push(`<li>${inline(lines[i++]!.replace(/^\s*([-*+]|\d+\.)\s+/, ""))}</li>`);
-      i--; out.push(`<${ordered ? "ol" : "ul"}>${items.join("")}</${ordered ? "ol" : "ul"}>`); continue;
+      flush();
+      out.push(renderList(list, source, inline));
+      while (i + 1 < lines.length && offsets[i + 1]! < list.to) i++;
+      continue;
+    }
+    // The desk also accepts a stand-alone indented bullet as a pasted fragment.
+    const fragment = LIST_ITEM.exec(line);
+    if (fragment && /^([ \t]{4}|\t)/.test(line)) {
+      flush();
+      const tag = /\d/.test(fragment[1]!) ? "ol" : "ul";
+      out.push("<" + tag + "><li>" + inline(line.slice(fragment[0].length)) + "</li></" + tag + ">");
+      continue;
     }
     if (line.startsWith(">")) { flush(); out.push(`<blockquote>${inline(line.replace(/^>\s?/, ""))}</blockquote>`); continue; }
     if (!line.trim()) { flush(); continue; }
