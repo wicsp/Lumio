@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { Database } from "bun:sqlite";
-import { mkdir, readFile, stat, unlink } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Citekey, DerivedFrom, Id, type NoteRef } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
 import { parseFrontmatter } from "@lumio/knowledge";
@@ -185,12 +185,17 @@ export function withIndex<T>(root: string, options: IndexOptions, query: (db: Da
   return indexSnapshot<T>(run => refreshSnapshot(root, options, run), query);
 }
 
-async function refreshSnapshot<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+async function refreshSnapshot<T>(vault: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
   let db: Database | undefined;
   try {
     const state = options.stateDir ?? process.env.LUMIO_STATE_DIR ?? join(homedir(), ".local", "share", "lumio");
+    // The editor resolves symlinks, while searches may use the configured alias.
+    // Pin the same directory for both the index identity and this scan.
+    const root = await realpath(vault).catch(cause => {
+      throw new CoreError("VAULT_READ_FAILED", { key: "vault.could_not_scan_vault", args: [vault] }, { cause });
+    });
     await mkdir(state, { recursive: true });
-    db = await openStore(join(state, "index.sqlite"), resolve(root));
+    db = await openStore(join(state, "index.sqlite"), root);
     const [files, originals] = await Promise.all([scanVault(root), scanOriginals(root)]);
     const previous = new Map(db.query<{ path: string; mtime: number; size: number }, []>("SELECT * FROM files").all().map((f) => [f.path, f]));
     const current = new Set(files.map((f) => f.relativePath));
@@ -339,14 +344,22 @@ export function readIndex<T>(root: string, options: IndexOptions, query: (db: Da
   return indexSnapshot<T>(run => readSnapshot(root, options, run), query);
 }
 
-async function readSnapshot<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+async function readSnapshot<T>(vault: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
   let db: Database | undefined;
   try {
     const state = options.stateDir ?? process.env.LUMIO_STATE_DIR ?? join(homedir(), ".local", "share", "lumio");
+    // The graph may use its last snapshot while the vault is offline.
+    // Resolve parent aliases, but still require an exact metadata match.
+    const root = await realpath(vault).catch(async (cause: NodeJS.ErrnoException) => {
+      if (cause.code !== "ENOENT") throw cause;
+      const path = resolve(vault);
+      const parent = await realpath(dirname(path)).catch(() => dirname(path));
+      return join(parent, basename(path));
+    });
     db = new Database(join(state, "index.sqlite"), { readonly: true, strict: true });
     db.exec("PRAGMA busy_timeout = 5000");
     const metadata = db.query<{ version: number; vault: string }, []>("SELECT version,vault FROM metadata").get();
-    if (metadata?.version !== VERSION || metadata.vault !== resolve(root)) throw new Error("Index metadata mismatch");
+    if (metadata?.version !== VERSION || metadata.vault !== root) throw new Error("Index metadata mismatch");
     const database = db;
     return database.transaction(() => { visibleEvidenceNotes(database); return query(database); })();
   } finally { db?.close(); }

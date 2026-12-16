@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,28 @@ test("several processes querying and updating one index concurrently all succeed
   const results = await Promise.all(children.map(async (child) => ({ code: await child.exited, stderr: await new Response(child.stderr).text() })));
   expect(results).toEqual(results.map(() => ({ code: 0, stderr: "" })));
 }, 30_000);
+
+test("a symlinked vault and its real path share the same index across refreshes and snapshot reads", async () => {
+  const alias = join(temp, "linked-vault");
+  await symlink(vault, alias, "dir");
+  const canonical = await realpath(vault);
+  await withIndex(alias, { stateDir }, db => db.exec("CREATE TABLE marker(id INTEGER)"));
+  const inspect = (db: Database) => db.query("SELECT vault, (SELECT count(*) FROM marker) AS n FROM metadata").get();
+  for (const root of [canonical, alias]) {
+    expect(await readIndex(root, { stateDir }, inspect)).toEqual({ vault: canonical, n: 0 });
+  }
+  const results = await Promise.all([alias, canonical, alias, canonical].map(root => withIndex(root, { stateDir }, inspect)));
+  for (const result of results) expect(result).toEqual({ vault: canonical, n: 0 });
+
+  // Retargeting the same alias must not expose another vault's snapshot.
+  const other = join(temp, "other");
+  await cp(fixture, other, { recursive: true });
+  await unlink(alias);
+  await symlink(other, alias, "dir");
+  await expect(readIndex(alias, { stateDir }, inspect)).rejects.toMatchObject({ code: "INDEX_FAILED" });
+  expect(await withIndex(alias, { stateDir }, db => db.query("SELECT vault FROM metadata").get()))
+    .toEqual({ vault: await realpath(other) });
+});
 
 test("rebuilding a corrupt index also removes stale WAL files", async () => {
   await searchNotes(vault, "index", { stateDir });
