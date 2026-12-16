@@ -163,7 +163,29 @@ function strings(value: unknown): string {
   return typeof value === "string" ? value : Array.isArray(value) ? value.filter((v) => typeof v === "string").join(" ") : "";
 }
 
-export async function withIndex<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+// A short read does not establish corruption. Close the failed connection and
+// reopen the derived index, with a bounded delay. Never replay caller code.
+async function indexSnapshot<T>(
+  attempt: (run: (db: Database) => T) => Promise<T>, query: (db: Database) => T,
+): Promise<T> {
+  let started = false;
+  const run = (db: Database) => { started = true; return query(db); };
+  for (let n = 0; ; n++) {
+    try { return await attempt(run); }
+    catch (cause) {
+      if (cause instanceof CoreError) throw cause;
+      if (started || n >= 2 || (cause as {code?: string} | null)?.code !== "SQLITE_IOERR_SHORT_READ")
+        throw new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });
+      await sleep(40 * (n + 1));
+    }
+  }
+}
+
+export function withIndex<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+  return indexSnapshot<T>(run => refreshSnapshot(root, options, run), query);
+}
+
+async function refreshSnapshot<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
   let db: Database | undefined;
   try {
     const state = options.stateDir ?? process.env.LUMIO_STATE_DIR ?? join(homedir(), ".local", "share", "lumio");
@@ -291,9 +313,6 @@ export async function withIndex<T>(root: string, options: IndexOptions, query: (
       database.query("UPDATE metadata SET updated_at=?").run(new Date().toISOString());
     }).immediate();
     return database.transaction(() => { visibleEvidenceNotes(database); return query(database); })();
-  } catch (cause) {
-    if (cause instanceof CoreError) throw cause;
-    throw new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });
   } finally { db?.close(); }
 }
 
@@ -316,7 +335,11 @@ export async function updateIndex(root: string, options: IndexOptions = {}): Pro
 }
 
 /** Read the current index snapshot without scanning, parsing or modifying vault files. */
-export async function readIndex<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+export function readIndex<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+  return indexSnapshot<T>(run => readSnapshot(root, options, run), query);
+}
+
+async function readSnapshot<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
   let db: Database | undefined;
   try {
     const state = options.stateDir ?? process.env.LUMIO_STATE_DIR ?? join(homedir(), ".local", "share", "lumio");
@@ -326,8 +349,5 @@ export async function readIndex<T>(root: string, options: IndexOptions, query: (
     if (metadata?.version !== VERSION || metadata.vault !== resolve(root)) throw new Error("Index metadata mismatch");
     const database = db;
     return database.transaction(() => { visibleEvidenceNotes(database); return query(database); })();
-  } catch (cause) {
-    if (cause instanceof CoreError) throw cause;
-    throw new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });
   } finally { db?.close(); }
 }
