@@ -526,6 +526,9 @@ export class AssistantService {
       let ownerPrivate = false;
       for (let step = 0; step < maximum; step++) {
         signal.throwIfAborted();
+        // Keep the overall model request cap. After the last tool round the
+        // model still gets to report receipts and unfinished work.
+        if (step === maximum - 1) summarize = true;
         const methods = ownerPrivate || summarize ? undefined : plan;
         const rawActiveTools = summarize ? [] : ownerPrivate ? tools.filter(tool => tool.ownerPrivate) : tools;
         const { exposedSpecs, execTools: activeTools, deferredDomains } = prepareDisclosedTools(rawActiveTools, recallEnabled && !ownerPrivate && (this.context.contextWindow ?? 128000) < 24000, methods, (mode === "focused" || mode === "stable") && !!workbench, !!catalog && !!methods);
@@ -576,6 +579,7 @@ export class AssistantService {
             return { id: ref.id, observed: ref.revision, current: live, changed: ref.revision && live ? live !== ref.revision : undefined };
           }));
           Object.assign(workbenchContext.data, {
+            ...(!summarize && maximum - step <= 4 && { tool_rounds_remaining: maximum - step - 1 }),
             observed_revisions: revisions,
             displayed_suggestions: deskMeta?.displayed_suggestions,
             ...(deskMeta?.desk_index || reference ? { desk_index: {
@@ -600,7 +604,6 @@ export class AssistantService {
         system += "\n\n" + stableRuntimeInstructions(stable ? [] : deferredDomains);
         if (workbenchContext) system += "\n\n" + mainConversationInstructions;
         if (methods) system += methods.instructions;
-        if (summarize) system += "\nNo more tools. Explain the stopped operation and report only verified outcomes.";
         if (workbenchContext) {
           if (stable) {
             system += "\n" + onDemandInstructions;
@@ -611,6 +614,9 @@ export class AssistantService {
             system += " The focus snapshot stays fixed throughout this turn. scene.viewport and right_viewport are passive screen excerpts, not selections. Distinguish viewing, discussion and write targets. Use displayed_suggestions in observed order, never infer that a requested display was visible. Read before editing if observed_revisions changed. display_requests lists navigation already requested in this turn; do not repeat it merely because the snapshot still shows the previous page.";
             system += "\nHistorical recall never requires opening a page. To continue earlier work, inspect recall.entries as historical data, preserving the original order of options. Use history__recall when available to retrieve by date, topic, message ID or keywords. For a long exchange request its message ID and next_offset. Check original sources when incomplete. Do not navigate, place or replace papers for background reading. Only change the desk when the user asks to display or open something. No UI tool receipt proves the browser applied it; the client may defer navigation when the user moves or edits.";
           }
+        }
+        if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
+        if (workbenchContext) {
           const data = workbenchContext.data;
           system += "\n" + JSON.stringify({ ...(methods && { skill_plan: {
             mode, selected: methods.selected, available: methods.catalog,

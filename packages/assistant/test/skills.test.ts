@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { TopicAction, CAPABILITIES, capabilityFromTool, toolName, WritingSave, WritingRead } from "@lumio/schema";
+import { WorkbenchAction, TopicAction, CAPABILITIES, capabilityFromTool, toolName, WritingSave, WritingRead } from "@lumio/schema";
 import { prepareDisclosedTools, type DisclosableTool } from "../src/tool-disclosure.ts";
 import { onDemandPlan, projectCreate, skillExamples, skillPlan } from "../src/skills.ts";
 import { recallTool } from "../src/recall.ts";
@@ -81,4 +81,22 @@ test("examples are neutral and references preserve the current desk", () => {
     expect(plan.direct.has(projectCreate)).toBe(false);
     expect(plan.lookup("read")).toBeUndefined();
   }
+});
+
+test("desk resumption supplies only permitted direct examples, using one existing note and the returned desk", () => {
+  const plan = (...names: string[]) => onDemandPlan(names.map(name => ({ name, description: name, input_schema: {} })));
+  const names = ["knowledge__note__search", "knowledge__note__show", "knowledge__note__links", "topic__manage", "ui__desk_place"];
+  const resume = plan(...names).lookup("desk")!.resume!;
+  expect(resume.map(item => item.name)).toEqual(names);
+  const note = "idea_00000000000000000000000001";
+  const desk = "desk_00000000000000000000000001";
+  for (const { name, args } of resume) {
+    const input = JSON.parse(JSON.stringify(args).replaceAll("<note_id>", note).replaceAll("<desk_id>", desk));
+    if (name === "topic__manage") expect(TopicAction.parse(input)).toMatchObject({ op: "open", home: note });
+    else if (name === "ui__desk_place") expect(WorkbenchAction.parse({ action: "desk_place", ...input }))
+      .toMatchObject({ slot: "primary", desk, target: { module: "knowledge", id: note } });
+    else expect(capabilityFromTool(name)!.args.parse(input)).toMatchObject(input);
+  }
+  expect(plan("topic__manage").lookup("desk")!.resume!.map(item => item.name)).toEqual(["topic__manage"]);
+  expect(plan("knowledge__note__show").lookup("desk")).toBeUndefined();
 });

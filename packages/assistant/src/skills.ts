@@ -17,9 +17,19 @@ export const skillExamples: Record<string, Record<string, unknown>> = {
   [recall]: { query: "<keywords>" },
 };
 
+// Only disclosed by the desk method. The examples describe separate calls,
+// never a batch to execute without first checking the preceding result.
+const resumeDesk = [
+  { name: search, args: skillExamples[search]! },
+  { name: "knowledge__note__show", args: { ref: "<note_id>" } },
+  { name: "knowledge__note__links", args: { ref: "<note_id>" } },
+  { name: "topic__manage", args: { op: "open", title: "<topic title>", home: "<note_id>" } },
+  { name: "ui__desk_place", args: { desk: "<desk_id>", slot: "primary", target: { module: "knowledge", id: "<note_id>" } } },
+];
+
 const cards = {
   desk: {
-    guide: 'For research use topic__manage. On resumption first find earlier notes and conversations. Open creates a blank Idea unless home is an existing public note ID. No navigation needed. Scope describes the research question and granularity only. Keep operational instructions, tasks and status out of scope and home. Home holds ideas, evidence and links. All non-open calls require id from desk_index.active_desk, never the home ID. Examples: {"op":"close","id":"<desk_id>"}, {"op":"scope","id":"<desk_id>","scope":"<focus>"}, {"op":"attention","id":"<desk_id>","task":"<task_id>","mode":"watch"}, {"op":"home","id":"<desk_id>","home":"<note_id>"}. Attention accepts watch, exclude or auto. Close removes only the layout. Only explicitly requested persistent engineering projects use work__project__create and ui__navigate.',
+    guide: 'For research use topic__manage. To resume, invoke permitted resume examples directly as needed. Search one distinctive term at a time. Read the entry note and links, then summarize verified progress and gaps. Ignore legacy work projects for research. If asked to bring materials to the desk, reuse the matching active desk or open with the existing entry note as home. Use the returned desk id for each additional paper, replacing target.id with that paper ID. Do not place the home twice. Open creates a blank Idea unless home is an existing public note ID. No navigation needed. Scope describes the research question and granularity only. Keep operational instructions, tasks and status out of scope and home. Home holds ideas, evidence and links. All non-open calls require id from desk_index.active_desk, never the home ID. Examples: {"op":"close","id":"<desk_id>"}, {"op":"scope","id":"<desk_id>","scope":"<focus>"}, {"op":"attention","id":"<desk_id>","task":"<task_id>","mode":"watch"}, {"op":"home","id":"<desk_id>","home":"<note_id>"}. Attention accepts watch, exclude or auto. Close removes only the layout. Only explicitly requested persistent engineering projects use work__project__create and ui__navigate.',
     names: ["topic__manage", projects, "work__project__show", projectCreate, "ui__navigate","ui__desk_place"],
   },
   dispatch: {
@@ -85,7 +95,9 @@ export function onDemandPlan(specs: readonly AssistantToolSpec[]) {
     const name = skill === "desk" && names.includes("topic__manage") ? "topic__manage" : skill === "desk" && names.includes(projectCreate) ? projectCreate :
       skill === "read" && names.includes(importLink) ? importLink : names.find(n => skillExamples[n]);
     const args = name === importLink ? { url: "<authorized paper URL>" } : name && skillExamples[name];
-    return { skill, names, guide: card.guide, ...(args && { example: { name, args } }) };
+    const resume = skill === "desk" ? resumeDesk.filter(item => available.has(item.name)) : undefined;
+    return { skill, names: resume ? [...new Set([...names, ...resume.map(item => item.name)])] : names,
+      guide: card.guide, ...(args && { example: { name, args } }), ...(resume?.length && { resume }) };
   }
   return { catalog, lookup, selected: [], instructions: "",
     direct: new Set(["web__search", recall, "skill__load"]) };
