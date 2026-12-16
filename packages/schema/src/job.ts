@@ -58,7 +58,7 @@ export const CommandRun = z.strictObject({
 });
 
 const UserJobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun]);
-export const JobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun, ProjectOperationRun, z.strictObject({ kind: z.literal("reading") })]);
+export const JobRun = z.discriminatedUnion("kind", [AgentRun, CommandRun, ProjectOperationRun, z.strictObject({ kind: z.literal("reading"), step: z.enum(["worker","merge"]).optional() })]);
 
 /** 这一轮来自哪里。命令行直接提交的 command 任务可以没有来源。 */
 export const JobSource = z.strictObject({
@@ -194,7 +194,7 @@ export const Job = z.strictObject({
  */
 export const PROJECT_OPERATIONS_FEATURE = "project_operations";
 export const MANAGED_GIT_FEATURE = "managed_git";
-export const RUNTIME_FEATURES = ["reading", "stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const;
+export const RUNTIME_FEATURES = ["reading", "reading_split", "reading_codex", "reading_api", "stage_permissions", "hooks", "permission_request", "privileged_helper", "self_update", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, PROJECT_OPERATIONS_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const;
 
 /**
  * 执行器启动时登记自己的能力。
@@ -206,6 +206,7 @@ export const RuntimeRegistration = z.strictObject({
   engines: z.array(z.strictObject({ name: z.enum(AGENTS), version: z.string().min(1), sandbox: SandboxLevel })),
   tags: z.array(z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,63}$/)).describe('人配置的标签，如 "gpu:4"'),
   max_concurrent: z.number().int().positive(),
+  reading_api_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   features: z.array(z.enum(RUNTIME_FEATURES)).optional()
     .describe("执行器支持的可选能力；Hub 只把对应字段发给声明了它的执行器（ADR 0049）。缺失表示都不支持"),
   project_operations: z.array(ProjectOperationRegistration).max(40).optional(),

@@ -264,7 +264,7 @@ export class BusinessModules {
     this.explorations = new Explorations(store, this,
       () => options.assistantModel ?? (config.assistantModel ? configuredModel(config.assistantModel) : undefined),
       { max_tokens: config.explorationMaxTokens, max_ms: config.explorationMaxMs }, now, this.signal);
-    this.readings = new Readings(store, this, config.localRuntime, now);
+    this.readings = new Readings(store, this, config.localRuntime, now, config.readingEndpoints);
     this.watchdog = new Watchdog(store, this.notices, () => this.workStore.tasks(), config.watchdogIntervalMinutes * 60_000, now);
     this.funAsr = new FunAsr(options.funAsr, this.signal);
     // Work's live database projects are public; the knowledge vault is never consulted.

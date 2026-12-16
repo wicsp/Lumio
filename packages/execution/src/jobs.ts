@@ -135,7 +135,8 @@ export class ExecutionJobs {
         const project = admission?.project(job);
         const count = project ? counts.get(project) ?? 0 : 0;
         if (admission && project && count >= admission.limit(project)) return false;
-        const limited = job.spec.run.kind === "agent" && admission?.quota;
+        const limited = (job.spec.run.kind === "agent" ||
+          job.spec.run.kind === "reading" && job.spec.run.step === "worker") && admission?.quota;
         if (limited && !limited(job)) return false;
         if (project || limited) this.store.save({ ...job, ...(project ? { project } : {}), admitted: now.toISOString() });
         if (project) counts.set(project, count + 1);

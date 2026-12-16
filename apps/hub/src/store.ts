@@ -20,6 +20,8 @@ export class HubStore {
   readonly agentConcurrency: AgentConcurrency;
   projectForJob: (job: Job) => string | undefined = job => job.project ?? undefined;
   reconcileHelpers?: (runtime: string) => void;
+  readingReady?: (job: Job) => boolean;
+  readingAccount?: (id: string) => string | undefined;
   requiresHelperAccess?: (job: string) => boolean;
   projectConcurrency: (project: string) => number = () => 1;
   runtimeVersion = version;

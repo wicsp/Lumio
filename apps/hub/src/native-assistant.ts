@@ -533,6 +533,17 @@ export class NativeAssistant {
     return ForegroundBinding.parse({ profile, revision, session: session ?? undefined, effective: profile, state });
   }
 
+  readingSession(owner: string) {
+    const f = this.foreground(owner);
+    if (!f.session || !["ready","running"].includes(f.state)) return;
+    const s = this.ai.session(f.session);
+    if (!s?.connection_auth || s.owner !== owner || !this.sockets.get(s.runtime)?.connectionAuth) return;
+    try { this.current(s); this.checkAccount(s); } catch { return; }
+    if (this.ai.connection(s.connection.id)?.revision !== s.connection.revision ||
+        this.ai.profile(s.profile.id)?.revision !== s.profile.revision) return;
+    return s;
+  }
+
   target(owner: string) {
     const row = this.selection(owner);
     if (!row.profile) return;

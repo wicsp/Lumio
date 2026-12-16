@@ -18,7 +18,7 @@ import { Collection, CollectionBrowserPage, CollectionSubmit } from "./collectio
 export * from "./knowledge-graph.ts";
 export * from "./entities.ts";
 export * from "./job.ts";
-import { ReadingStart, ReadingLookup, ReadingCancel, ReadingReceipt, ReadingList, ReadingAck, ReadingInvocation, ReadingReport } from "./reading.ts";
+import { ReadingTarget, ReadingWorker, ReadingAPI, ReadingWork, ReadingStart, ReadingLookup, ReadingCancel, ReadingReceipt, ReadingList, ReadingAck, ReadingInvocation, ReadingReport } from "./reading.ts";
 export * from "./reading.ts";
 export * from "./project-operation.ts";
 export * from "./project-delivery-setup.ts";
@@ -132,6 +132,7 @@ export const CONTRACTS = {
   "ai-note": AiNote,
   "ai-note-command": KnowledgeAiNoteCommand,
   "resource-summary": ResourceSummary,
+  "reading-target": ReadingTarget, "reading-worker": ReadingWorker, "reading-api": ReadingAPI, "reading-work": ReadingWork,
   "reading-start": ReadingStart, "reading-lookup": ReadingLookup, "reading-cancel": ReadingCancel,
   "reading-receipt": ReadingReceipt, "reading-list": ReadingList, "reading-report": ReadingReport,
   "reading-invocation": ReadingInvocation, "reading-ack": ReadingAck,

@@ -3,7 +3,7 @@ import { browserOrigins } from "./web.ts";
 import { isIP } from "node:net";
 import { randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile, rename, rm } from "node:fs/promises";
-import { CAPTURE_LIMITS, GLANCE_LIMITS, DECISION_GATE_DEFAULTS, EXPLORATION_DEFAULTS, RuntimeName } from "@lumio/schema";
+import { ReadingAPI, CAPTURE_LIMITS, GLANCE_LIMITS, DECISION_GATE_DEFAULTS, EXPLORATION_DEFAULTS, RuntimeName } from "@lumio/schema";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { modelConfiguration } from "./assistant-model.ts";
@@ -78,6 +78,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     personal: personalConfig(env),
     assistantHome: env.HOME ?? (env === process.env ? homedir() : stateDirectory(env)),
     webOrigins: browserOrigins(env.LUMIO_WEB_ORIGINS),
+    readingEndpoints: env.LUMIO_READING_API_TARGETS ? ReadingAPI.array().parse(JSON.parse(env.LUMIO_READING_API_TARGETS)) : [],
     localRuntime: undefined as string | undefined,
     publicUrl,
     autosaveIdle,
