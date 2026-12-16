@@ -4,6 +4,8 @@ import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseFrontmatter } from "@lumio/knowledge";
+import { readIndex, withIndex } from "../src/knowledge/index/store.ts";
 import { searchNotes } from "../src/index.ts";
 
 // Hub 与本地 CLI 是两个进程，可能同时更新同一个 index.sqlite（P1-2 review）。
@@ -55,4 +57,29 @@ console.log("locked"); await Bun.sleep(300); db.exec("ROLLBACK");db.close();`, p
     expect((await searchNotes(vault, "index", { stateDir })).total).toBeGreaterThan(0);
     expect(await child.exited).toBe(0);
   } finally { if (child.exitCode === null) child.kill(); await child.exited; }
+});
+
+test("short reads reopen the derived index, preserve existing tables and never replay the caller", async () => {
+  const short = () => Object.assign(new Error("synthetic short read"), { code: "SQLITE_IOERR_SHORT_READ" });
+  await withIndex(vault, { stateDir }, db => db.exec("CREATE TABLE preservation_marker (value INTEGER)"));
+  await writeFile(join(vault, "research/ideas/Added.md"), "# New idea");
+  let parses = 0;
+  const result = await withIndex(vault, {
+    stateDir, parse(bytes) {
+      if (++parses < 3) throw short();
+      return parseFrontmatter(bytes);
+    },
+  }, db => db.query("SELECT count(*) AS n FROM preservation_marker").get());
+  expect(result).toEqual({ n: 0 });
+  expect(parses).toBe(3);
+  for (const fn of [readIndex, withIndex]) {
+    let calls = 0;
+    await expect(fn(vault, { stateDir }, () => { calls++; throw short(); })).rejects.toMatchObject({ code: "INDEX_FAILED" });
+    expect(calls).toBe(1);
+  }
+  await writeFile(join(vault, "research/ideas/More.md"), "# Another idea");
+  parses = 0;
+  await expect(withIndex(vault, { stateDir, parse() { parses++; throw short(); } }, () => 0))
+    .rejects.toMatchObject({ code: "INDEX_FAILED" });
+  expect(parses).toBe(3);
 });
