@@ -18,7 +18,7 @@ import {
   type SnappedSelection,
   type ViewportExcerpt,
 } from "./fuzzy-selection.ts";
-import { confirmPresentation, observeDesk, withReference } from "./paper-context.ts";
+import { confirmPresentation, observeDesk, placementIsCurrent, withReference } from "./paper-context.ts";
 import type { PaperRef } from "./state.ts";
 
 export function WhisperBar({
@@ -103,8 +103,9 @@ export function WhisperBar({
   }, [client, onConversationReady]);
 
   const recovery = useRef<MainChatRecovery | undefined>(undefined);
-  const callbacks = useRef({ onChatUpdated, onCue, onLiveChange });
-  callbacks.current = { onChatUpdated, onCue, onLiveChange };
+  const current = { onChatUpdated, onCue, onLiveChange, onDeskPlace, desk: deskId, primary: focus?.id };
+  const callbacks = useRef(current);
+  callbacks.current = current;
   useEffect(() => {
     let disposed = false;
     const connect = () => {
@@ -229,6 +230,7 @@ export function WhisperBar({
     let succeeded = false;
     let topicChanged = false;
     let project: WorkProject | undefined;
+    let placed: string | undefined;
     let searched = false;
     let original = false;
     const record:Retry=retry??{request_id,message,focus:scoped};
@@ -291,7 +293,10 @@ export function WhisperBar({
             project = undefined;
             continue;
           }
-          if (currentLocation.current !== locationKey || (action.action === "desk_place" && action.desk && action.desk !== deskId)) {
+          const stale = action.action === "desk_place"
+            ? !placementIsCurrent(deskId, focus?.id, placed, callbacks.current, action.desk)
+            : currentLocation.current !== locationKey;
+          if (stale) {
             void receipt("stale");
             continue;
           }
@@ -317,8 +322,9 @@ export function WhisperBar({
             continue;
           }
           const slot = action.action === "desk_place" ? action.slot : "reference";
-          if (action.action === "desk_place" && onDeskPlace) {
-            onDeskPlace({ desk: action.desk, slot, paper, note: action.note });
+          if (action.action === "desk_place" && callbacks.current.onDeskPlace) {
+            if (slot === "primary") placed = paper.id;
+            callbacks.current.onDeskPlace({ desk: action.desk, slot, paper, note: action.note });
           } else onPullRef(paper, "助手建议");
           void confirmPresentation(paper.id, slot, session.signal).then(receipt);
         }

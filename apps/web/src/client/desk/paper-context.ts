@@ -1,6 +1,14 @@
 import { FocusSnapshot, type ResourceRef, type TextQuoteAnchor } from "@lumio/schema";
 import type { PaperRef } from "./state.ts";
 
+// A primary placement moves focus itself. Only that single, turn-local transition
+// may continue the placement sequence on the desk where the request originated.
+export function placementIsCurrent(desk: string, initial: string | undefined, placed: string | undefined,
+    current: { desk: string; primary?: string }, target?: string) {
+  return current.desk === desk && (!target || target === desk) &&
+    (current.primary === initial || (!!placed && current.primary === placed));
+}
+
 export function withReference(focus: FocusSnapshot | undefined, paper?: PaperRef) {
   if (!focus?.primary || !paper || paper.id === focus.primary.id) return focus;
   const ref: ResourceRef = { module: paper.kind === "note" ? "knowledge" : "work", id: paper.id, label: "Right reference" };

@@ -3,7 +3,7 @@ import { FocusSnapshot, KnowledgeDocument, KnowledgeUpdateRequest } from "@lumio
 import type { Session } from "../../src/client/api.ts";
 import { DraftStore, useDrafts } from "../../src/client/drafts.ts";
 import { PaperSave } from "../../src/client/desk/paper-save.ts";
-import { confirmPresentation, quoteOffset, withReference } from "../../src/client/desk/paper-context.ts";
+import { confirmPresentation, placementIsCurrent, quoteOffset, withReference } from "../../src/client/desk/paper-context.ts";
 
 const id = "idea_00000000000000000000000004";
 const target = "src_00000000000000000000000002";
@@ -17,6 +17,18 @@ test("a right reference is independent of the selection on the primary note", ()
   expect(result?.selection_text).toBe("excerpt");
   expect(result?.selected).toEqual([{ module: "knowledge", id: target, label: "Right reference" }]);
   expect(withReference(focus, { kind: "note", id: "bad" })).toBe(focus);
+});
+
+test("one turn can place consecutive papers while manual focus and desk changes stay stale", () => {
+  const desk = "free";
+  const first = { desk, primary: id };
+  const second = { desk, primary: target };
+  expect(placementIsCurrent(desk, id, undefined, first)).toBe(true);
+  expect(placementIsCurrent(desk, id, target, second, desk)).toBe(true);
+  expect(placementIsCurrent(desk, id, undefined, second)).toBe(false);
+  expect(placementIsCurrent(desk, id, target, { desk, primary: "other" })).toBe(false);
+  expect(placementIsCurrent(desk, id, target, { ...second, desk: "other" })).toBe(false);
+  expect(placementIsCurrent(desk, id, target, second, "other")).toBe(false);
 });
 
 test("a slow paper render confirms only a visible, focused target", async () => {

@@ -41,7 +41,7 @@ export function parseWikilink(inner: string): { target: string; label: string } 
   return { target, label: alias?.trim() || target };
 }
 
-const INLINE = /`([^`]+)`|\[\[([^\]\n]+)\]\]|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|【【([^】\n]+)】】/y;
+const INLINE = /`([^`]+)`|\[\[([^\]\n]+)\]\]|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|【【([^】\n]+)】】|(?<!\*)\*(?![\s*])([^*\n]*?[^\s*])\*(?!\*)/y;
 const mathCache = new Map<string, string | undefined>();
 let katex: typeof import("katex").default | undefined;
 
@@ -113,7 +113,8 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
       else if (file?.local) out += `${escapeHtml(m[5]!)} (${escapeHtml(t("Local file"))} <code>${escapeHtml(file.path)}</code>)`;
       else if (file) out += `<a href="#" class="note-link" data-note="${escapeHtml(file.path)}">${escapeHtml(m[5]!)}</a>`;
       else out += escapeHtml(m[5]!);
-    } else out += `<strong>${renderInline(m[7]!, imageOrigins)}</strong>`;
+    } else if (m[9] !== undefined) out += `<em>${renderInline(m[9], imageOrigins)}</em>`;
+    else out += `<strong>${renderInline(m[7]!, imageOrigins)}</strong>`;
   }
   return out;
 }
@@ -189,6 +190,9 @@ export function renderMarkdown(source: string, imageOrigins?: ReadonlySet<string
       flush(); const code: string[] = [];
       while (i < lines.length && /^(?: {4}|\t)/.test(lines[i]!)) code.push(lines[i++]!.replace(/^(?: {4}|\t)/, ""));
       i--; out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`); continue;
+    }
+    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line)) {
+      flush(); out.push("<hr>"); continue;
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) { flush(); const level = Math.min(heading[1]!.length + 1, 6); out.push(`<h${level}>${inline(heading[2]!)}</h${level}>`); continue; }

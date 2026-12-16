@@ -4,6 +4,13 @@ import { richBlocks, inlineMath, tableCells } from "../src/client/utils/markdown
 
 beforeAll(loadMathRenderer);
 
+test("discussion renders paper titles and separators without interpreting code or arithmetic", () => {
+  expect(renderMarkdown("Title *Approximate unlearning*。\n\n---\n\n**Result**"))
+    .toBe("<p>Title <em>Approximate unlearning</em>。</p>\n<hr>\n<p><strong>Result</strong></p>");
+  expect(renderMarkdown("2 * 3 * 4 and `*literal*`")).toBe("<p>2 * 3 * 4 and <code>*literal*</code></p>");
+  expect(renderMarkdown("*<b>*")).toBe("<p><em>&lt;b&gt;</em></p>");
+});
+
 test("discussion keeps nested bullets and numbering across blank lines", () => {
   const text = ["1. **First**", "   - A", "   - B", "", "2. Second", "   - [[Source]]", "   - <script>", "", "3. Third"].join("\n");
   const html = renderMarkdown(text);
