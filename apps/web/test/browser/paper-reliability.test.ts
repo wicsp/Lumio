@@ -3,7 +3,7 @@ import { FocusSnapshot, KnowledgeDocument, KnowledgeUpdateRequest } from "@lumio
 import type { Session } from "../../src/client/api.ts";
 import { DraftStore, useDrafts } from "../../src/client/drafts.ts";
 import { PaperSave } from "../../src/client/desk/paper-save.ts";
-import { quoteOffset, withReference } from "../../src/client/desk/paper-context.ts";
+import { confirmPresentation, quoteOffset, withReference } from "../../src/client/desk/paper-context.ts";
 
 const id = "idea_00000000000000000000000004";
 const target = "src_00000000000000000000000002";
@@ -17,6 +17,27 @@ test("a right reference is independent of the selection on the primary note", ()
   expect(result?.selection_text).toBe("excerpt");
   expect(result?.selected).toEqual([{ module: "knowledge", id: target, label: "Right reference" }]);
   expect(withReference(focus, { kind: "note", id: "bad" })).toBe(focus);
+});
+
+test("a slow paper render confirms only a visible, focused target", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const controller = new AbortController();
+  let focused = true;
+  const start = performance.now();
+  const node = { dataset: { pdLoaded: target }, closest: () => null, contains: () => true,
+    getBoundingClientRect: () => ({ width: 400, height: 500, top: 0, left: 0 }) };
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    visibilityState: "visible", hasFocus: () => focused, elementFromPoint: () => node,
+    querySelectorAll: () => performance.now() - start >= 350 ? [node] : [],
+  } });
+  try {
+    expect(await confirmPresentation(target, "primary", controller.signal)).toBe("presented");
+    focused = false;
+    expect(await confirmPresentation(target, "primary", controller.signal, undefined, 100)).toBe("deferred");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
 });
 
 test("repeated text needs disambiguating context and whitespace is normalized", () => {

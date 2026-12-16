@@ -121,8 +121,16 @@ test("foreground: full Hub and Runtime channel delivers dynamic context twice an
         const binding = await f.client.setForeground({ request_id: crypto.randomUUID(), expected_revision: current.revision, profile: f.profile.id });
         expect(binding.state).toBe("ready");
         const chat = (message: string) => f.client.assistantChat({request_id:crypto.randomUUID(),conversation:main.conversation,message});
-        expect((await chat("REMEMBER FIRST_PAPER")).turn.status).toBe("done");
+        const first = await chat("REMEMBER FIRST_PAPER");
+        expect(first.turn.status).toBe("done");
+        expect(first.messages.at(-1)?.content).toBe("SYNTHETIC_OK");
         expect((await chat("RECALL")).messages.at(-1)?.content).toBe("FIRST_PAPER");
+        const request_id = crypto.randomUUID();
+        const pending = f.client.assistantChat({ request_id, conversation: main.conversation, message: "WAIT", keep_running: true });
+        await until(() => f.client.nativeSession(binding.session!), s => s.view.state === "running");
+        await f.client.stopAssistantChat({ request_id, conversation: main.conversation });
+        expect((await pending).turn.status).toBe("cancelled");
+        expect((await f.client.nativeSession(binding.session!)).quarantined).toBe(false);
         const cleared = await f.client.setForeground({request_id:crypto.randomUUID(),expected_revision:binding.revision,profile:null});
         expect(cleared.state).toBe("default");
         expect((await f.client.assistantMain(crypto.randomUUID())).conversation).toBe(main.conversation);

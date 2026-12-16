@@ -382,7 +382,8 @@ test("a foreground execution segment hands off the existing main, its focus, too
     expect(native.foreground(owner).revision).toBe(3);
     native.channelClose(channel);
     expect(native.foreground(owner).state).toBe("offline");
-    expect((await stream(await f.chat(conversation))).at(-1)?.type).toBe("error");
+    expect((await stream(await f.chat(conversation))).at(-1)).toMatchObject({ type: "error",
+      error: expect.stringMatching(/offline|离线|在线|Runtime|执行器/i) });
     expect(seen.length).toBe(2);
   } finally { await f.close(); }
 });

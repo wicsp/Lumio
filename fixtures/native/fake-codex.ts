@@ -38,7 +38,12 @@ const send = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\n");
 const notify = (method: string, params: unknown) => send({ method, params });
 const policy = { model: "gpt-6.1-sol", reasoningEffort: "low", approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } };
 async function finish(turn: string, content: string, status = "completed") {
+    if (foreground) {
+        notify("item/agentMessage/delta", { threadId: saved.thread, turnId: turn, delta: "Checking the paper…" });
+        notify("item/completed", { turnId: turn, item: { type: "agentMessage", phase: "commentary", text: "Checking the paper…" } });
+    }
     notify("item/agentMessage/delta", { threadId: saved.thread, turnId: turn, delta: content });
+    if (foreground) notify("item/completed", { turnId: turn, item: { type: "agentMessage", phase: "final_answer", text: content } });
     notify("turn/completed", { threadId: saved.thread, turn: { id: turn, status, error: null } });
     await writeFile(path, JSON.stringify(saved));
 }
@@ -117,7 +122,11 @@ createInterface({ input: process.stdin }).on("line", line => {
                 notify("item/completed", { item: { id: "compact", type: "contextCompaction" } });
                 break;
             case "turn/interrupt":
-                reply({});
+                // The cancellation may race a terminal event already queued by the server.
+                if (foreground) {
+                    send({ id: m.id, error: { code: -32000, message: "Turn no longer running" } });
+                    await new Promise(resolve => setTimeout(resolve, 40));
+                } else reply({});
                 if (pending) {
                     const q = pending;
                     pending = undefined;

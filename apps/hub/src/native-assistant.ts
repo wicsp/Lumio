@@ -24,7 +24,7 @@ import {
 } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import type { SqliteAIStore } from "@lumio/storage";
-import { foregroundSpecs, ToolInputError, type ForegroundContext, type AssistantContext } from "@lumio/assistant";
+import { AssistantError, foregroundSpecs, ToolInputError, type ForegroundContext, type AssistantContext } from "@lumio/assistant";
 import type { AssistantService } from "@lumio/assistant";
 import type { SqliteAssistantStore } from "@lumio/storage";
 import type { AIConfigurationService } from "./ai-config.ts";
@@ -151,7 +151,7 @@ export class NativeAssistant {
         s.quarantined = true;
         s.view = { ...s.view, state: "unknown", approval: undefined, error: "native.unknown" };
         ai.invalidate(s.id);
-      } else if (s.view.state !== "closed") s.view = { ...s.view, state: "offline", approval: undefined };
+      } else if (!s.quarantined && s.view.state !== "closed") s.view = { ...s.view, state: "offline", approval: undefined };
       ai.putSession(s);
     }
   }
@@ -620,7 +620,8 @@ export class NativeAssistant {
   private async checkForeground(s: NativeSession, conversation: AssistantConversation) {
     const link = this.sockets.get(s.runtime);
     if (!link?.ready || !link.foreground || !link.connectionAuth) throw problem("native.runtime_offline", "CONFLICT");
-    if (s.quarantined || s.conversation !== conversation.id || !this.modules.assistantMain.isMain(s.owner, conversation.id)
+    if (s.quarantined) throw problem("native.unknown", "CONFLICT");
+    if (s.conversation !== conversation.id || !this.modules.assistantMain.isMain(s.owner, conversation.id)
         || this.selection(s.owner).session !== s.id || s.profile.revision !== this.ai.profile(s.profile.id)?.revision
         || s.connection.revision !== this.ai.connection(s.connection.id)?.revision)
       throw problem("native.rebuild_required", "CONFLICT");
@@ -725,7 +726,11 @@ export class NativeAssistant {
     let s = this.owned(input.conversation.native_session!, input.conversation.owner);
     if (input.foreground) {
       if (!s.capabilities.includes("skill__load")) throw problem("native.rebuild_required");
-      s = await this.checkForeground(s, input.conversation);
+      try { s = await this.checkForeground(s, input.conversation); }
+      catch (cause) {
+        if (cause instanceof HubError) throw new AssistantError("CONFLICT", cause.params);
+        throw cause;
+      }
     }
     // Keep the accepted turn pending while its Runtime drains and reconnects. Never send it twice.
     const waiting = this.hub.runtimes(new Date()).some(runtime => runtime.actor === s.runtime && runtimeDraining(runtime));

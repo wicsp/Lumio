@@ -27,7 +27,11 @@ check_space() {
   fi
 }
 reserve=$((512 * 1024))
-backup_kib=$(du -sk --apparent-size --exclude=updates "$db" | cut -f1)
+# SQLite may unlink its rollback journal between readdir and stat. Retry the
+# complete measurement once, never accept partial output or reduce the reserve.
+measure_backup() { du -sk --apparent-size --exclude=updates "$db" | cut -f1; }
+backup_kib=$(measure_backup) || backup_kib=$(measure_backup)
+[[ "$backup_kib" =~ ^[0-9]+$ ]] || exit 1
 check_space "$((peak_kib + backup_kib + reserve))"
 stage=$(mktemp -d "$staging/deploy.XXXXXXXX")
 echo "Mio deployment and backup: $stage"
