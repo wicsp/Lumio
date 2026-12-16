@@ -4,6 +4,17 @@ import { richBlocks, inlineMath, tableCells } from "../src/client/utils/markdown
 
 beforeAll(loadMathRenderer);
 
+test("discussion keeps nested bullets and numbering across blank lines", () => {
+  const text = ["1. **First**", "   - A", "   - B", "", "2. Second", "   - [[Source]]", "   - <script>", "", "3. Third"].join("\n");
+  const html = renderMarkdown(text);
+  expect(html).toStartWith("<ol><li><strong>First</strong><ul><li>A</li><li>B</li></ul></li><li>Second<ul>");
+  expect(html).toContain('data-note="Source"');
+  expect(html).toEndWith("<li>&lt;script&gt;</li></ul></li><li>Third</li></ol>");
+  expect(renderMarkdown("4. Four\n   1. Detail\n5. Five")).toBe('<ol start="4"><li>Four<ol><li>Detail</li></ol></li><li>Five</li></ol>');
+  expect(renderMarkdown("1. Text\n   continuation\n\nAfter")).toBe("<ol><li>Text<br>continuation</li></ol>\n<p>After</p>");
+  expect(renderMarkdown("```\n1. literal\n```")).not.toContain("<ol>");
+});
+
 describe("shared Markdown tables", () => {
   test("renders headers, alignment and inline markup without inline styles", () => {
     const html = renderMarkdown("| Method | Score | Formula |\n| :--- | ---: | :---: |\n| **A** | 95 | $x^2$ |\n| [[B|论文]] | 90 | `a|b` |");

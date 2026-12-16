@@ -1,9 +1,10 @@
+import { renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { drafts } from "../drafts.ts";
 import {useMaterials,InputReceipts} from "./input-progress.tsx";
 import { createdProject, projectArrival } from "./project-arrival.ts";
 import { KnowledgeOriginal, type FocusSnapshot, type WorkProject } from "@lumio/schema";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
 import { X } from "lucide-react";
@@ -31,6 +32,8 @@ export function WhisperBar({
   onChangeGranularity,
   onClearSelection,
   cue,
+  chatOpen,
+  autoExpand,
   onCue,
   onClearCue,
   onConversationReady,
@@ -53,6 +56,8 @@ export function WhisperBar({
   onChangeGranularity?(g: SelectionGranularity): void;
   onClearSelection?(): void;
   cue: string;
+  chatOpen: boolean;
+  autoExpand: boolean;
   onCue(text: string): void;
   onClearCue(): void;
   onConversationReady(id: string): void;
@@ -131,10 +136,45 @@ export function WhisperBar({
     };
   }, [client, ensureMain]);
 
+  const wrap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = wrap.current;
+    const root = bar?.closest<HTMLElement>(".pd-root");
+    if (!chatOpen || !bar || !root) return;
+    const measure = () => root.style.setProperty("--pd-chat-foot", Math.ceil(window.innerHeight - bar.getBoundingClientRect().top + 8) + "px");
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--pd-chat-foot");
+    };
+  }, [chatOpen]);
+
+  const bubble = useRef<HTMLDivElement>(null);
+  const reply = useRef("");
+  const origin = useRef(locationKey);
+  const dismissed = useRef(false);
   function preview(text: string) {
-    const line = text.replace(/\s+/g, " ").trim();
-    return line.length > 180 ? line.slice(0, 180) + "…（点「长讨论 ↗」看全文）" : line;
+    // Bound work during streaming. The full answer is always in the discussion.
+    reply.current = text.trim().slice(0, 2000);
+    return dismissed.current ? "" : reply.current;
   }
+  const isReply = !!cue && cue === reply.current;
+  useLayoutEffect(() => {
+    if (!isReply) return;
+    const box = bubble.current;
+    if (chatOpen) {
+      dismissed.current = true;
+      onClearCue();
+    } else if (box && autoExpand && origin.current === locationKey && !dismissed.current &&
+        box.scrollHeight > box.clientHeight + 1 && document.visibilityState === "visible" &&
+        !document.activeElement?.closest(".pd-editor-host,[contenteditable=true],[role=dialog]")) {
+      dismissed.current = true;
+      onClearCue();
+      onExpandChat();
+    }
+  }, [cue, isReply, chatOpen, autoExpand, locationKey, onClearCue, onExpandChat]);
 
 
   useEffect(() => {
@@ -180,7 +220,9 @@ export function WhisperBar({
     }
     streamRef.current = controller;
     setBusy(true);
-    onCue("正在思考…");
+    origin.current = locationKey;
+    dismissed.current = chatOpen;
+    onCue(preview("正在思考…"));
     onLiveChange({ question: message, text: "" });
     let acc = "";
     let terminal = false;
@@ -217,7 +259,7 @@ export function WhisperBar({
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
           if (last) {
             const hint = searched && !original ? "本轮有检索记录 · " : "";
-            onCue(hint + preview(last.content));
+            onCue(preview(hint + last.content));
           }
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
@@ -301,18 +343,27 @@ export function WhisperBar({
   }
 
   return (
-    <div className="pd-whisper-wrap">
-      {cue && (
+    <div ref={wrap} className="pd-whisper-wrap">
+      {cue && !(chatOpen && isReply) && (
         <div
           role="status"
           className="w-full rounded-[13px] px-3.5 py-2.5 text-[13px] leading-relaxed shadow-[var(--pd-shadow-float)] flex items-start gap-2.5"
           style={{ background: "rgba(30, 28, 25, 0.91)", color: "#f6f4ef", backdropFilter: "blur(14px)" }}
         >
           <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#9ec5f0]" />
-          <span className="min-w-0 flex-1 break-words">{cue}</span>
+          {isReply ? <div ref={bubble} className="pd-markdown pd-chat-preview min-w-0 flex-1"
+            onClick={event => {
+              const link = (event.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
+              if (!link) return;
+              event.preventDefault();
+              if (link.dataset.note) onPullRef({kind:"note",id:link.dataset.note}, "助手对话");
+              else onExpandChat();
+            }}
+            dangerouslySetInnerHTML={{__html:renderMarkdown(cue)}} />
+            : <span className="min-w-0 flex-1 break-words">{cue}</span>}
           <button
             type="button"
-            onClick={onClearCue}
+            onClick={() => { if (isReply) dismissed.current = true; onClearCue(); }}
             className="shrink-0 px-1.5 py-0.5 text-xs text-white/60 hover:text-white"
           >
             收起

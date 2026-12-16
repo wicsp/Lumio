@@ -1,3 +1,4 @@
+import { renderMarkdown } from "../utils/markdown.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReadingCommand, ReadingReceipt } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
@@ -92,13 +93,13 @@ export function ReadingShelf({ session, desk, sources, compact, revision, open, 
         </p>)}
         {row.workers && <p>汇总 · {row.status === "queued" ? "等待精读交付" : labels[row.status]}</p>}
         {row.error && <p>{row.error}</p>}
-        {selected?.job === row.job && <div className="mt-2 leading-relaxed whitespace-pre-wrap break-words">
+        {selected?.job === row.job && <div className="mt-2 leading-relaxed break-words">
           <div className="text-[10px] opacity-60">{row.job}</div>
           {row.follows && <div className="text-[10px] opacity-60">补充自 {row.follows}</div>}
           {selected.report && selected.workers?.length === 2 && <h4 className="mt-3 font-semibold">跨篇分析</h4>}
-          {selected.error || selected.report?.answer}
+          {selected.error || (selected.report && <div className="pd-markdown" dangerouslySetInnerHTML={{__html:renderMarkdown(selected.report.answer)}} />)}
           {selected.workers?.length === 2 && selected.workers.map((w,i) => w.report && <details className="mt-3" key={w.job} open>
-            <summary className="font-semibold cursor-pointer">精读 [{i+1}] · {w.runtime}</summary>{w.report.answer}
+            <summary className="font-semibold cursor-pointer">精读 [{i+1}] · {w.runtime}</summary><div className="pd-markdown" dangerouslySetInnerHTML={{__html:renderMarkdown(w.report.answer)}} />
           </details>)}
           {selected.report?.evidence.map((e,i) => <blockquote key={i} className="mt-2 pl-2 border-l-2 border-[var(--pd-edge)]">
             <button type="button" className="underline" onClick={() => open(e.source)}>原文 [{row.sources.indexOf(e.source)+1}] ↗</button> {e.quote}

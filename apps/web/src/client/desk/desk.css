@@ -404,6 +404,32 @@
 .pd-markdown p { margin: 0 0 0.9em; }
 .pd-markdown ul, .pd-markdown ol { margin: 0.6em 0 0.9em; padding-left: 1.4em; }
 .pd-markdown li { margin: 0.25em 0; }
+.pd-markdown ol { list-style: decimal; }
+.pd-markdown ul { list-style: disc; }
+.pd-markdown li > :is(ol,ul) { margin-block: 4px 12px; }
+.pd-markdown li > ul { list-style: circle; }
+
+.pd-chat-scroll {
+  container-type: size;
+  overflow-anchor: none;
+  height: calc(100% - min(40%, var(--pd-chat-foot, 100px)));
+}
+.pd-chat-bar {
+  position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px;
+  background: var(--pd-chat); padding: calc(48px + env(safe-area-inset-top)) 24px 12px;
+}
+.pd-chat-bar h1 { flex: 1; margin: 0; font: 600 18px/24px var(--pd-sans); }
+.pd-chat-bar button { color: var(--pd-accent); padding: 4px; font-size: 14px; }
+.pd-chat-bar button:hover { text-decoration: underline; }
+.pd-pane.reference .pd-chat-scroll > .pd-front { padding: 12px 24px 24px; }
+.pd-current-turn { min-height: calc(100cqh - 124px - env(safe-area-inset-top)); }
+.pd-chat-scroll .pd-markdown { font-size: 16px; line-height: 1.7; }
+.pd-markdown.pd-chat-preview {
+  max-height: min(22dvh, 156px); overflow: auto; color: inherit; font: 400 14px/1.6 var(--pd-sans);
+}
+.pd-chat-preview :is(a, h1, h2, h3, h4, strong, blockquote) { color: inherit; }
+.pd-chat-preview :is(h1, h2, h3) { font-size: 16px; }
+.pd-chat-preview :is(pre,code) { background: rgba(255,255,255,0.1); color: inherit; }
 .pd-markdown blockquote {
   margin: 0.9em 0;
   padding: 0.45em 0.95em;
