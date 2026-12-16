@@ -484,16 +484,22 @@ export class Readings {
       live();
       signal.throwIfAborted();
       failure = msg("reading.model");
-      const answer = await this.complete(
-        row,
-        reports.length
-          ? mergeRequest(reports, item.question)
-          : [
-              { role: "system", content: system },
-              { role: "user", content: JSON.stringify({ question: item.question, sources: docs }) },
-            ],
-        signal,
-      );
+      const comparison = mergeRequest(reports, item.question);
+      let answer: string;
+      if (!reports.length) {
+        answer = await this.complete(
+          row,
+          [
+            { role: "system", content: system },
+            { role: "user", content: JSON.stringify({ question: item.question, sources: docs }) },
+          ],
+          signal,
+        );
+      } else if (reports.length === 1) {
+        answer = reports[0]!.answer;
+      } else {
+        answer = comparison ? await this.complete(row, comparison, signal) : msg("reading.no_comparison");
+      }
       failure = msg("reading.evidence");
       const report = checkedReport(
         reports.length
@@ -552,8 +558,10 @@ export class Readings {
           await this.verified(row, item, false);
           if (!this.row(row.job) || !this.m.resources.conversationSource(owner, row.turn)) throw missing();
           for (const part of this.parts(row.job)) {
-            if (part.report && item.workers?.[part.slot]?.status === "done")
-              item.workers[part.slot]!.report = ReadingReport.parse(JSON.parse(part.report));
+            if (part.report && item.workers?.[part.slot]?.status === "done") {
+              const { answer, evidence } = ReadingReport.parse(JSON.parse(part.report));
+              item.workers[part.slot]!.report = { answer, evidence };
+            }
           }
           return { ...item, status, report: ReadingReport.parse(JSON.parse(row.report)) };
         } catch {

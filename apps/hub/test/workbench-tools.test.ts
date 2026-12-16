@@ -1,3 +1,4 @@
+import { mergeRequest, passages } from "../src/reading-evidence.ts";
 import { Jobs } from "../src/jobs.ts";
 import { checkedReport } from "../src/readings.ts";
 import { ReadingWork, type ReadingAPI, ReadingList, ReadingReceipt } from "@lumio/schema";
@@ -164,6 +165,17 @@ test("background reading is scoped, versioned and delivered only on a matching J
   } finally { await f.close(); }
 });
 
+test("comparison requires separate qualitative notes and citations keep continuous spans", () => {
+  const original = ("A measured observation.\n").repeat(44);
+  const pieces = passages(original);
+  expect(pieces.length).toBeGreaterThan(1);
+  expect(pieces.every(s=>s.endsWith(".") && s.length<=350)).toBe(true);
+  expect(pieces.join(" ")).toBe(original.replace(/\s+/g," ").trim());
+  const study = { answer:"200 authors", evidence:[{source:publicRef.id,quote:"A measured observation."}] };
+  expect(mergeRequest([study,{...study,basis:"different population"}],"Question")).toBeUndefined();
+  expect(mergeRequest([{...study,basis:"controlled"}],"Question")).toBeUndefined();
+});
+
 test("parallel reading gates synthesis, pins routes and rechecks shared originals", async () => {
   const args = {sources:[publicRef.id,missingRef.id],question:"Compare both",targets:[] as string[]};
   let requested = false;
@@ -203,10 +215,13 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
       const text = input.messages.at(-1)!.content;
       if (calls===1) {
         expect(text).not.toContain("Synthetic B");
-        return {content:JSON.stringify({answer:"one",citations:[1]}),tool_calls:[]};
+        return {content:JSON.stringify({answer:"200 total, 2 selected",basis:"synthetic controlled cohort",citations:[1]}),tool_calls:[]};
       }
-      expect(text).toContain("Synthetic A");
-      expect(text).toContain("Synthetic B");
+      expect(text).toContain("synthetic controlled cohort");
+      expect(text).toContain("independent comparison");
+      expect(text).not.toContain("200");
+      expect(text).not.toContain("Synthetic A");
+      expect(text).not.toContain("Synthetic B");
       return {content:"Both [1] and [2]",tool_calls:[]};
     });
     const targets = readings.available(owner);
@@ -233,7 +248,7 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
     expect((await invoke(b!.job,remote.token)).ok).toBe(false);
     expect((await invoke(a!.job,local.token)).ok).toBe(true);
     finish(a!.job,local.actor.id);
-    const answer = JSON.stringify({answer:"two",citations:[1]});
+    const answer = JSON.stringify({answer:"two",basis:"independent comparison",citations:[1]});
     expect((await invoke(b!.job,remote.token,answer)).ok).toBe(true);
     expect(eligible()).toBe(false);
     finish(b!.job,remote.actor.id);
@@ -244,6 +259,8 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
     const final = await readings.get(owner,item.job);
     expect(final.report?.evidence.map(e=>e.source)).toEqual(args.sources);
     expect(final.workers?.[1]?.report?.answer).toBe("two");
+    expect(final.workers?.[0]?.report?.answer).toBe("200 total, 2 selected");
+    expect(final.workers?.[0]?.report?.basis).toBeUndefined();
     first = "A changed at the same path.";
     expect((await readings.get(owner,item.job)).status).toBe("unavailable");
     const second = await start();

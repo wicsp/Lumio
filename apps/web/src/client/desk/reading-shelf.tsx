@@ -65,9 +65,10 @@ export function ReadingShelf({ session, desk, sources, compact, revision, open, 
         {selected?.job === row.job && <div className="mt-2 leading-relaxed whitespace-pre-wrap break-words">
           <div className="text-[10px] opacity-60">{row.job}</div>
           {row.follows && <div className="text-[10px] opacity-60">补充自 {row.follows}</div>}
+          {selected.report && selected.workers?.length === 2 && <h4 className="mt-3 font-semibold">跨篇分析</h4>}
           {selected.error || selected.report?.answer}
-          {selected.workers?.map((w,i) => w.report && <details key={w.job}>
-            <summary>精读 [{i+1}] · {w.runtime}</summary>{w.report.answer}
+          {selected.workers?.length === 2 && selected.workers.map((w,i) => w.report && <details className="mt-3" key={w.job} open>
+            <summary className="font-semibold cursor-pointer">精读 [{i+1}] · {w.runtime}</summary>{w.report.answer}
           </details>)}
           {selected.report?.evidence.map((e,i) => <blockquote key={i} className="mt-2 pl-2 border-l-2 border-[var(--pd-edge)]">
             <button type="button" className="underline" onClick={() => open(e.source)}>原文 [{row.sources.indexOf(e.source)+1}] ↗</button> {e.quote}

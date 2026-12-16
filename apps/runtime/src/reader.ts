@@ -142,9 +142,10 @@ export async function runReader(
       outputSchema: {
         type: "object",
         additionalProperties: false,
-        required: ["answer", "citations"],
+        required: ["answer", "basis", "citations"],
         properties: {
           answer: { type: "string" },
+          basis: { type: "string" },
           citations: { type: "array", items: { type: "integer" } },
         },
       },
