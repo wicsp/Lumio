@@ -6,7 +6,7 @@ import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lu
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
 import { Collection, CollectionSubmit } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
-import {AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
+import {ForegroundBinding,ForegroundUpdate,AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
 import { WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, TopicCommand, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
@@ -146,6 +146,10 @@ export function createClient(options: { url: string; token?: string; language?: 
     },
     aiConfiguration(){return request("/v2/ai/config",{},AIConfiguration);},
     /** ADR 0083：账号级默认助手 Profile，存在 Hub。 */
+    foreground() { return request("/v2/ai/foreground", {}, ForegroundBinding); },
+    setForeground(input: ForegroundUpdate) {
+      return request("/v2/ai/foreground", {}, ForegroundBinding, validate(ForegroundUpdate, input), "PUT");
+    },
     assistantDefault() { return request("/v2/ai/assistant-binding", {}, AssistantDefaultBinding.nullable()); },
     setAssistantDefault(input: AssistantDefaultBindingUpdate) {
       return request("/v2/ai/assistant-binding", {}, AssistantDefaultBinding.nullable(), validate(AssistantDefaultBindingUpdate, input), "PUT");

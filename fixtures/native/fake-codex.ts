@@ -19,6 +19,7 @@ try {
 catch {
     saved = { calls: 0, thread: "fixture-thread", recall: "SYNTHETIC" };
 }
+let foreground = false;
 let pending: {
     turn: string;
     text: string;
@@ -98,6 +99,7 @@ createInterface({ input: process.stdin }).on("line", line => {
                 break;
             case "thread/start":
             case "thread/resume":
+                foreground = p.config?.["features.shell_tool"] === false;
                 if ((await readFile(join(home, "config.toml"), "utf8")).includes('"ephemeral"') && !authorized) {
                     send({ id: m.id, error: { code: -32000, message: "Synthetic authorization required" } });
                     break;
@@ -105,7 +107,7 @@ createInterface({ input: process.stdin }).on("line", line => {
                 reply({ ...policy, thread: { id: saved.thread, status: { type: "idle" } } });
                 break;
             case "mcpServerStatus/list":
-                reply({ data: [{ name: "lumio", tools: Object.fromEntries(CAPABILITIES.map(c => [toolName(c.name), {}])) }], nextCursor: null });
+                reply({ data: [{ name: "lumio", tools: Object.fromEntries((foreground ? ["tools__list","tools__invoke","skill__load","history__recall"] : CAPABILITIES.map(c => toolName(c.name))).map(name => [name, {}])) }], nextCursor: null });
                 break;
             case "thread/turns/list":
                 reply({ data: [], nextCursor: null });
@@ -124,6 +126,7 @@ createInterface({ input: process.stdin }).on("line", line => {
                 break;
             case "turn/start": {
                 const input = p.input[0].text as string;
+                if (foreground && !input.startsWith("<lumio_external_context>")) throw new Error("missing per-turn context");
                 const turn = `fixture-turn-${++serial}`;
                 saved.calls++;
                 await writeFile(path, JSON.stringify(saved));

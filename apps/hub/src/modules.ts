@@ -288,6 +288,7 @@ export class BusinessModules {
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+      foreground: owner => this.native.target(owner),
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
         run: this.native.run,

@@ -98,7 +98,25 @@ export class WorkbenchAssistant extends AssistantService {
       native: native && {
         ...native,
         cancel: undefined,
-        run: input => native.run(input, this.scope.getStore()?.workbench?.event),
+        run: input => {
+          // MCP calls arrive on different HTTP requests. Restore only this turn's
+          // validated scope, including UI receipts and returned search cards.
+          const chat = scope.getStore();
+          const work = chat?.workbench;
+          if (input.foreground && chat && work) {
+            const returned = new Map<string, string>();
+            work.returnedTools = returned;
+            input.foreground.tools = input.foreground.tools.map(tool => ({
+              ...tool,
+              execute: (args, ctx) => scope.run(chat, async () => {
+                const result = await tool.execute(args, ctx);
+                returned.set(ctx.request, JSON.stringify(result ?? null));
+                return result;
+              }),
+            }));
+          }
+          return native.run(input, work?.event);
+        },
       },
     });
   }

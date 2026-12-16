@@ -1,0 +1,62 @@
+import { useEffect, useState } from "react";
+import type { AIConfiguration, ForegroundBinding } from "@lumio/schema";
+import { errorText, type Session } from "../api.ts";
+import { newRequestId } from "../commands.ts";
+import { lang } from "../i18n.ts";
+
+/** The Hub is authoritative. A pending preflight never changes the active selection. */
+export function ForegroundPicker({ session }: { session: Session }) {
+  const { client } = session;
+  const [data, setData] = useState<{ config: AIConfiguration; binding: ForegroundBinding }>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const zh = lang() === "zh";
+  const label = zh ? "主助手" : "Main assistant";
+  useEffect(() => {
+    let mounted = true;
+    void Promise.all([client.aiConfiguration(), client.foreground()]).then(([config, binding]) => {
+      if (mounted) setData({ config, binding });
+    }).catch(cause => { if (mounted) setError(errorText(cause)); });
+    return () => { mounted = false; };
+  }, [client]);
+  if (!data) return <div role="status" className="text-xs">{error || label + "…"}</div>;
+  const { binding, config } = data;
+  const profiles = config.profiles.filter(p => p.engine === "lumio" || p.engine === "codex");
+  const active = profiles.find(p => p.id === binding.effective);
+  const host = (id: string) => config.connections.find(c => c.id === id)?.host ?? "—";
+  const status = { default: "沿用默认", ready: "就绪", offline: "离线", unavailable: "需要重新检查", unknown: "结果待核实", running: "运行中" };
+  const save = async (id: string) => {
+    setPending(true);
+    setError("");
+    try {
+      const next = await client.setForeground({ request_id: newRequestId("foreground"), profile: id || null, expected_revision: binding.revision });
+      setData({ config, binding: next });
+    } catch (cause) {
+      setError(errorText(cause));
+      const current = await client.foreground().catch(() => undefined);
+      if (current) setData({ config, binding: current });
+    } finally { setPending(false); }
+  };
+  return <div className="space-y-1.5 text-xs">
+    <label className="block">{label}
+      <select aria-label={label} value={binding.profile ?? ""} disabled={pending}
+        onChange={e => void save(e.target.value)}
+        className="mt-1.5 w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2 py-1.5">
+        <option value="">{zh ? "沿用默认 API" : "Default API"}</option>
+        {profiles.map(p => <option key={p.id} value={p.id}>{p.name} · {host(p.connection)}</option>)}
+      </select>
+    </label>
+    <p role="status" className="text-[var(--pd-ink-2)]">
+      {pending ? (zh ? "正在检查设备、账号和工具…" : "Checking runtime, account and tools…")
+        : [active?.name, zh ? status[binding.state] : binding.state].filter(Boolean).join(" · ")}
+    </p>
+    <p className="text-[11px] text-[var(--pd-ink-3)]">{zh
+      ? "仅影响主对话。选择 Codex 后，聊天和相关资料会经所选设备发送给 OpenAI。"
+      : "Main chat only. Codex sends chat and relevant context to OpenAI via the selected device."}</p>
+    {binding.profile && active?.engine === "codex" && <button type="button" disabled={pending}
+      className="underline" onClick={() => void save(binding.profile!)}>
+      {zh ? "重新检查并新建执行会话" : "Recheck and start a fresh session"}
+    </button>}
+    {error && <p role="alert" className="text-[var(--pd-crimson)]">{error}</p>}
+  </div>;
+}

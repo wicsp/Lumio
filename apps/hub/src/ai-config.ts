@@ -179,7 +179,7 @@ export class AIConfigurationService {
       }
       const inUse = kind === "connection"
         ? this.store.profiles(owner).some(profile => profile.connection === id)
-        : this.knowledgeProfileInUse?.(id) || this.store.sessions(owner).some(session => session.profile.id === id && session.view.state !== "closed");
+        : !!this.store.db.query("SELECT 1 FROM assistant_foreground WHERE profile=?").get(id) || this.knowledgeProfileInUse?.(id) || this.store.sessions(owner).some(session => session.profile.id === id && session.view.state !== "closed");
       if (inUse) throw new HubError("CONFLICT", { key: kind === "connection" ? "ai.connection_in_use" : "ai.profile_in_use", args: [] });
       return value;
     };

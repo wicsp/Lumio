@@ -102,7 +102,7 @@ async function fixture(options: {
             reader.releaseLock();
         } })();
         await post({ type: "hello", protocol: 1, instance: "synthetic-runtime-instance", version: "1", isolation: "macos-seatbelt",
-            ...(accounts ? { connection_auth: true } : {}), ...(options.connectionUsage ? { connection_usage: true } : {}) });
+            ...(accounts ? { connection_auth: true, foreground: true } : {}), ...(options.connectionUsage ? { connection_usage: true } : {}) });
         await until(() => client.aiRuntimes(), r => r.some(v => v.online));
     };
     await connect();
@@ -111,6 +111,24 @@ async function fixture(options: {
     const close = async () => { await manager.stop(); await accounts?.stop(); channel = undefined; abort?.abort(); await reading; await hub.stop(); store.close(); await rm(root, { recursive: true, force: true }); };
     return { root, local, hub, client, profile, connection, create, close, store, manager, accounts, url, owner, connect };
 }
+test("foreground: full Hub and Runtime channel delivers dynamic context twice and switches back without losing messages", async () => {
+    const f = await fixture({ connectionAuth: true, codexVersion: "0.177.1" });
+    try {
+        const main = await f.client.assistantMain(crypto.randomUUID());
+        await f.client.nativeConnectionAction(f.connection.id, { request_id: crypto.randomUUID(), action: "login" });
+        await until(() => f.client.nativeConnection(f.connection.id), v => v.state === "ready");
+        const current = await f.client.foreground();
+        const binding = await f.client.setForeground({ request_id: crypto.randomUUID(), expected_revision: current.revision, profile: f.profile.id });
+        expect(binding.state).toBe("ready");
+        const chat = (message: string) => f.client.assistantChat({request_id:crypto.randomUUID(),conversation:main.conversation,message});
+        expect((await chat("REMEMBER FIRST_PAPER")).turn.status).toBe("done");
+        expect((await chat("RECALL")).messages.at(-1)?.content).toBe("FIRST_PAPER");
+        const cleared = await f.client.setForeground({request_id:crypto.randomUUID(),expected_revision:binding.revision,profile:null});
+        expect(cleared.state).toBe("default");
+        expect((await f.client.assistantMain(crypto.randomUUID())).conversation).toBe(main.conversation);
+    } finally { await f.close(); }
+}, 25000);
+
 test.each(["0.166.0", "0.169.0", "0.177.1"])("Codex %s quota is negotiated, read without a chat and cleared at logout", async codexVersion => {
     const f = await fixture({ connectionAuth: true, connectionUsage: true, codexVersion });
     try {
@@ -217,7 +235,7 @@ test.skipIf(process.env.LUMIO_NATIVE_LIVE !== "1")("official Codex: protected en
     const f = await fixture({ official: true });
     try {
         const s = await f.create();
-        expect(s.view.version).toBe("codex-cli 0.166.0");
+        expect(["codex-cli 0.166.0", "codex-cli 0.177.1"]).toContain(s.view.version ?? "");
         const first = await f.client.assistantChat({ request_id: "live-synthetic-native-first-1234", conversation: s.conversation, message: "Remember the synthetic codeword SYNTHETIC_NATIVE. Reply only ACK. Do not use tools." });
         expect(first.turn.status).toBe("done");
         await f.manager.disconnect();

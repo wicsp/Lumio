@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AssistantModel, AssistantTool } from "@lumio/assistant";
 import { newId } from "@lumio/foundation";
 import {
-  AIConnection, AIProfile, ApiError, AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantEvent,
+  ForegroundBinding, ForegroundUpdate, AIConnection, AIProfile, ApiError, AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantEvent,
   CAPABILITIES, NativeMCPRequest, NativeMCPResult, NativeRuntimeCommand, NativeRuntimeMessage, ResourceRef, ResourceSummary,
   AssistantEvaluation, WorkbenchReceipt, WORKBENCH_TOOLS, WorkCommandResult, WorkbenchSearchResult, toolName,
   type AssistantModelRequest, type AssistantModelResponse,
@@ -286,6 +286,104 @@ test("model reload and conversation deletion reach the main chat", async () => {
     expect(deleted.status).toBe(200);
     expect((await stream(await chat)).at(-1)?.type).toBe("error");
     expect(f.hub.modules.assistantMain.mainConversation(f.owner.actor.id)).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+test("a foreground execution segment hands off the existing main, its focus, tools and receipts without changing the API default", async () => {
+  const seen: AssistantModelRequest[] = [];
+  const f = await fixture({ async complete(input) { seen.push(input); return done; } });
+  try {
+    const owner = f.owner.actor.id;
+    const conversation = f.seed();
+    const api = await stream(await f.chat(conversation, { message: "Compare forget and retain." }));
+    expect(api.at(-1)?.type).toBe("result");
+    const runtime = f.credential("server", "runtime");
+    f.hub.store.registerRuntime(runtime.actor.id, {
+      protocol_version: 2, name: "server", engines: [{ name: "codex", version: "0.177.1", sandbox: "os" }], tags: [], max_concurrent: 1,
+    }, new Date());
+    const native = f.hub.modules.native;
+    const tokens = new Map<string, string>();
+    const send = (packet: unknown) => native.channelMessage(channel, JSON.stringify(NativeRuntimeMessage.parse(packet)));
+    type Turn = Extract<NativeRuntimeCommand, { type: "turn" }>;
+    let next = Promise.withResolvers<Turn>();
+    const sequences = new Map<string, number>();
+    const event = (session: string, event: object, turn?: string) => {
+      const sequence = (sequences.get(session) ?? 0) + 1;
+      sequences.set(session, sequence);
+      send({ type: "event", session, sequence, event, turn });
+    };
+    const channel = {
+      id: randomUUID(), data: { runtime: runtime.actor.id }, close() {}, terminate() {},
+      send(raw: string) {
+        const p = NativeRuntimeCommand.parse(JSON.parse(raw));
+        if (p.type === "connection_auth") {
+          const { command, connection, owner } = p;
+          queueMicrotask(() => send({ type: "connection_auth", command, connection, owner, view: {
+            state: "ready", binding: { account: "a".repeat(64), generation: 1 }, models: [],
+          } }));
+        }
+        if (p.type === "open") {
+          tokens.set(p.session.id, p.mcp_token);
+          event(p.session.id, { type: "state", view: { state: "ready", default_model: "pilot", models: [{id:"pilot", efforts:[]}] } });
+        }
+        if (p.type === "turn") next.resolve(p);
+      },
+    };
+    native.channelOpen(channel);
+    const hello = { type: "hello", protocol: 1, instance: "synthetic", version: "1", isolation: "macos-seatbelt", connection_auth: true };
+    send(hello);
+    const connection = AIConnection.parse(await (await f.api("/v2/ai/connections", { name: "Mac", kind: "codex-account", host: "server" })).json());
+    const profile = AIProfile.parse(await (await f.api("/v2/ai/profiles", { name: "Mac", connection: connection.id,
+      engine: "codex", model: "default" })).json());
+    const update = ForegroundUpdate.parse({ request_id: randomUUID(), profile: profile.id, expected_revision: 0 });
+    await expect(native.setForeground(owner, update)).rejects.toThrow();
+    send({ ...hello, foreground: true });
+    const binding = ForegroundBinding.parse(await native.setForeground(owner, update));
+    expect(await native.setForeground(owner, update)).toEqual(binding);
+    expect(binding.state).toBe("ready");
+    expect(f.hub.modules.assistantMain.mainConversation(owner)).toBe(conversation);
+    expect(f.hub.modules.ai.defaultAssistantProfile(owner)).toBeUndefined();
+    const id = binding.session!;
+    const mcp = (tool: string, args: object, request_id = randomUUID()) =>
+      f.api("/v2/native-mcp/" + id + "/call", { request_id, tool, args }, tokens.get(id)!);
+    const first = f.chat(conversation, { message: "Look at this paper.", focus: { primary: publicRef, selected: [] }, workbench_receipts: true }).then(stream);
+    const get = () => Promise.race([next.promise, first.then(events => { throw new Error(JSON.stringify(events.at(-1))); })]);
+    const packet = await get();
+    expect(packet.context).toContain(publicRef.id);
+    expect(packet.message).toBe("Look at this paper.");
+    expect(packet.context).not.toContain(packet.message);
+    expect(packet.session).toBe(id);
+    const specs = await (await f.api("/v2/native-mcp/" + id + "/tools", undefined, tokens.get(id)!)).json() as {tools:{name:string}[]};
+    expect(specs.tools.map(t => t.name).sort()).toEqual(["history__recall","skill__load","tools__invoke","tools__list"]);
+    const skill = await mcp("skill__load", { skill: "read" });
+    expect(await skill.text()).toContain("capture__import_link");
+    const recall = await mcp("history__recall", { query: "retain" });
+    expect(await recall.text()).toContain("Compare forget");
+    const req = randomUUID(), args = { name: toolName("ui.highlight"), args: { refs: [publicRef] } };
+    const result = await (await mcp("tools__invoke", args, req)).text();
+    expect(await (await mcp("tools__invoke", args, req)).text()).toBe(result);
+    expect((await mcp("tools__invoke", {name:"personal__calendar",args:{}})).ok).toBe(false);
+    event(id, { type:"complete", status:"done", text:"First native answer" }, packet.turn);
+    const events = await first;
+    expect(events.filter(e => e.type === "ui")).toHaveLength(1);
+    expect((await mcp("skill__load", { skill: "read" })).ok).toBe(false);
+    next = Promise.withResolvers<Turn>();
+    const second = f.chat(conversation, { message: "Second lookup" }).then(stream);
+    const packet2 = await next.promise;
+    expect(packet2.session).toBe(id);
+    expect(packet2.context).not.toBe(packet.context);
+    event(id, {type:"complete",status:"done",text:"Second native answer"}, packet2.turn);
+    await second;
+    await native.setForeground(owner,{request_id:randomUUID(),expected_revision:1,profile:null});
+    await stream(await f.chat(conversation,{message:"What did we just decide?"}));
+    expect(JSON.stringify(seen.at(-1))).toContain("Second native answer");
+    const again = await native.setForeground(owner,{...update,request_id:randomUUID(),expected_revision:2});
+    expect(again.session).not.toBe(id);
+    expect(native.foreground(owner).revision).toBe(3);
+    native.channelClose(channel);
+    expect(native.foreground(owner).state).toBe("offline");
+    expect((await stream(await f.chat(conversation))).at(-1)?.type).toBe("error");
+    expect(seen.length).toBe(2);
   } finally { await f.close(); }
 });
 

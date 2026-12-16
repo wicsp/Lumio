@@ -230,7 +230,7 @@ export class NativeManager {
         stderr: "ignore",
       });
       version = (await new Response(probe.stdout).text()).trim();
-      if ((await probe.exited) !== 0 || version !== "codex-cli 0.166.0") {
+      if ((await probe.exited) !== 0 || !["codex-cli 0.166.0", "codex-cli 0.177.1"].includes(version)) {
         await this.closeProcess(id);
         throw new NativeError("native.version_unsupported");
       }
@@ -295,8 +295,15 @@ export class NativeManager {
       sandbox: "workspace-write",
       approvalPolicy: "on-request",
       approvalsReviewer: "user",
-      developerInstructions: CONTROL,
+      developerInstructions: CONTROL + (r.session.capabilities.includes("skill__load")
+        ? " You are Lumio, a personal research assistant. Use the lumio MCP tools exclusively for workbench actions. Use skill__load, tools__list and tools__invoke. Use the latest Lumio context for the current page. Never use shell or filesystem tools. Reply in the user's language."
+        : ""),
       config: {
+        ...(r.session.capabilities.includes("skill__load") && {
+          "features.shell_tool": false,
+          "features.unified_exec": false,
+          "features.mcp_lazy_stdio_startup": false,
+        }),
         "features.apps": false,
         "apps._default.enabled": false,
         "features.plugins": false,
@@ -315,6 +322,8 @@ export class NativeManager {
             command: mcp.command,
             args: mcp.args,
             enabled: true,
+            // This server exposes only the turn-scoped, Hub-authorized tools.
+            ...(r.session.capabilities.includes("skill__load") && { default_tools_approval_mode: "approve" }),
             startup_timeout_sec: 20,
             env: { LUMIO_NATIVE_MCP_TOKEN: r.token, LUMIO_NATIVE_MCP_URL: `${r.hub}/v2/native-mcp/${id}` },
           },
@@ -454,7 +463,7 @@ export class NativeManager {
         input: [
           {
             type: "text",
-            text: `${!r.initialized && v.context ? `<lumio_external_context>\n${v.context}\n</lumio_external_context>\n\n` : ""}${v.message}`,
+            text: `${(!r.initialized || r.session.capabilities.includes("skill__load")) && v.context ? `<lumio_external_context>\n${v.context}\n</lumio_external_context>\n\n` : ""}${v.message}`,
           },
         ],
       });
@@ -467,7 +476,7 @@ export class NativeManager {
     }
   }
   private approval(id: string, c: Client, method: string, request: string | number, p: Wire) {
-    if (!c.turn) {
+    if (!c.turn || this.record(id).session.capabilities.includes("skill__load")) {
       c.rpc.answer(
         request,
         method === "mcpServer/elicitation/request" ? { action: "decline" } : { decision: "decline" },
