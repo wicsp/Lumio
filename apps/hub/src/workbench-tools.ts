@@ -200,7 +200,9 @@ export class WorkbenchTools {
     }
     const acknowledgment = Promise.withResolvers<WorkbenchPresentation | undefined>();
     this.waiting.set(tool, acknowledgment.resolve);
-    const deadline = setTimeout(() => acknowledgment.resolve(undefined), 350);
+    // A desk placement can require a document fetch and a layout transition before the
+    // browser can truthfully confirm visibility. Keep other UI operations responsive.
+    const deadline = setTimeout(() => acknowledgment.resolve(undefined), action.action === "desk_place" ? 2500 : 350);
     try {
       emit(event);
       const outcome = await acknowledgment.promise;
