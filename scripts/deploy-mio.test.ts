@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exportCommit, fetchMioMain, mioActivation, mioSsh, mioUpdatePlatforms } from "./deploy-mio.ts";
+import { exportCommit, fetchMioMain, mioActivation, mioPeakKiB, mioSsh, mioUpdatePlatforms } from "./deploy-mio.ts";
 
 test("Mio deployment uses the configured alias, pinned host keys and no agent forwarding", () => {
   expect(mioSsh()).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -54,6 +54,21 @@ test("a pinned Mio deployment identifies branch movement between approval and bu
     expect(fetchMioMain(checkout)).toBe(current);
   } finally {
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("Mio budgets the largest live set and retires only staged copies before each new phase", () => {
+  expect(mioPeakKiB(500, 200, 100)).toBe(800);
+  expect(mioPeakKiB(100, 500, 200)).toBe(1200);
+  expect(mioPeakKiB(100, 200, 500)).toBe(1200);
+  const script = mioActivation("1.0.0", "0".repeat(64), 1200);
+  const steps = ['tar -xzf', 'rm -f -- "$stage/deploy.tar.gz"', 'nix-store --add-fixed', 'test -x "$binary"',
+    'rm -f -- "$stage/lumio"', 'hub backup business', 'hub backup verify', 'cp -a "$stage/updates'];
+  let prior = -1;
+  for (const step of steps) {
+    const index = script.indexOf(step);
+    expect(index).toBeGreaterThan(prior);
+    prior = index;
   }
 });
 

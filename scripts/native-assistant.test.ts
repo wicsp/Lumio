@@ -120,10 +120,15 @@ test("foreground: full Hub and Runtime channel delivers dynamic context twice an
         const current = await f.client.foreground();
         const binding = await f.client.setForeground({ request_id: crypto.randomUUID(), expected_revision: current.revision, profile: f.profile.id });
         expect(binding.state).toBe("ready");
+        // Lose the preflight process before sending the first real message.
+        await f.client.nativeAction(binding.session!, { action: "idle" });
+        await until(() => f.client.nativeSession(binding.session!), s => s.view.state === "offline");
         const chat = (message: string) => f.client.assistantChat({request_id:crypto.randomUUID(),conversation:main.conversation,message});
         const first = await chat("REMEMBER FIRST_PAPER");
         expect(first.turn.status).toBe("done");
         expect(first.messages.at(-1)?.content).toBe("SYNTHETIC_OK");
+        await f.client.nativeAction(binding.session!, { action: "idle" });
+        await until(() => f.client.nativeSession(binding.session!), s => s.view.state === "offline");
         expect((await chat("RECALL")).messages.at(-1)?.content).toBe("FIRST_PAPER");
         const request_id = crypto.randomUUID();
         const pending = (async () => {

@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSigningKey, managedPlatforms, publishBuildUpdates } from "./build-updates.ts";
@@ -56,6 +56,13 @@ export function fetchMioMain(directory: string, expected?: string): string {
   return current;
 }
 
+// KiB in use at each stage, excluding the business backup and reserve
+// which deploy-mio.sh adds separately. Release the upload before importing
+// into Nix, then release the extracted binary before copying updates.
+export function mioPeakKiB(upload: number, binary: number, updates: number) {
+  return Math.max(upload + binary + updates, 2 * binary + updates, binary + 2 * updates);
+}
+
 // Pass trusted script text as one shell argument, leaving stdin for the bundle.
 export function mioActivation(version: string, digest: string, peakKiB: number) {
   const script = readFileSync(join(import.meta.dir, "deploy-mio.sh"), "utf8");
@@ -102,9 +109,11 @@ export async function deployMio(desktop: boolean, expectedMain?: string) {
     const bundle = join(work, "deploy.tar.gz");
     run(["tar", "-czf", bundle, "-C", work, "lumio", "updates"]);
     const digest = run(["shasum", "-a", "256", bundle]).split(/\s+/, 1)[0]!;
-    // Reserve upload, extracted and installed copies. The update archives are
-    // already compressed and each set fits inside the bundle plus headroom.
-    const peakKiB = Math.ceil((3 * statSync(bundle).size + 2 * statSync(candidate).size) / 1024);
+    const kib = (path: string) => 4 * Math.max(1, Math.ceil(statSync(path).size / 4096));
+    const updates = join(work, "updates");
+    const updateKiB = readdirSync(updates, { recursive: true })
+      .reduce((total, path) => total + kib(join(updates, path.toString())), kib(updates));
+    const peakKiB = mioPeakKiB(kib(bundle), kib(candidate), updateKiB);
     console.log(run([...ssh, mioActivation(version, digest, peakKiB)], { stdin: Bun.file(bundle) }));
     if (desktop) {
       const result = Bun.spawnSync([process.execPath, "run", "desktop:build", "--install"], { cwd: build, stdout: "inherit", stderr: "inherit" });
