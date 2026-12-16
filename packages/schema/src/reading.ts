@@ -1,27 +1,93 @@
 import { z } from "zod";
-import { idOf, Timestamp } from "./common.ts";
+import { idOf, Timestamp, RuntimeName } from "./common.ts";
+import { NativeAccountBinding } from "./ai.ts";
 import { JobStatus } from "./job.ts";
 
+const targetKey = z.string().regex(/^rd_[0-9a-f]{20}$/);
 export const ReadingSource = z.union([idOf("pap"), idOf("src")]);
 export const ReadingStart = z.strictObject({
-  sources: z.array(ReadingSource).min(1).max(2).refine(a => new Set(a).size === a.length),
+  sources: z
+    .array(ReadingSource)
+    .min(1)
+    .max(2)
+    .refine((a) => new Set(a).size === a.length),
+  targets: z.array(targetKey).min(1).max(2).optional(),
   follows: idOf("job").optional(),
   question: z.string().trim().min(1).max(1200),
 });
 export type ReadingStart = z.infer<typeof ReadingStart>;
-export const ReadingLookup = z.strictObject({ job: idOf("job").optional() });
+export const ReadingLookup = z.strictObject({ job: idOf("job").optional(), targets: z.literal(true).optional() });
 export const ReadingCancel = z.strictObject({ job: idOf("job") });
-export const ReadingInvocation = ReadingCancel.extend({ lease: z.string().min(16).max(128) });
+export const ReadingInvocation = ReadingCancel.extend({
+  lease: z.string().min(16).max(128),
+  output: z.string().min(1).max(24000).optional(),
+});
 export const ReadingAck = ReadingCancel.extend({ accepted: z.literal(true) });
 export const ReadingReport = z.strictObject({
   answer: z.string().trim().min(1).max(6000),
-  evidence: z.array(z.strictObject({ source: ReadingSource, quote: z.string().trim().min(8).max(350) })).min(1).max(6),
+  evidence: z
+    .array(z.strictObject({ source: ReadingSource, quote: z.string().trim().min(8).max(350) }))
+    .min(1)
+    .max(6),
 });
 export type ReadingReport = z.infer<typeof ReadingReport>;
+const method = z.enum(["hub-api", "codex", "runtime-api"]);
+export const ReadingTarget = z.strictObject({
+  key: targetKey,
+  runtime: RuntimeName,
+  method,
+  model: z.string(),
+  seen: Timestamp,
+  capacity: z.number().int().positive(),
+  busy: z.number().int().nonnegative(),
+  accountAvailable: z.boolean().optional(),
+  unavailable: z.string().optional(),
+});
+export type ReadingTarget = z.infer<typeof ReadingTarget>;
+export const ReadingWorker = z.strictObject({
+  source: ReadingSource,
+  job: idOf("job"),
+  runtime: RuntimeName,
+  method,
+  model: z.string(),
+  status: JobStatus,
+  report: ReadingReport.optional(),
+  error: z.string().optional(),
+});
+export type ReadingWorker = z.infer<typeof ReadingWorker>;
 export const ReadingReceipt = ReadingStart.extend({
-  job: idOf("job"), turn: idOf("turn"), created: Timestamp, desk: z.string().max(120).optional(),
+  job: idOf("job"),
+  turn: idOf("turn"),
+  created: Timestamp,
+  desk: z.string().max(120).optional(),
   status: z.union([JobStatus, z.literal("cancelling"), z.literal("unavailable")]),
-  runtime: z.string(), model: z.string(), report: ReadingReport.optional(), error: z.string().max(250).optional(),
+  runtime: z.string(),
+  model: z.string(),
+  report: ReadingReport.optional(),
+  error: z.string().max(250).optional(),
+  workers: z.array(ReadingWorker).min(1).max(2).optional(),
 });
 export type ReadingReceipt = z.infer<typeof ReadingReceipt>;
 export const ReadingList = z.array(ReadingReceipt);
+export const ReadingAPI = z.strictObject({
+  runtime: idOf("act"),
+  owner: idOf("act"),
+  model: z.string().min(1).max(128),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type ReadingAPI = z.infer<typeof ReadingAPI>;
+export const ReadingWork = ReadingCancel.extend({
+  system: z.string().max(2000),
+  input: z.string().max(320000),
+  model: z.string().min(1).max(256),
+  route: z.discriminatedUnion("method", [
+    z.strictObject({
+      method: z.literal("codex"),
+      owner: idOf("act"),
+      connection: idOf("aic"),
+      binding: NativeAccountBinding,
+    }),
+    z.strictObject({ method: z.literal("runtime-api"), fingerprint: ReadingAPI.shape.fingerprint }),
+  ]),
+});
+export type ReadingWork = z.infer<typeof ReadingWork>;

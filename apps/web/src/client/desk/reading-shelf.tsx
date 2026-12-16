@@ -57,11 +57,18 @@ export function ReadingShelf({ session, desk, sources, compact, revision, open, 
           }}>取消精读</button>}
           {row.status === "done" && <button type="button" onClick={() => void toggle(row)}>{selected?.job===row.job && selected.report ? "收起" : "查看报告"}</button>}
         </div>
+        {row.workers?.map((w,i) => <p className="mt-1" key={w.job}>
+          [{i+1}] {w.runtime} · {w.method} · {w.model} · {labels[w.status]}
+        </p>)}
+        {row.workers && <p>汇总 · {row.status === "queued" ? "等待精读交付" : labels[row.status]}</p>}
         {row.error && <p>{row.error}</p>}
         {selected?.job === row.job && <div className="mt-2 leading-relaxed whitespace-pre-wrap break-words">
           <div className="text-[10px] opacity-60">{row.job}</div>
           {row.follows && <div className="text-[10px] opacity-60">补充自 {row.follows}</div>}
           {selected.error || selected.report?.answer}
+          {selected.workers?.map((w,i) => w.report && <details key={w.job}>
+            <summary>精读 [{i+1}] · {w.runtime}</summary>{w.report.answer}
+          </details>)}
           {selected.report?.evidence.map((e,i) => <blockquote key={i} className="mt-2 pl-2 border-l-2 border-[var(--pd-edge)]">
             <button type="button" className="underline" onClick={() => open(e.source)}>原文 [{row.sources.indexOf(e.source)+1}] ↗</button> {e.quote}
           </blockquote>)}

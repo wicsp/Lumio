@@ -1,4 +1,5 @@
-import { ReadingInvocation, ReadingAck } from "@lumio/schema";
+import { runReader } from "./reader.ts";
+import { ReadingWork, ReadingInvocation, ReadingAck } from "@lumio/schema";
 import { projectOperationFailure, type RuntimeProjectOperations } from "./project-operations.ts";
 import { prepareProjectWorktree, ProjectWorktreeBranchError } from "./project-worktree.ts";
 import { createHash } from "node:crypto";
@@ -178,12 +179,23 @@ export class Executor {
       const timer = setTimeout(() => this.stop(spec.id, "timeout"), spec.timeout_seconds * 1000);
       const fields = { job: spec.id, lease: spec.lease, started };
       try {
-        const response = await fetch(this.config.url + "/v2/runtime/reading", {
-          method: "POST", signal: controller.signal, redirect: "error",
-          headers: { Authorization: "Bearer " + this.config.token, "Content-Type": "application/json" },
-          body: JSON.stringify(ReadingInvocation.parse({ job: spec.id, lease: spec.lease })),
-        });
-        if (!response.ok || ReadingAck.parse(await response.json()).job !== spec.id) throw new Error("reading");
+        const invoke = async (output?: string) => {
+          const response = await fetch(this.config.url + "/v2/runtime/reading", {
+            method: "POST", signal: controller.signal, redirect: "error",
+            headers: { Authorization: "Bearer " + this.config.token, "Content-Type": "application/json" },
+            body: JSON.stringify(ReadingInvocation.parse({ job: spec.id, lease: spec.lease, output })),
+          });
+          if (!response.ok) throw new Error("reading");
+          return response.json();
+        };
+        let reply = await invoke();
+        if (run.step === "worker" && !ReadingAck.safeParse(reply).success) {
+          const packet = ReadingWork.parse(reply);
+          if (packet.job !== spec.id) throw new Error("reading");
+          const output = await runReader(packet, this.env, this.config.stateDir, this.accounts, controller.signal);
+          reply = await invoke(output);
+        }
+        if (ReadingAck.parse(reply).job !== spec.id) throw new Error("reading");
         controller.signal.throwIfAborted();
         await finish({ ...fields, finished: new Date().toISOString(), status: "done" });
       } catch {

@@ -1,6 +1,6 @@
 import { Jobs } from "../src/jobs.ts";
 import { checkedReport } from "../src/readings.ts";
-import { ReadingList, ReadingReceipt } from "@lumio/schema";
+import { ReadingWork, type ReadingAPI, ReadingList, ReadingReceipt } from "@lumio/schema";
 import { expect, spyOn, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
@@ -26,11 +26,11 @@ const tool = (name: string, args: Record<string, unknown> = {}) => ({ id: random
 const call = (...tool_calls: AssistantModelResponse["tool_calls"]): AssistantModelResponse => ({ content: "", tool_calls });
 const done = { content: "Synthetic reply.", tool_calls: [] };
 
-async function fixture(model?: AssistantModel, options: { authorize?: typeof authorize; assistantTools?: AssistantTool[] } = {}) {
+async function fixture(model?: AssistantModel, options: { authorize?: typeof authorize; assistantTools?: AssistantTool[] } = {}, readingEndpoints: ReadingAPI[] = []) {
   const root = await mkdtemp(join(tmpdir(), "lumio-a1-4-")), vault = join(root, "vault");
   await cp(new URL("../../../fixtures/query-vault", import.meta.url), vault, { recursive: true });
   const hub = await startHub({ ...readConfig({ HOME: root, LUMIO_STATE_DIR: join(root, "state"), LUMIO_VAULT: vault }),
-    port: 0, localRuntime: "server" }, { ...options, assistantModel: model, log() {} });
+    port: 0, readingEndpoints, localRuntime: "server" }, { ...options, assistantModel: model, log() {} });
   const credential = (name: string, role: "human" | "agent" | "runtime" = "human") => {
     const actor = hub.store.createActor(name, role);
     return { actor, token: hub.store.createToken(name, name) };
@@ -161,6 +161,105 @@ test("background reading is scoped, versioned and delivered only on a matching J
     expect((await f.api("/v1/runtime/results",done,runtime.token)).ok).toBe(true);
     expect(jobs.get(fourth.job).status).toBe("cancelled");
     expect(runs).toBe(1);
+  } finally { await f.close(); }
+});
+
+test("parallel reading gates synthesis, pins routes and rechecks shared originals", async () => {
+  const args = {sources:[publicRef.id,missingRef.id],question:"Compare both",targets:[] as string[]};
+  let requested = false;
+  const endpoints: ReadingAPI[] = [];
+  const f = await fixture({ async complete() {
+    if (requested) return done;
+    requested = true;
+    return call({id:randomUUID(),name:"tools__invoke",args:{name:"reading__start",args}});
+  } },{},endpoints);
+  try {
+    const { ai, capabilities, readings } = f.hub.modules;
+    const owner = f.owner.actor.id;
+    const connection = ai.connection(owner,{name:"Test",host:"hub",kind:"openai-compatible",base_url:"https://models.example/v1"});
+    const profile = ai.profile(owner,{name:"Reader",connection:connection.id,engine:"lumio",model:"synthetic"});
+    const main = f.seed(), local = f.credential("server","runtime"), remote = f.credential("lab","runtime");
+    endpoints.push({runtime:remote.actor.id,owner,model:"other",fingerprint:"a".repeat(64)});
+    const register = (actor: string, name: string, date = new Date()) => f.hub.store.registerRuntime(actor, {
+      protocol_version:2,name,tags:[],engines:[],max_concurrent:1,reading_api_fingerprint:endpoints[0]?.fingerprint,features:["reading","reading_split","reading_api"],
+    },date);
+    register(local.actor.id,"server");
+    register(remote.actor.id,"lab");
+    const original = capabilities.execute.bind(capabilities);
+    let first = "Synthetic A: no guessing about the second source.";
+    spyOn(capabilities,"execute").mockImplementation(async (...params)=>{
+      if (params[0] !== "knowledge.original.show") return original(...params);
+      const id = (params[1] as {ref:string}).ref;
+      return {result:{note:{id,type:"paper",title:"Test",path:"same.md"},path:"same.original.md",
+        frontmatter:{of:id,captured:new Date().toISOString(),extractor:"fixture@1",sha256:"a".repeat(64)},
+        body:id===publicRef.id ? first : "Synthetic B: verified evidence only."}};
+    });
+    const selected = ai.model(owner,profile.id);
+    spyOn(ai,"model").mockReturnValue(selected);
+    spyOn(ai,"defaultAssistantProfile").mockReturnValue(profile.id);
+    let calls = 0;
+    spyOn(selected.model,"complete").mockImplementation(async input => {
+      calls++;
+      const text = input.messages.at(-1)!.content;
+      if (calls===1) {
+        expect(text).not.toContain("Synthetic B");
+        return {content:JSON.stringify({answer:"one",citations:[1]}),tool_calls:[]};
+      }
+      expect(text).toContain("Synthetic A");
+      expect(text).toContain("Synthetic B");
+      return {content:"Both [1] and [2]",tool_calls:[]};
+    });
+    const targets = readings.available(owner);
+    args.targets = ["server","lab"].map(name=>targets.find(t=>t.runtime===name)!.key);
+    const start = async () => {
+      requested=false;
+      await stream(await f.chat(main));
+      return (await readings.list(owner))[0]!;
+    };
+    const item = await start();
+    const jobs = new Jobs(f.hub.store);
+    expect(item.workers).toHaveLength(2);
+    const [a,b] = item.workers!;
+    const eligible = () => f.hub.store.readingReady!(jobs.get(item.job));
+    const invoke = (job:string,token:string,output?:string)=>f.api("/v2/runtime/reading",{job,lease:jobs.get(job).spec.lease,output},token);
+    const finish = (job:string,actor:string)=>jobs.result(actor,{job,lease:jobs.get(job).spec.lease,status:"done",finished:new Date().toISOString()});
+    expect(eligible()).toBe(false);
+    jobs.ack(local.actor.id,[a!.job],new Date());
+    jobs.ack(remote.actor.id,[b!.job],new Date());
+    expect((await invoke(b!.job,local.token)).ok).toBe(false);
+    const packet = ReadingWork.parse(await (await invoke(b!.job,remote.token)).json());
+    expect(packet.input).not.toContain("Synthetic A");
+    expect(packet.input).toContain("Synthetic B");
+    expect((await invoke(b!.job,remote.token)).ok).toBe(false);
+    expect((await invoke(a!.job,local.token)).ok).toBe(true);
+    finish(a!.job,local.actor.id);
+    const answer = JSON.stringify({answer:"two",citations:[1]});
+    expect((await invoke(b!.job,remote.token,answer)).ok).toBe(true);
+    expect(eligible()).toBe(false);
+    finish(b!.job,remote.actor.id);
+    expect(eligible()).toBe(true);
+    jobs.ack(local.actor.id,[item.job],new Date());
+    expect((await invoke(item.job,local.token)).ok).toBe(true);
+    finish(item.job,local.actor.id);
+    const final = await readings.get(owner,item.job);
+    expect(final.report?.evidence.map(e=>e.source)).toEqual(args.sources);
+    expect(final.workers?.[1]?.report?.answer).toBe("two");
+    first = "A changed at the same path.";
+    expect((await readings.get(owner,item.job)).status).toBe("unavailable");
+    const second = await start();
+    expect(second.job).not.toBe(item.job);
+    const remoteJob = second.workers![1]!.job;
+    jobs.ack(remote.actor.id,[remoteJob],new Date());
+    endpoints[0]!.fingerprint="b".repeat(64);
+    expect((await invoke(remoteJob,remote.token)).ok).toBe(false);
+    await readings.cancel(owner,{job:second.job});
+    expect(jobs.get(second.workers![0]!.job).status).toBe("cancelled");
+    expect((await start()).job).toBe(second.job);
+    register(remote.actor.id,"lab",new Date(Date.now()-200000));
+    expect(readings.available(owner).find(t=>t.runtime==="lab")?.unavailable).toBe("offline");
+    endpoints.length=0;
+    expect(readings.available(owner).some(t=>t.runtime==="lab")).toBe(false);
+    expect(calls).toBe(2);
   } finally { await f.close(); }
 });
 

@@ -1,3 +1,4 @@
+import { readingAPI } from "./reader.ts";
 import { RuntimeProjectOperations } from "./project-operations.ts";
 import { ConnectionAuth } from "./native/connection-auth.ts";
 import {runNativeChannel} from "./native/channel.ts";
@@ -68,7 +69,9 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   const env = options.env ?? process.env;
   const projectOperations = RuntimeProjectOperations.open(env.LUMIO_PROJECT_OPERATIONS_FILE, env, config.stateDir, send, fetcher);
   if (projectOperations?.dedicated) config = { ...config, allowedCommands: [], sudoCommand: [] };
+  const apiReader = !projectOperations?.dedicated && readingAPI(env);
   const registration = RuntimeRegistration.parse({ ...config.registration, engines: projectOperations?.dedicated ? [] : await detectEngines(options.env),
+    ...(apiReader ? {reading_api_fingerprint:apiReader.fingerprint} : {}),
     ...(platform ? { version, platform, install } : {}),
     features: ["stage_permissions", "hooks", "permission_request", ...(helper && !projectOperations?.dedicated ? ["privileged_helper" as const] : []),
       ...(platform ? ["self_update" as const] : [])] });
@@ -91,7 +94,9 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
     await readFile(concurrencyFile, "utf8").then(value => JSON.parse(value)).catch(() => undefined));
   if (savedConcurrency.success) concurrency = { override: savedConcurrency.data, effective: executor.setConcurrency(savedConcurrency.data) };
   let managedAdmission = true;
-  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", reading") + `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
+  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", reading, reading_split"
+    + (accounts && process.platform === "darwin" ? ", reading_codex" : "")
+    + (apiReader ? ", reading_api" : "")) + `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
     + (projectOperations?.entries.length ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
     + (projectOperations && !projectOperations.dedicated ? `, ${HUB_GIT_DELIVERY_FEATURE}` : "")
     + (Bun.which("git", { PATH: env.PATH ?? "" }) ? `, ${PROJECT_WORKTREE_FEATURE}, ${MANAGED_GIT_FEATURE}, ${PROJECT_DELIVERY_SETUP_FEATURE}` : "");

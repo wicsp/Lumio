@@ -6,6 +6,7 @@ import { HubError } from "./errors.ts";
 import type { Database } from "bun:sqlite";
 import type { SqliteAIStore, SqliteExecutionStore, SqliteJobActivity } from "@lumio/storage";
 interface Store {
+  readingAccount?: (id: string) => string | undefined;
   db: Database;
   aiStore: SqliteAIStore;
   executionStore: SqliteExecutionStore;
@@ -65,6 +66,10 @@ export class AgentConcurrency {
 
   private job(job: Job): Account | undefined {
     const run = job.spec.run;
+    if (run.kind === "reading" && run.step === "worker") {
+      const account = this.store.readingAccount?.(job.spec.id);
+      return account ? verified("codex",account) : undefined;
+    }
     if (run.kind !== "agent") return;
     const binding = this.store.jobActivity.account(job.spec.id);
     if (binding) return verified("codex", binding.account);

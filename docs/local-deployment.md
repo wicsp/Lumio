@@ -38,7 +38,15 @@ bun run scripts/deploy-local.ts
 
 日常 Hub 已迁移到 Mio 时，开发机通过 SSH 发布新版本，Mac 继续运行执行器和 Lumio Capture。
 
+### 可选的跨机 API 精读
+
+默认只使用 Hub API 和已绑定的主助手 Codex。需要在其他机器发起 API 请求时，先在该 Runtime 配置 `LUMIO_READING_API_BASE`（HTTPS 或本机回环的 OpenAI 兼容 API 基地址）、`LUMIO_READING_API_MODEL`、可选的 `LUMIO_READING_API_KEY` 和 `LUMIO_READING_API_REVISION`（默认 1，换凭据时递增）。在 Hub 的 `LUMIO_READING_API_TARGETS` JSON 数组中列出允许的 `owner` 和 `runtime`（均为 actor ID）、`model`、`fingerprint`。指纹取 Runtime 登记中的 `reading_api_fingerprint`，等于按顺序将基地址、模型、修订字符串组成数组，用 JSON.stringify 序列化后计算的 SHA-256 小写十六进制。需先核对预期配置。两端重启生效。只给可信设备授权。撤销时移除对应项，运行中的请求可能已送达服务商。
+
+### 部署快照
+
 Mio 部署通过外网和本机验收后，在部署锁内轮换 `deploy.XXXXXXXX/business`。保留最新五份和最近七个有部署的 UTC 日各最后一份，另保留本次快照及在部署目录标有 `.keep` 的快照。自动清理前再次验证最新两份，校验失败则跳过清理。人工备份、非标准目录及独立的 vault 不参与轮换。
+
+### 运行与部署
 
 正式 vault 位于 Mio 的 `/var/lib/lumio-mio-trial/vault`，Git 元数据在其中的 `.git`。知识文件和 Git 历史从 Mio 管理，业务数据通过 Hub 的业务备份命令备份。
 
