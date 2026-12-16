@@ -583,7 +583,41 @@ export class Readings {
     );
   }
   async get(owner: string, job: string) {
-    return this.view(owner, this.row(job), true);
+    const part = this.part(job);
+    if (!part) return this.view(owner, this.row(job), true);
+    // A worker ID is also a receipt. Keep the parent's authorization and
+    // source snapshot checks, but return only this paper's verified result.
+    const row = this.row(part.parent);
+    if (!row || row.owner !== owner || !this.m.resources.conversationSource(owner, row.turn)) throw missing();
+    const parent = ReadingReceipt.parse(JSON.parse(row.receipt));
+    const worker = parent.workers?.[part.slot];
+    if (worker?.job !== job || parent.sources[part.slot] !== worker.source) throw missing();
+    const receipt = ReadingReceipt.parse({
+      job, turn: parent.turn, created: parent.created, desk: parent.desk,
+      runtime: worker.runtime, model: worker.model, sources: [worker.source], question: parent.question,
+      status: this.jobs.get(job).status,
+    });
+    if (row.cancelled) {
+      if (receipt.status !== "unknown") receipt.status = active.has(receipt.status) ? "cancelling" : "cancelled";
+      return receipt;
+    }
+    if (receipt.status !== "done") return receipt;
+    if (!part.report) {
+      receipt.status = "unknown";
+      return receipt;
+    }
+    try {
+      await this.verified(row, parent, false);
+      const current = this.row(part.parent);
+      if (!current || current.cancelled || !this.m.resources.conversationSource(owner, row.turn)) throw missing();
+      const { answer, evidence } = ReadingReport.parse(JSON.parse(part.report));
+      if (evidence.some(e => e.source !== worker.source)) throw missing();
+      receipt.report = { answer, evidence };
+    } catch {
+      receipt.status = "unavailable";
+      receipt.error = msg("reading.unavailable");
+    }
+    return receipt;
   }
   async cancel(owner: string, raw: unknown) {
     const input = ReadingCancel.safeParse(raw);
@@ -647,7 +681,7 @@ export class Readings {
       make(
         "reading__status",
         ReadingLookup,
-        "List authorized reader devices and quotas with {targets:true}. List recent readings with {} or retrieve a verified report by job ID. Never poll.",
+        "List authorized reader devices and quotas with {targets:true}. List recent readings with {} or retrieve a verified group or single-paper report by its own job ID. Never poll.",
       ),
     ];
   }
