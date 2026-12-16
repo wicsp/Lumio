@@ -33,6 +33,9 @@ export interface SharedModules extends RevisionModules {
 export function invalid(): never {
   throw new HubError("INVALID", { key: "editing.invalid", args: [] });
 }
+export function writingRequestId(turn: string, input: WritingSave) {
+  return "write:" + revisionHash(JSON.stringify([turn, input]));
+}
 type Context = Parameters<AssistantTool["execute"]>[1];
 
 export function writingTools(
@@ -265,7 +268,7 @@ export function writingTools(
       const inputSave = parsed.data;
       const op = inputSave.op === "create" ? "knowledge.create" : "knowledge.update";
       await check(ctx, op);
-      const request_id = "write:" + revisionHash(JSON.stringify([turn, inputSave]));
+      const request_id = writingRequestId(turn, inputSave);
       const targets = new Set(inputSave.op === "edit" ? inputSave.changes.map((c) => c.note) : []);
       // A verified original proves a citation, never permission to edit its note.
       // Keep this separate from writing__read even across multiple saves in this turn.

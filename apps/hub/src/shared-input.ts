@@ -1,5 +1,6 @@
 import {
   AssistantTurn,
+  WritingSave,
   CaptureCreate,
   DeskFile,
   InputProgress,
@@ -23,7 +24,7 @@ import type { HubStore, Identity } from "./store.ts";
 import type { HubConfig } from "./config.ts";
 import type { authorize } from "./authorize.ts";
 import { conflict, denied } from "./revisions.ts";
-import { invalid, type SharedModules } from "./shared-writing.ts";
+import { invalid, writingRequestId, type SharedModules } from "./shared-writing.ts";
 import { boundedText } from "./bounded-body.ts";
 import { containsSensitiveText } from "./security-review.ts";
 
@@ -302,9 +303,21 @@ export class SharedInput {
             push({ kind: "task", state: call.status === "succeeded" ? "ready" : state, note: task?.id });
           }
           if (call.name === "writing__save") {
-            if (!result?.items) push({ kind: "note", state });
+            // An interrupted edit may have been finalized by journal recovery.
+            // Reconcile just this owner's operation. The original turn stays unknown.
+            let items = result?.items;
+            if (!items && state === "unknown" && m.revisions &&
+                this.decide(actor, { operation: "knowledge.history" }).result === "allow") {
+              const edit = WritingSave.safeParse(call.args).data;
+              if (edit?.op === "edit") {
+                const batch = m.revisions.journal.batch(owner, writingRequestId(turn.id, edit));
+                if (batch.length === edit.changes.length && batch.every(row => row.state !== "pending"))
+                  items = batch.map(({ note, state }) => ({ note, state }));
+              }
+            }
+            if (!items) push({ kind: "note", state });
             else
-              for (const item of result.items)
+              for (const item of items)
                 push({
                   kind: "note",
                   note: item.note,

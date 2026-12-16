@@ -1,3 +1,4 @@
+import { CoreError } from "@lumio/foundation";
 import { WorkCommandResult, RetentionInventory, DeskState, DeskBrief, TopicCommand } from "@lumio/schema";
 import { test, expect } from "bun:test";
 import { writeOriginal, backupBusiness, restoreBusiness, VersionStore } from "@lumio/storage";
@@ -791,5 +792,39 @@ test("two original reads permit citations, never edits, stale originals or cross
     });
     await f.chat("A third comparison");
     expect((await f.doc(id)).document.body).toBe(body);
+  } finally { await f.close(); }
+});
+
+test("a recoverable edit completes one append, interrupted writes reconcile receipts without replaying the turn", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const journal = f.hub.modules.revisions!.journal;
+    const publish = journal.publish.bind(journal);
+    let attempts = 0;
+    journal.publish = async (row, finalize, guard) => {
+      if (++attempts === 1) throw new CoreError("INDEX_FAILED", { key: "test", args: [] });
+      if (attempts === 3) throw new Error("unknown outcome");
+      return publish(row, finalize, guard);
+    };
+    const append = (text: string) => plan.push(
+      async () => [{ name: "writing__read", args: { note: id } }],
+      async () => [{ name: "writing__save", args: { op: "edit", changes: [
+        { note: id, revision: (await f.doc(id)).revision, kind: "interpretation", text },
+      ] } }],
+    );
+    append("Draft A");
+    await f.chat("Save A");
+    expect(attempts).toBe(2);
+    expect((await f.doc(id)).document.body.split("Draft A")).toHaveLength(2);
+    append("Draft B");
+    await f.chat("Save B");
+    const progress = async () => InputProgress.parse(await (await f.call("desk/inputs")).json())[0]!.items;
+    expect(await progress()).toContainEqual({ kind: "note", state: "unknown" });
+    expect(attempts).toBe(3);
+    await f.restart();
+    expect(await progress()).toContainEqual({ kind: "note", state: "ready", note: id });
+    expect(await progress()).toContainEqual({ kind: "discussion", state: "unknown" });
+    expect((await f.doc(id)).document.body.split("Draft B")).toHaveLength(2);
   } finally { await f.close(); }
 });
