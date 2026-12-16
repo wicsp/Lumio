@@ -1,3 +1,4 @@
+import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef } from "react";
 import type { DeskBrief, DeskTopic, TopicAction, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
@@ -295,6 +296,7 @@ export function TopicCard({
         </button>
       </div>
       <h1 className="pd-serif text-[21px] font-bold mt-2">{topic.title}</h1>
+      <ReadingShelf session={session} desk={topic.id} sources={papers.map(p=>p.id)} open={id => open({kind:"note",id})} />
       <textarea
         className="pd-goal-input"
         rows={2}

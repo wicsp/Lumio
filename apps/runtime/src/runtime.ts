@@ -91,7 +91,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
     await readFile(concurrencyFile, "utf8").then(value => JSON.parse(value)).catch(() => undefined));
   if (savedConcurrency.success) concurrency = { override: savedConcurrency.data, effective: executor.setConcurrency(savedConcurrency.data) };
   let managedAdmission = true;
-  const projectFeatures = () => `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
+  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", reading") + `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
     + (projectOperations?.entries.length ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
     + (projectOperations && !projectOperations.dedicated ? `, ${HUB_GIT_DELIVERY_FEATURE}` : "")
     + (Bun.which("git", { PATH: env.PATH ?? "" }) ? `, ${PROJECT_WORKTREE_FEATURE}, ${MANAGED_GIT_FEATURE}, ${PROJECT_DELIVERY_SETUP_FEATURE}` : "");

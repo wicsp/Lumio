@@ -1,3 +1,5 @@
+import { ReadingShelf } from "./reading-shelf.tsx";
+import { drafts } from "../drafts.ts";
 import {useMaterials,InputReceipts} from "./input-progress.tsx";
 import { createdProject, projectArrival } from "./project-arrival.ts";
 import { KnowledgeOriginal, type FocusSnapshot, type WorkProject } from "@lumio/schema";
@@ -70,6 +72,13 @@ export function WhisperBar({
   const [input, setInput] = useState("");
   const materials=useMaterials(session,onCue);
   type Retry={message:string;request_id:string;focus?:FocusSnapshot;conversation?:string;running?:true};
+  const queueKey = "main-input-queue";
+  const [queue, setQueue] = useState<Retry[]>(() => drafts().read<Retry[]>(queueKey) ?? []);
+  const [paused, pause] = useState(queue.length > 0);
+  useEffect(() => {
+    if (queue.length) drafts().write(queueKey,queue);
+    else drafts().remove(queueKey);
+  }, [queue]);
   const [failed,setFailed]=useState<Retry>();
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<AbortController | null>(null);
@@ -101,6 +110,7 @@ export function WhisperBar({
           callbacks.current.onChatUpdated();
           if (!recovered) return;
           const running = page.latest_turn?.status === "running";
+          if (!running && page.latest_turn?.status !== "done") pause(true);
           setBusy(running);
           callbacks.current.onLiveChange(undefined);
           const last = page.messages.at(-1);
@@ -127,10 +137,21 @@ export function WhisperBar({
   }
 
 
-  async function send(event: FormEvent,retry?:Retry) {
-    event.preventDefault();
+  useEffect(() => {
+    if (busy || streamRef.current || paused || failed || !queue.length) return;
+    const next = queue[0]!;
+    void send(undefined, next, true);
+  }, [busy, queue, paused, failed]);
+
+  async function send(event?: FormEvent,retry?:Retry, queued=false) {
+    event?.preventDefault();
     const message = retry?.message ?? (input.trim() || (materials.files.length?t("Attachments submitted"):""));
-    if (!message || busy || streamRef.current) return;
+    if (!message || retry && (busy || streamRef.current)) return;
+    const enqueue = !retry && (busy || !!streamRef.current || queue.length > 0);
+    if (enqueue && (materials.files.length || queue.length >= 10)) {
+      onCue(materials.files.length ? "附件请等当前回复结束再发送" : "最多排队 10 条消息");
+      return;
+    }
     if(!retry)setInput("");
     const controller = new AbortController();
     const request_id = retry?.request_id??newRequestId("chat");
@@ -152,12 +173,18 @@ export function WhisperBar({
       : undefined;
     const scoped = retry?retry.focus:supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
 
+    if (enqueue) {
+      setQueue(items => [...items, { request_id, message, focus: scoped }]);
+      if (busy && !queue.length && !failed) pause(false);
+      return;
+    }
     streamRef.current = controller;
     setBusy(true);
     onCue("正在思考…");
     onLiveChange({ question: message, text: "" });
     let acc = "";
     let terminal = false;
+    let succeeded = false;
     let topicChanged = false;
     let project: WorkProject | undefined;
     let searched = false;
@@ -184,6 +211,7 @@ export function WhisperBar({
       )) {
         if (controller.signal.aborted) break;
         if (ev.type === "result") {
+          succeeded = true;
           terminal = true;
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
           if (last) {
@@ -257,6 +285,8 @@ export function WhisperBar({
         onCue(errorText(cause));
       }
     } finally {
+      if (!succeeded) pause(true);
+      if ((queued || retry) && terminal) setQueue(items => items.filter(q => q.request_id !== request_id));
       if(!terminal&&!controller.signal.aborted&&!session.signal.aborted)setFailed(record);
       else if(retry)setFailed(undefined);
       materials.update();
@@ -326,6 +356,12 @@ export function WhisperBar({
         </div>
       ) : null}
 
+      <ReadingShelf session={session} desk={deskId} compact revision={busy} follow={job => setInput(text => "对后台精读 " + job + " 补充问题，请另做一次关联精读。" + text)} open={id=>onPullRef({kind:"note",id},"后台精读")}/>
+      {!!queue.length && <div className="max-w-full bg-[var(--pd-paper)] rounded-lg text-xs px-3 py-1 flex gap-2">
+        <span className="truncate">排队 {queue.length} · {queue[0]!.message}</span>
+        {paused && !busy && <button type="button" className="shrink-0" onClick={()=>{setFailed(undefined);pause(false)}}>继续发送</button>}
+        {(!busy || queue[0]?.request_id !== recovery.current?.requestId || queue.length > 1) && <button type="button" className="shrink-0" onClick={()=>setQueue(q=>q.slice(0,-1))}>撤回末条</button>}
+      </div>}
       <InputReceipts session={session} revision={materials.revision} busy={busy} open={id=>onPullRef({kind:id.startsWith("task_")?"task":"note",id},t("Recent inputs"))} chat={onExpandChat} notify={onCue}/>
       {materials.chips}
       {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("Text files enter shared knowledge. PDF and image files are stored privately.")}</span>}
@@ -337,8 +373,7 @@ export function WhisperBar({
         <input
           value={input}
           onChange={e => setInput(e.target.value)}
-          disabled={busy}
-          placeholder={
+          placeholder={busy ? "继续输入，回车排到下一轮…" :
             selection
               ? "对着这段划线直接开口或输入想法…"
               : focus?.label
@@ -357,6 +392,7 @@ export function WhisperBar({
         >
           长讨论 ↗
         </button>
+        {busy && !!input.trim() && <button type="submit" className="text-xs shrink-0">排队</button>}
         {busy ? (
           <button
             type="button"

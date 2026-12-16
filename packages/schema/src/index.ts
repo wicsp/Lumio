@@ -18,6 +18,8 @@ import { Collection, CollectionBrowserPage, CollectionSubmit } from "./collectio
 export * from "./knowledge-graph.ts";
 export * from "./entities.ts";
 export * from "./job.ts";
+import { ReadingStart, ReadingLookup, ReadingCancel, ReadingReceipt, ReadingList, ReadingAck, ReadingInvocation, ReadingReport } from "./reading.ts";
+export * from "./reading.ts";
 export * from "./project-operation.ts";
 export * from "./project-delivery-setup.ts";
 import { GitHubAccountCommand, GitHubAccountView, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliveryDeviceProbe, ProjectDeliveryDeviceReport, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectGitHubCredential } from "./project-delivery-setup.ts";
@@ -130,6 +132,9 @@ export const CONTRACTS = {
   "ai-note": AiNote,
   "ai-note-command": KnowledgeAiNoteCommand,
   "resource-summary": ResourceSummary,
+  "reading-start": ReadingStart, "reading-lookup": ReadingLookup, "reading-cancel": ReadingCancel,
+  "reading-receipt": ReadingReceipt, "reading-list": ReadingList, "reading-report": ReadingReport,
+  "reading-invocation": ReadingInvocation, "reading-ack": ReadingAck,
   job: Job,
   "job-spec": JobSpec,
   "project-operation-policy": ProjectOperationPolicy,

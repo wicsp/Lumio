@@ -22,7 +22,7 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const registration = RuntimeRegistration.safeParse(body);
       if (!registration.success) throw new HubError("INVALID", { key: "runtime.invalid_runtime_registration", args: [] });
       const supported = features.filter(feature => feature === JOB_ACTIVITY_FEATURE || feature === JOB_ACCOUNT_FEATURE || feature === PROJECT_DELIVERY_SETUP_FEATURE || feature === HUB_GIT_DELIVERY_FEATURE);
-      const extensions = ([PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, MANAGED_GIT_FEATURE,
+      const extensions = (["reading", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, MANAGED_GIT_FEATURE,
         PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const).filter(feature => features.includes(feature));
       const declared = [...new Set([...(registration.data.features ?? []), ...extensions])];
       const info = store.registerRuntime(identity.actor.id, {
@@ -68,7 +68,8 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       const managedRoutines = runtime?.registration.features?.includes(AGENT_ADMISSION_FEATURE) === true && features.includes(AGENT_ADMISSION_FEATURE);
       store.reconcileHelpers?.(identity.actor.id);
       const sync = jobs.sync(identity.actor.id, heartbeat, now, {
-        eligible: job => (!store.requiresHelperAccess?.(job.spec.id) || features.includes("job-access") && !store.executionStore.cancelRequested(job.spec.id))
+        eligible: job => (job.spec.run.kind !== "reading" || features.includes("reading") && !!runtime?.registration.features?.includes("reading"))
+          && (!store.requiresHelperAccess?.(job.spec.id) || features.includes("job-access") && !store.executionStore.cancelRequested(job.spec.id))
           && (!job.spec.worktree || runtime?.registration.features?.includes(PROJECT_WORKTREE_FEATURE) === true && features.includes(PROJECT_WORKTREE_FEATURE))
           && (job.spec.run.kind !== "project-operation" || features.includes(PROJECT_OPERATIONS_FEATURE)
             && (!job.spec.run.registration.hub_delivery || runtime?.registration.features?.includes(HUB_GIT_DELIVERY_FEATURE) === true && features.includes(HUB_GIT_DELIVERY_FEATURE))

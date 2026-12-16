@@ -1,3 +1,4 @@
+import { ReadingShelf } from "./reading-shelf.tsx";
 import { useEffect, useState, type FormEvent } from "react";
 import type { DeskBrief, WorkTask } from "@lumio/schema";
 import { Home, Plus, RefreshCw, Sparkles } from "lucide-react";
@@ -150,6 +151,7 @@ export function SummarySheet({
         </p>
       )}
 
+      <ReadingShelf session={session} desk={desk.id} sources={desk.primaryDocs.map(p=>p.id)} open={id => onPullPaper({kind:"note",id},"后台精读")} />
       {/* Status Tokens + Home Entry */}
       <div className="flex flex-wrap items-center gap-1.5 mb-5">
         {desk.project && onOpenHome && (

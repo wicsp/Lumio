@@ -142,6 +142,9 @@ export const V2_ROUTES = [
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/brief$/, path: "/v2/desk/brief" },
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/brief\/refresh$/, path: "/v2/desk/brief/refresh" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/context-inspector$/, path: "/v2/desk/context-inspector" },
+  { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings$/, path: "/v2/assistant/readings" },
+  { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings\/(job_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/assistant/readings/<job>" },
+  { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/readings\/cancel$/, path: "/v2/assistant/readings/cancel" },
   { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/chat\/stop$/, path: "/v2/assistant/chat/stop" },
   { operation: "assistant.chat", method: "POST", pattern: /^\/v2\/assistant\/chat$/, path: "/v2/assistant/chat" },
 ] as const;
@@ -162,6 +165,14 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if (route.path.startsWith("/v2/assistant/readings")) {
+      const id = route.pattern.exec(new URL(request.url).pathname)?.[1];
+      if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      const owner = identity.actor.id;
+      const receipt = request.method === "POST" ? await modules.readings.cancel(owner, await json(request))
+        : id ? await modules.readings.get(owner, id) : await modules.readings.list(owner);
+      return Response.json(receipt, { headers: { "Cache-Control": "no-store" } });
+    }
     if(["/v2/desk/reading","/v2/desk/material","/v2/desk/inputs"].includes(route.path)){
       try{return await modules.shared.handle(request,identity)}
       catch(e){if(e instanceof SyntaxError||e instanceof TypeError||e instanceof Error&&e.name==="ZodError")throw new HubError("INVALID",{key:"editing.invalid",args:[]});throw e}

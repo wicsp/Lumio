@@ -154,6 +154,12 @@ function discussedRefs(turn: HistoricalTurn, all = false): ResourceRef[] {
   const refs: ResourceRef[] = [], effects: ResourceRef[] = [];
   for (const call of turn.calls) {
     if (call.status !== "succeeded" || call.private_read) continue;
+    if (call.name === "reading__start" || call.name === "reading__status") {
+      for (const value of Array.isArray(call.result) ? call.result : [call.result]) {
+        const ids = (value as { sources?: unknown } | undefined)?.sources;
+        if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") refs.push(...referencedIds(id));
+      }
+    }
     if (["knowledge.note.show", "work.task.show", "work.project.show"].some(name => toolName(name) === call.name)) {
       for (const key of ["ref", "task", "project"]) {
         const value = call.args[key];

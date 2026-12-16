@@ -1,3 +1,4 @@
+import { ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
 import {DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
 import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
@@ -144,6 +145,9 @@ export function createClient(options: { url: string; token?: string; language?: 
     showOriginal(ref: string) {
       return request("/v2/knowledge/originals", validate(KnowledgeOriginalShowArgs, { ref }), KnowledgeOriginal);
     },
+    readings() { return request("/v2/assistant/readings", {}, ReadingList); },
+    reading(job: string) { return request("/v2/assistant/readings/" + validate(idOf("job"), job), {}, ReadingReceipt); },
+    cancelReading(job: string) { return request("/v2/assistant/readings/cancel", {}, ReadingReceipt, validate(ReadingCancel, { job })); },
     aiConfiguration(){return request("/v2/ai/config",{},AIConfiguration);},
     /** ADR 0083：账号级默认助手 Profile，存在 Hub。 */
     foreground() { return request("/v2/ai/foreground", {}, ForegroundBinding); },

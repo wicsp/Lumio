@@ -921,6 +921,7 @@ export const ZH: Record<string, string> = {
   "The profile for this conversation is unavailable.": "此对话的 Profile 当前不可用。",
   "Your knowledge, work and agents in one place.": "把知识、工作和 agent 放在一起。",
   "Details": "详情",
+  "Background reading": "后台精读",
   "Project operation": "项目操作",
   "Callback URL and permissions": "回调地址和仓库权限",
   "Contents and Pull requests require read and write access.": "将 Contents 和 Pull requests 设为 Read and write。",
