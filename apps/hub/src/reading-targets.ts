@@ -17,6 +17,7 @@ export function destinations(
   profile: { model: string },
   native: NativeSession | undefined,
   endpoints: ReadingAPI[],
+  split = true,
 ) {
   const result: Destination[] = [];
   const jobs = hub.executionStore.list({ open: true });
@@ -38,7 +39,7 @@ export function destinations(
     const unavailable =
       !r.online || now.getTime() - Date.parse(r.last_seen) > 45000
         ? "offline"
-        : !reg.features?.includes(feature) || !reg.features.includes("reading_split")
+        : !reg.features?.includes("reading") || (split && (!reg.features.includes(feature) || !reg.features.includes("reading_split")))
           ? "upgrade required"
           : busy >= capacity
             ? "runtime busy"

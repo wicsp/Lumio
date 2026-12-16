@@ -1,11 +1,13 @@
-import type { ReadingReceipt } from "@lumio/schema";
+import type { ReadingFeed, ReadingReceipt, ReadingUpdate } from "@lumio/schema";
 
 export const active = (r: ReadingReceipt) => ["queued", "assigned", "running", "cancelling"].includes(r.status);
-
-type Reader = { readings(): Promise<ReadingReceipt[]> };
+export type Row = ReadingReceipt & Partial<ReadingUpdate>;
+type Reader = {
+  readings(): Promise<ReadingReceipt[]>;
+  readingFeed?(revision?: string, signal?: AbortSignal): Promise<ReadingFeed>;
+};
 const feeds = new WeakMap<Reader, ReturnType<typeof createFeed>>();
 
-/** One list and one poll timer per authenticated client, shared by both desk views and the composer. */
 export function readingFeed(client: Reader) {
   let feed = feeds.get(client);
   if (!feed) {
@@ -15,37 +17,58 @@ export function readingFeed(client: Reader) {
   return feed;
 }
 
+// A single outstanding request per signed-in client. A reconnect always requests a full snapshot.
 function createFeed(client: Reader) {
-  let items: ReadingReceipt[] = [];
+  let items: Row[] = [];
   const listeners = new Set<() => void>();
-  let generation = 0;
+  let current: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let legacy = !client.readingFeed;
 
-  async function refresh() {
-    if (!listeners.size || !client.readings) return;
+  async function poll(revision?: string) {
+    if (!listeners.size) return;
     clearTimeout(timer);
-    const request = ++generation;
-    let delay = 15000;
+    current?.abort();
+    const request = (current = new AbortController());
+    let delay = 5000;
+    let cursor: string | undefined;
     try {
-      const result = await client.readings();
-      if (request !== generation) return;
-      items = result;
-      delay = items.some(active) ? 4000 : 45000;
-      for (const listener of listeners) listener();
-    } catch { /* Keep the last snapshot on a transient disconnect. */ }
-    if (request === generation) timer = setTimeout(refresh, delay);
+      let result: Row[] | undefined;
+      if (!legacy && client.readingFeed) {
+        const feed = await client.readingFeed(revision, request.signal);
+        cursor = feed.revision;
+        result = feed.items;
+        delay = 300;
+      } else {
+        result = await client.readings();
+        delay = result.some(active) ? 4000 : 45000;
+      }
+      if (request.signal.aborted) return;
+      if (result) {
+        items = result;
+        for (const listener of listeners) listener();
+      }
+    } catch (error) {
+      if (!request.signal.aborted && !legacy && (error as { status?: number })?.status === 404) {
+        legacy = true;
+        delay = 0;
+      }
+    }
+    if (!request.signal.aborted) timer = setTimeout(() => void poll(cursor), delay);
   }
-
+  const refresh = () => poll();
   return {
     snapshot: () => items,
     refresh,
     subscribe(listener: () => void) {
       listeners.add(listener);
-      if (listeners.size === 1) void refresh();
+      if (listeners.size === 1) {
+        void refresh();
+      }
       return () => {
         listeners.delete(listener);
         if (!listeners.size) {
-          generation++;
+          current?.abort();
           clearTimeout(timer);
           items = [];
         }

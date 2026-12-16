@@ -159,7 +159,7 @@ export class Executor {
     let managedWorkspace: import("@lumio/schema").JobResult["workspace"];
     const activity = this.activity;
     activity?.record(spec.id, { type: "phase", phase: "preparing" });
-    const finish = async (fields: Parameters<Queue["finish"]>[0]) => {
+    const finish = async (fields: Parameters<Queue["finish"]>[0], readingOutput?: string) => {
       try { if (trace) { await trace.append("status", { status: fields.status }); await trace.close(); } }
       catch { fields = { ...fields, status: fields.status === "cancelled" || fields.status === "unknown" ? fields.status : "failed", error: msg("executor.could_not_seal_run_log") }; }
       if (fields.status === "failed") activity?.record(spec.id, { type: "error", category: "engine" });
@@ -168,7 +168,7 @@ export class Executor {
       this.queue.finish({ ...fields, ...(managedWorkspace ? { workspace: managedWorkspace } : {}), ...(unavailable ? { privileged_unavailable: { program: redact(unavailable) } } : {}),
         ...(fields.report === undefined ? {} : { report: redact(fields.report) }),
         ...(fields.question === undefined ? {} : { question: redact(fields.question) }),
-        ...(fields.error === undefined ? {} : { error: redact(fields.error) }) });
+        ...(fields.error === undefined ? {} : { error: redact(fields.error) }) }, readingOutput);
     };
     const fail = (error: string) => finish({ job: spec.id, lease: spec.lease, started, finished: new Date().toISOString(), status: "failed", error });
     let workdir = spec.workdir === "~" ? homedir() : spec.workdir.startsWith("~/") ? join(homedir(), spec.workdir.slice(2)) : spec.workdir;
@@ -178,29 +178,34 @@ export class Executor {
       placeholder.operation = controller;
       const timer = setTimeout(() => this.stop(spec.id, "timeout"), spec.timeout_seconds * 1000);
       const fields = { job: spec.id, lease: spec.lease, started };
+      let uncertain = true;
       try {
-        const invoke = async (output?: string) => {
+        const invoke = async () => {
           const response = await fetch(this.config.url + "/v2/runtime/reading", {
             method: "POST", signal: controller.signal, redirect: "error",
             headers: { Authorization: "Bearer " + this.config.token, "Content-Type": "application/json" },
-            body: JSON.stringify(ReadingInvocation.parse({ job: spec.id, lease: spec.lease, output })),
+            body: JSON.stringify(ReadingInvocation.parse({ job: spec.id, lease: spec.lease })),
           });
-          if (!response.ok) throw new Error("reading");
+          if (!response.ok) { uncertain = response.status >= 500; throw new Error("reading"); }
           return response.json();
         };
-        let reply = await invoke();
+        const reply = await invoke();
+        uncertain = false;
         if (run.step === "worker" && !ReadingAck.safeParse(reply).success) {
           const packet = ReadingWork.parse(reply);
           if (packet.job !== spec.id) throw new Error("reading");
           const output = await runReader(packet, this.env, this.config.stateDir, this.accounts, controller.signal);
-          reply = await invoke(output);
+          controller.signal.throwIfAborted();
+          ReadingInvocation.parse({ job: spec.id, lease: spec.lease, output });
+          // Persist the generated output and the result atomically before any upload.
+          return await finish({ ...fields, finished: new Date().toISOString(), status: "done" }, output);
         }
         if (ReadingAck.parse(reply).job !== spec.id) throw new Error("reading");
         controller.signal.throwIfAborted();
         await finish({ ...fields, finished: new Date().toISOString(), status: "done" });
       } catch {
         await finish({ ...fields, finished: new Date().toISOString(),
-          status: placeholder.reason === "cancelled" ? "cancelled" : "failed",
+          status: placeholder.reason === "cancelled" ? "cancelled" : uncertain ? "unknown" : "failed",
           error: controller.signal.aborted ? msg("executor.timed_out") : "Reading unavailable" });
       } finally { clearTimeout(timer); }
       return;

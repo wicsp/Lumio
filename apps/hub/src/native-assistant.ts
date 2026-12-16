@@ -533,11 +533,15 @@ export class NativeAssistant {
     return ForegroundBinding.parse({ profile, revision, session: session ?? undefined, effective: profile, state });
   }
 
-  readingSession(owner: string) {
-    const f = this.foreground(owner);
-    if (!f.session || !["ready","running"].includes(f.state)) return;
-    const s = this.ai.session(f.session);
-    if (!s?.connection_auth || s.owner !== owner || !this.sockets.get(s.runtime)?.connectionAuth) return;
+  readingSession(owner: string, pinned?: string) {
+    const accepted = !!pinned;
+    if (!pinned) {
+      const f = this.foreground(owner);
+      if (!f.session || !["ready","running"].includes(f.state)) return;
+      pinned = f.session;
+    }
+    const s = this.ai.session(pinned);
+    if (!s?.connection_auth || s.quarantined || s.owner !== owner || (!accepted && !this.sockets.get(s.runtime)?.connectionAuth)) return;
     try { this.current(s); this.checkAccount(s); } catch { return; }
     if (this.ai.connection(s.connection.id)?.revision !== s.connection.revision ||
         this.ai.profile(s.profile.id)?.revision !== s.profile.revision) return;
@@ -754,11 +758,14 @@ export class NativeAssistant {
       });
       s = this.owned(input.conversation.native_session!, input.conversation.owner);
     }
-    while (!this.hub.agentConcurrency.nativeAvailable(s)) {
-      if (input.signal.aborted) return { text: "", status: "cancelled" as const };
-      await Bun.sleep(500);
-      s = this.owned(input.conversation.native_session!, input.conversation.owner);
-    }
+    const release = input.foreground ? this.hub.agentConcurrency.prioritize(s) : undefined;
+    try {
+      while (!this.hub.agentConcurrency.nativeAvailable(s, !!input.foreground)) {
+        if (input.signal.aborted) return { text: "", status: "cancelled" as const };
+        await Bun.sleep(500);
+        s = this.owned(input.conversation.native_session!, input.conversation.owner);
+      }
+    } finally { release?.(); }
     if (input.signal.aborted) return { text: "", status: "cancelled" as const };
     this.validate(input.conversation, input.request);
     if (input.foreground && (this.selection(s.owner).session !== s.id || !this.sockets.get(s.runtime)?.foreground))

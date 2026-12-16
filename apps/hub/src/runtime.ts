@@ -58,7 +58,14 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
         // can reach the Runtime before its next heartbeat carries the cancellation.
         const cancelled = spec?.run.kind === "reading" && store.executionStore.cancelRequested(spec.id)
           && result.data.status !== "unknown";
-        jobs.result(identity.actor.id, cancelled ? {
+        // If the acknowledgement was lost, the verified report is the durable receipt.
+        // jobs.result still enforces the original Runtime, assignment and lease.
+        const recovered = spec?.run.kind === "reading" && result.data.status === "unknown"
+          && !store.executionStore.cancelRequested(spec.id) && store.readingDelivered?.(spec.id);
+        jobs.result(identity.actor.id, recovered ? {
+          job: result.data.job, lease: result.data.lease, started: result.data.started,
+          finished: result.data.finished, status: "done",
+        } : cancelled ? {
           job: result.data.job, lease: result.data.lease, started: result.data.started,
           finished: result.data.finished, status: "cancelled",
         } : result.data);

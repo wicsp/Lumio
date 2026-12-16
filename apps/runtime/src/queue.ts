@@ -17,7 +17,8 @@ export class Queue {
       CREATE TABLE IF NOT EXISTS queue (id TEXT PRIMARY KEY, spec TEXT NOT NULL, state TEXT NOT NULL, acked INTEGER NOT NULL DEFAULT 0, pid INTEGER, started TEXT);
       CREATE TABLE IF NOT EXISTS job_accounts (job TEXT PRIMARY KEY, record TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS job_access (job TEXT PRIMARY KEY, access TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY REFERENCES queue(id), result TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY REFERENCES queue(id), result TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS reading_outputs (job TEXT PRIMARY KEY, output TEXT NOT NULL);`);
   }
   jobs(): LocalJob[] {
     return this.db.query<{ spec: string; state: LocalJob["state"]; acked: number; pid: number | null; started: string | null }, []>("SELECT * FROM queue ORDER BY rowid").all()
@@ -62,13 +63,24 @@ export class Queue {
   ack(ids: string[]) { this.db.transaction(() => { for (const id of ids) this.db.query("UPDATE queue SET acked=1 WHERE id=?").run(id); })(); }
   start(id: string, started: string) { this.db.query("UPDATE queue SET state='running', started=? WHERE id=?").run(started, id); }
   pid(id: string, pid: number) { this.db.query("UPDATE queue SET pid=? WHERE id=?").run(pid, id); }
-  finish(result: JobResult) {
+  finish(result: JobResult, readingOutput?: string) {
     const parsed = JobResult.parse(result);
     this.db.transaction(() => {
+      if (readingOutput && parsed.status === "done")
+        this.db.query("INSERT INTO reading_outputs VALUES(?,?)").run(parsed.job,readingOutput);
       this.db.query("INSERT INTO outbox VALUES (?,?)").run(parsed.job, JSON.stringify(parsed));
       this.db.query("UPDATE queue SET state='finished',pid=NULL WHERE id=?").run(parsed.job);
       this.clearAccess(parsed.job);
       this.db.query("DELETE FROM job_accounts WHERE job=?").run(parsed.job);
+    })();
+  }
+  readingOutput(job: string) {
+    return this.db.query<{output:string},[string]>("SELECT output FROM reading_outputs WHERE job=?").get(job)?.output;
+  }
+  settleReading(result: JobResult) {
+    this.db.transaction(() => {
+      this.db.query("UPDATE outbox SET result=? WHERE id=?").run(JSON.stringify(JobResult.parse(result)),result.job);
+      this.db.query("DELETE FROM reading_outputs WHERE job=?").run(result.job);
     })();
   }
   outbox(): JobResult[] { return this.db.query<{ result: string }, []>("SELECT result FROM outbox ORDER BY rowid").all().map((r) => JobResult.parse(JSON.parse(r.result))); }

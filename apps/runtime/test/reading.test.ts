@@ -1,3 +1,4 @@
+import { uploadReading } from "../src/reading-upload.ts";
 import { readingAPI, runReader } from "../src/reader.ts";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -122,6 +123,21 @@ test("opt-in Runtime reading sends a bounded prompt only to its locally pinned A
     for (let i = 0; i < 100 && !queue.outbox().length; i++) await Bun.sleep(10);
     expect(queue.outbox()[0]?.status).toBe("done");
     expect(calls).toBe(1);
+    expect(received).not.toBe(output);
+    const result = queue.outbox()[0]!;
+    await expect(uploadReading(queue,result,async()=>new Response(null,{status:503}))).rejects.toThrow();
+    const reopened = new Queue(dir);
+    try {
+      expect(reopened.readingOutput(packet.job)).toBe(output);
+      await expect(uploadReading(reopened,result,async()=>Response.json({job:"wrong",accepted:true}))).rejects.toThrow();
+      const settled = await uploadReading(reopened,result,(path,body)=>fetch(new URL(path,server.url),{
+        method:"POST",headers:{Authorization:"Bearer synthetic-runtime"},body:JSON.stringify(body)
+      }));
+      expect(settled.status).toBe("done");
+      expect(queue.readingOutput(packet.job)).toBeUndefined();
+      expect(await uploadReading(queue,settled,async()=>{ throw Error("duplicate"); })).toEqual(settled);
+      expect(calls).toBe(1);
+    } finally { reopened.close(); }
     expect(received).toBe(output);
     expect(JSON.stringify(queue.outbox())).not.toContain("Synthetic article");
   } finally {
