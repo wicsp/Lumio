@@ -126,10 +126,18 @@ test("foreground: full Hub and Runtime channel delivers dynamic context twice an
         expect(first.messages.at(-1)?.content).toBe("SYNTHETIC_OK");
         expect((await chat("RECALL")).messages.at(-1)?.content).toBe("FIRST_PAPER");
         const request_id = crypto.randomUUID();
-        const pending = f.client.assistantChat({ request_id, conversation: main.conversation, message: "WAIT", keep_running: true });
+        const pending = (async () => {
+            const stream = f.client.assistantEvents({ request_id, conversation: main.conversation, message: "WAIT", keep_running: true }, undefined, true);
+            for await (const event of stream) if (event.type === "error") return event.error;
+            throw new Error("Missing cancellation event");
+        })();
         await until(() => f.client.nativeSession(binding.session!), s => s.view.state === "running");
         await f.client.stopAssistantChat({ request_id, conversation: main.conversation });
-        expect((await pending).turn.status).toBe("cancelled");
+        const notice = await pending;
+        const { latest_turn } = await f.client.conversationMessages(main.conversation, { include_latest_turn: true });
+        expect(latest_turn?.status).toBe("cancelled");
+        expect(["Turn cancelled", "本轮已取消"]).toContain(notice);
+        expect(latest_turn?.error).toBe(notice);
         expect((await f.client.nativeSession(binding.session!)).quarantined).toBe(false);
         const cleared = await f.client.setForeground({request_id:crypto.randomUUID(),expected_revision:binding.revision,profile:null});
         expect(cleared.state).toBe("default");
