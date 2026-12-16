@@ -449,8 +449,14 @@ export class AssistantService {
           this.store.putMessage(reply);
           if (anchors.length) this.store.putMessageAnchors(reply.id, anchors);
         }
-        state={...state,status:outcome.status,error:outcome.error,finished:this.time()};this.store.putTurn(state);
-        const result=this.result(state,owner);emit(outcome.status==="done"?{type:"result",turn:state.id,messages:result.messages}:{type:"error",turn:state.id,error:outcome.error??this.msg("ai.unknown")});return result;
+        const error = outcome.status === "cancelled" ? this.msg("Turn cancelled") : outcome.error;
+        state = { ...state, status: outcome.status, error, finished: this.time() };
+        this.store.putTurn(state);
+        const result = this.result(state, owner);
+        emit(outcome.status === "done"
+          ? { type: "result", turn: state.id, messages: result.messages }
+          : { type: "error", turn: state.id, error: error ?? this.msg("ai.unknown") });
+        return result;
       };
       if (conversation.native_session) return await deliver(await this.memories(owner), []);
       const profile = target?.profile ?? request.profile ?? conversation.profile ?? this.context.defaultProfile?.(owner);
