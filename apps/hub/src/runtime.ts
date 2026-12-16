@@ -54,7 +54,14 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
           if (!saved?.result || saved.result !== JSON.stringify(result.data.project_operation))
             throw new HubError("CONFLICT", { key: "project-operation.changed", args: [] });
         }
-        jobs.result(identity.actor.id, result.data);
+        // An owner cancellation aborts the model call immediately. The HTTP failure
+        // can reach the Runtime before its next heartbeat carries the cancellation.
+        const cancelled = spec?.run.kind === "reading" && store.executionStore.cancelRequested(spec.id)
+          && result.data.status !== "unknown";
+        jobs.result(identity.actor.id, cancelled ? {
+          job: result.data.job, lease: result.data.lease, started: result.data.started,
+          finished: result.data.finished, status: "cancelled",
+        } : result.data);
         store.jobActivity.seal(result.data.job);
         store.agentConcurrency.finish(result.data.job);
         if (onResult) onResult(jobs.get(result.data.job));

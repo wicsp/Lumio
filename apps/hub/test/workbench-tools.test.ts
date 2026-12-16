@@ -106,7 +106,12 @@ test("background reading is scoped, versioned and delivered only on a matching J
       expect(items, JSON.stringify(events.slice(-3))).not.toHaveLength(0);
       return items[0]!;
     };
+    const desks = f.hub.modules.deskStore;
+    const open = () => desks.topic(owner, { request_id: randomUUID(), expected_revision: desks.get(owner).revision,
+      action: { op: "open", home: publicRef.id, title: "Synthetic reading" } });
+    const first = open();
     const item = await start();
+    expect(item.desk).toBe(first.id);
     expect(item.status).toBe("queued");
     expect(await list()).toHaveLength(1);
     expect(await (await f.api("/v2/assistant/readings",undefined,other.token)).json()).toEqual([]);
@@ -119,11 +124,14 @@ test("background reading is scoped, versioned and delivered only on a matching J
     expect((await invoke()).ok).toBe(false);
     jobs.ack(runtime.actor.id,[item.job],new Date());
     expect((await invoke("wrong-lease-value")).ok).toBe(false);
+    desks.topic(owner, {request_id: randomUUID(), expected_revision: first.state.revision, action:{op:"close",id:first.id}});
     expect((await invoke()).ok).toBe(true);
     expect((await invoke()).ok).toBe(true);
     expect(runs).toBe(1);
     expect((await read()).report).toBeUndefined();
     jobs.result(runtime.actor.id,{job:item.job,lease:spec.lease,status:"done",finished:new Date().toISOString()});
+    expect(open().id).not.toBe(first.id);
+    expect((await list())[0]?.sources).toEqual([publicRef.id]);
     expect((await read()).report?.answer).toBe("Synthetic [1]");
     body = "Changed text";
     expect((await read()).status).toBe("unavailable");
@@ -138,10 +146,20 @@ test("background reading is scoped, versioned and delivered only on a matching J
     const submitted = jobs.get(third.job).spec;
     expect(ReadingReceipt.parse(await (await f.api("/v2/assistant/readings/cancel",{job:third.job})).json()).status).toBe("cancelling");
     expect((await f.api("/v2/runtime/reading",{job:third.job,lease:submitted.lease},runtime.token)).ok).toBe(false);
-    jobs.result(runtime.actor.id,{job:third.job,lease:submitted.lease,status:"done",finished:new Date().toISOString()});
+    const result = {job:third.job,lease:submitted.lease,status:"failed",error:"Reading unavailable",finished:new Date().toISOString()};
+    for (let attempt=0; attempt<2; attempt++)
+      expect((await f.api("/v1/runtime/results",result,runtime.token)).ok).toBe(true);
+    expect(jobs.get(third.job).status).toBe("cancelled");
+    expect(jobs.get(third.job).result?.error).toBeUndefined();
     const late = ReadingReceipt.parse(await (await f.api("/v2/assistant/readings/"+third.job)).json());
     expect(late.status).toBe("cancelled");
     expect(late.report).toBeUndefined();
+    const fourth = await start();
+    jobs.ack(runtime.actor.id,[fourth.job],new Date());
+    await f.api("/v2/assistant/readings/cancel",{job:fourth.job});
+    const done = {job:fourth.job,lease:jobs.get(fourth.job).spec.lease,status:"done",finished:new Date().toISOString()};
+    expect((await f.api("/v1/runtime/results",done,runtime.token)).ok).toBe(true);
+    expect(jobs.get(fourth.job).status).toBe("cancelled");
     expect(runs).toBe(1);
   } finally { await f.close(); }
 });

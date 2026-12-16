@@ -190,6 +190,7 @@ export function WhisperBar({
     let searched = false;
     let original = false;
     const record:Retry=retry??{request_id,message,focus:scoped};
+    const firstSend = !retry || (queued && !retry.conversation);
 
     try {
       if(!retry)await materials.submit(request_id);
@@ -221,8 +222,8 @@ export function WhisperBar({
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
           if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
-          if (!retry && ev.turn === ev.tool.turn && ev.tool.name === "topic__manage") topicChanged = true;
-          if (!retry && ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
+          if (firstSend && ev.turn === ev.tool.turn && ev.tool.name === "topic__manage") topicChanged = true;
+          if (firstSend && ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
         } else if (ev.type === "token") {
           acc += ev.delta;
           onLiveChange({ question: message, text: acc });
