@@ -146,6 +146,8 @@ API 适配继续维护前缀缓存和按需暴露。原生 Codex 会在会话创
 
 任务相关性优先采用显式链接、来源和产物，再用语义检索补充带解释的候选。Lumio 从当前问题、页面与最近讨论判断关注尺度。推断关系只影响展示和建议。关桌、换机、调整推荐都不改变任务状态、访问权或真实依赖。
 
+阶段 E 的实现与兼容性证据见[精读交付与恢复](../design/reading-continuity.md)及 [ADR 0124](../adr/0124-reading-continuity.md)。
+
 ## 06　可靠性和边界
 
 **一份可对账的工作记录，保留两种传输方式。** 交互会话沿用原生命令、事件序号与中断，后台作业沿用 [Job 执行](https://github.com/wicsp/Lumio/blob/f73b7796/packages/execution/src/jobs.ts)和 [Runtime 本地队列](https://github.com/wicsp/Lumio/blob/f73b7796/apps/runtime/src/queue.ts)。统一请求来源、状态展示、授权、结果引用和追踪 ID。不要强行让每个流式 token 都走后台作业队列。

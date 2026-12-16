@@ -1,3 +1,4 @@
+import { uploadReading } from "./reading-upload.ts";
 import { readingAPI } from "./reader.ts";
 import { RuntimeProjectOperations } from "./project-operations.ts";
 import { ConnectionAuth } from "./native/connection-auth.ts";
@@ -124,7 +125,8 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
         const retry = retries.get(result.job);
         if (retry && retry.at > Date.now()) { next = Math.min(next, retry.at - Date.now()); continue; }
         try {
-          const response = await send("/v1/runtime/results", result);
+          const settled = await uploadReading(queue, result, send);
+          const response = await send("/v1/runtime/results", settled);
           if (response.status === 200) { queue.delivered(result.job); retries.delete(result.job); }
           else if (response.status === 409) { conflicts.add(result.job); log(msg("runtime.job_result_conflict_409_retained_for_manual_handling", result.job)); }
           else throw new Error(msg("selftest.hub_request_failed"));

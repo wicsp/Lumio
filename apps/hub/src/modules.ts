@@ -459,7 +459,7 @@ export class BusinessModules {
   }
   runtimeRound(job: Job): void {
     // Reading delivery is private to the originating assistant owner.
-    if (job.spec.run.kind === "reading") return;
+    if (job.spec.run.kind === "reading") return this.readings.changed(job.spec.id);
     const task = job.spec.source?.task;
     if (task && this.workStore.executions(task).some(execution => execution.job === job.spec.id)) return;
     this.notices.round(job);

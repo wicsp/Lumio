@@ -142,6 +142,8 @@ export const V2_ROUTES = [
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/brief$/, path: "/v2/desk/brief" },
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/brief\/refresh$/, path: "/v2/desk/brief/refresh" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/context-inspector$/, path: "/v2/desk/context-inspector" },
+  { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings\/feed$/, path: "/v2/assistant/readings/feed" },
+  { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/readings\/subscription$/, path: "/v2/assistant/readings/subscription" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings$/, path: "/v2/assistant/readings" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings\/(job_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/assistant/readings/<job>" },
   { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/readings\/cancel$/, path: "/v2/assistant/readings/cancel" },
@@ -169,7 +171,11 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       const id = route.pattern.exec(new URL(request.url).pathname)?.[1];
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
       const owner = identity.actor.id;
-      const receipt = request.method === "POST" ? await modules.readings.cancel(owner, await json(request))
+      if (route.path.endsWith("/feed")) server.timeout(request, 30);
+      const receipt = route.path.endsWith("/feed")
+        ? await modules.readings.feed(owner, new URL(request.url).searchParams.get("revision"), request.signal)
+        : route.path.endsWith("/subscription") ? await modules.readings.command(owner, await json(request))
+        : request.method === "POST" ? await modules.readings.cancel(owner, await json(request))
         : id ? await modules.readings.get(owner, id) : await modules.readings.list(owner);
       return Response.json(receipt, { headers: { "Cache-Control": "no-store" } });
     }

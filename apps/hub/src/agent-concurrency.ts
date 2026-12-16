@@ -88,9 +88,22 @@ export class AgentConcurrency {
       : this.connection(session.owner, session.connection.id) ?? fallback("codex");
   }
 
-  private available(account: Account): boolean {
+  private waiting = new Set<{ session: NativeSession }>();
+
+  prioritize(session: NativeSession) {
+    const entry = { session };
+    this.waiting.add(entry);
+    return () => this.waiting.delete(entry);
+  }
+
+  private available(account: Account, foreground = false): boolean {
     const scope = this.scope(account);
+    if (!foreground && [...this.waiting].some(w => this.scope(this.native(w.session)) === scope)) return false;
     let count = 0;
+    const limit = this.limit(account);
+    const main = new Set(this.store.aiStore.db.query<{session:string},[]>(
+      "SELECT session FROM assistant_foreground WHERE session IS NOT NULL").all().map(r => r.session));
+    let reserve = false, inUse = false;
     for (const job of this.store.executionStore.list({ open: true })) {
       const active = job.admitted || job.status === "assigned" || job.status === "running";
       if (!active) continue;
@@ -100,11 +113,15 @@ export class AgentConcurrency {
       if (previous === scope || current && this.scope(current) === scope) count++;
     }
     for (const session of this.store.aiStore.sessions()) {
+      const shared = main.has(session.id) && this.scope(this.native(session)) === scope;
+      if (shared && !session.quarantined && session.view.state !== "closed") reserve = true;
       if (!session.quarantined && !["running", "awaiting_approval"].includes(session.view.state)
         && !this.store.aiStore.deliveries(session.id).some(delivery => delivery.state === "sent")) continue;
       if (this.scope(this.native(session)) === scope) count++;
+      if (shared) inUse = true;
     }
-    return count < this.limit(account);
+    const reserved = !foreground && reserve && !inUse && limit > 1 ? 1 : 0;
+    return count < limit - reserved;
   }
 
   admit(job: Job): boolean {
@@ -119,7 +136,7 @@ export class AgentConcurrency {
     this.store.db.query("DELETE FROM agent_concurrency_holds WHERE job=?").run(job);
   }
 
-  nativeAvailable(session: NativeSession) { return this.available(this.native(session)); }
+  nativeAvailable(session: NativeSession, foreground = false) { return this.available(this.native(session), foreground); }
 
   private targets(owner: string): [Target, string, Account][] {
     const rows: [Target, string, Account][] = [];

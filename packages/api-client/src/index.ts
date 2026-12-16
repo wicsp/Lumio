@@ -1,4 +1,4 @@
-import { ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
+import { ReadingFeed, ReadingCommand, ReadingUpdate, ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
 import {DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
 import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
@@ -144,6 +144,12 @@ export function createClient(options: { url: string; token?: string; language?: 
     },
     showOriginal(ref: string) {
       return request("/v2/knowledge/originals", validate(KnowledgeOriginalShowArgs, { ref }), KnowledgeOriginal);
+    },
+    readingFeed(revision?: string, signal?: AbortSignal) {
+      return request("/v2/assistant/readings/feed", revision ? { revision } : {}, ReadingFeed, undefined, "GET", signal);
+    },
+    readingCommand(input: ReadingCommand) {
+      return request("/v2/assistant/readings/subscription", {}, ReadingUpdate, validate(ReadingCommand, input));
     },
     readings() { return request("/v2/assistant/readings", {}, ReadingList); },
     reading(job: string) { return request("/v2/assistant/readings/" + validate(idOf("job"), job), {}, ReadingReceipt); },

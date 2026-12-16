@@ -1,7 +1,7 @@
 import { mergeRequest, passages } from "../src/reading-evidence.ts";
 import { Jobs } from "../src/jobs.ts";
-import { checkedReport } from "../src/readings.ts";
-import { ReadingWork, type ReadingAPI, ReadingList, ReadingReceipt } from "@lumio/schema";
+import { Readings, checkedReport } from "../src/readings.ts";
+import { ReadingFeed, ReadingUpdate, ReadingWork, type ReadingAPI, ReadingList, ReadingReceipt } from "@lumio/schema";
 import { expect, spyOn, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
@@ -66,7 +66,7 @@ const failed = (events: AssistantEvent[]) => events.flatMap(event =>
   event.type === "tool" && event.tool.status === "failed" ? [event.tool.result] : []);
 
 test("background reading is scoped, versioned and delivered only on a matching Job result", async () => {
-  const args = { sources: [publicRef.id], question: "Compare synthetic evidence" };
+  const args = { sources: [publicRef.id], notify: true, question: "Compare synthetic evidence" };
   let requested = false;
   const f = await fixture({ async complete() {
     if (requested) return done;
@@ -118,6 +118,22 @@ test("background reading is scoped, versioned and delivered only on a matching J
     expect(await (await f.api("/v2/assistant/readings",undefined,other.token)).json()).toEqual([]);
     const jobs = new Jobs(f.hub.store);
     const read = async () => ReadingReceipt.parse(await (await f.api("/v2/assistant/readings/"+item.job)).json());
+    const feed = async (suffix = "") => ReadingFeed.parse(await (await f.api("/v2/assistant/readings/feed"+suffix)).json());
+    const command = (input:object,token?:string) => f.api("/v2/assistant/readings/subscription",{job:item.job,...input},token);
+    const queued = await feed();
+    expect(queued.items?.[0]).toMatchObject({subscribed:true,status:"queued"});
+    expect((await command({subscribed:false},other.token)).ok).toBe(false);
+    expect((await command({ack:item.job+":done"})).ok).toBe(false);
+    const waiting = f.hub.modules.readings.feed(owner,queued.revision,new AbortController().signal);
+    expect(ReadingUpdate.parse(await (await command({subscribed:false})).json()).subscribed).toBe(false);
+    expect((await waiting).items?.[0]?.subscribed).toBe(false);
+    await command({subscribed:true});
+    // Reconstruct the service with only durable state and a clock on the next day.
+    const tomorrow = new Readings(f.hub.store,f.hub.modules,"server",()=>new Date(Date.now()+86400000));
+    tomorrow.expireQueued();
+    expect((await tomorrow.feed(owner,null,new AbortController().signal)).items?.[0]).toMatchObject({
+      status:"queued",waiting:"offline",subscribed:true,
+    });
     const spec = jobs.get(item.job).spec;
     expect(spec.run).toEqual({ kind:"reading" });
     expect(JSON.stringify(spec)).not.toContain(args.question);
@@ -130,7 +146,12 @@ test("background reading is scoped, versioned and delivered only on a matching J
     expect((await invoke()).ok).toBe(true);
     expect(runs).toBe(1);
     expect((await read()).report).toBeUndefined();
-    jobs.result(runtime.actor.id,{job:item.job,lease:spec.lease,status:"done",finished:new Date().toISOString()});
+    const lost = {job:item.job,lease:spec.lease,status:"unknown",finished:new Date().toISOString()};
+    expect((await f.api("/v1/runtime/results",{...lost,lease:"wrong-lease-value"},runtime.token)).ok).toBe(false);
+    for (let n=0; n<2; n++) expect((await f.api("/v1/runtime/results",lost,runtime.token)).ok).toBe(true);
+    expect((await feed()).items?.[0]?.event).toBe(item.job+":done");
+    for (let n=0; n<2; n++) expect((await command({ack:item.job+":done"})).ok).toBe(true);
+    expect((await tomorrow.feed(owner,null,new AbortController().signal)).items?.[0]?.event).toBeUndefined();
     expect(open().id).not.toBe(first.id);
     expect((await list())[0]?.sources).toEqual([publicRef.id]);
     expect((await read()).report?.answer).toBe("Synthetic [1]");
@@ -161,6 +182,11 @@ test("background reading is scoped, versioned and delivered only on a matching J
     const done = {job:fourth.job,lease:jobs.get(fourth.job).spec.lease,status:"done",finished:new Date().toISOString()};
     expect((await f.api("/v1/runtime/results",done,runtime.token)).ok).toBe(true);
     expect(jobs.get(fourth.job).status).toBe("cancelled");
+    args.notify = false;
+    const expired = await start();
+    const nextWeek = new Readings(f.hub.store,f.hub.modules,"server",()=>new Date(Date.now()+8*86400000));
+    nextWeek.expireQueued();
+    expect((await feed()).items?.[0]).toMatchObject({subscribed:false,status:"failed",event:expired.job+":failed"});
     expect(runs).toBe(1);
   } finally { await f.close(); }
 });
@@ -263,10 +289,15 @@ test("parallel reading gates synthesis, pins routes and rechecks shared original
     expect(eligible()).toBe(false);
     finish(b!.job,remote.actor.id);
     expect(eligible()).toBe(true);
+    register(remote.actor.id,"lab",new Date(Date.now()-200000));
+    spyOn(ai,"defaultAssistantProfile").mockReturnValue(undefined);
     jobs.ack(local.actor.id,[item.job],new Date());
     expect((await invoke(item.job,local.token)).ok).toBe(true);
     finish(item.job,local.actor.id);
     const final = await readings.get(owner,item.job);
+    expect((await readings.feed(owner,null,new AbortController().signal)).items?.[0]?.event).toBeUndefined();
+    register(remote.actor.id,"lab");
+    spyOn(ai,"defaultAssistantProfile").mockReturnValue(profile.id);
     expect(final.report?.evidence.map(e=>e.source)).toEqual(args.sources);
     expect(final.workers?.[1]?.report?.answer).toBe("two");
     expect(final.workers?.[0]?.report?.answer).toBe("200 total, 2 selected");
@@ -583,6 +614,26 @@ test("a foreground execution segment hands off the existing main, its focus, too
     expect(f.hub.modules.assistantMain.mainConversation(owner)).toBe(conversation);
     expect(f.hub.modules.ai.defaultAssistantProfile(owner)).toBeUndefined();
     const id = binding.session!;
+    const session = native.readingSession(owner)!;
+    expect(session.id).toBe(id);
+    const quota = f.hub.store.agentConcurrency;
+    const release = quota.prioritize(session);
+    expect(quota.nativeAvailable(session)).toBe(false);
+    expect(quota.nativeAvailable(session,true)).toBe(true);
+    release();
+    expect(quota.nativeAvailable(session)).toBe(true);
+    const scope = "account:codex:"+"a".repeat(64);
+    const setLimit = (limit:number) => f.hub.store.db.query("INSERT OR REPLACE INTO agent_concurrency_limits VALUES(?,?)").run(scope,limit);
+    setLimit(2);
+    const background = new Jobs(f.hub.store).create({ runtime:runtime.actor.id,run:{kind:"agent",engine:"codex",prompt:"synthetic"},workdir:"~",timeout_seconds:30 },new Date());
+    f.hub.store.db.query("INSERT INTO agent_concurrency_holds VALUES(?,?)").run(background.spec.id,scope);
+    new Jobs(f.hub.store).ack(runtime.actor.id,[background.spec.id],new Date());
+    expect(quota.nativeAvailable(session)).toBe(false);
+    expect(quota.nativeAvailable(session,true)).toBe(true);
+    setLimit(1);
+    expect(quota.nativeAvailable(session,true)).toBe(false);
+    quota.finish(background.spec.id);
+    expect(quota.nativeAvailable(session)).toBe(true);
     const mcp = (tool: string, args: object, request_id = randomUUID()) =>
       f.api("/v2/native-mcp/" + id + "/call", { request_id, tool, args }, tokens.get(id)!);
     const first = f.chat(conversation, { message: "Look at this paper.", focus: { primary: publicRef, selected: [] }, workbench_receipts: true }).then(stream);
@@ -614,6 +665,9 @@ test("a foreground execution segment hands off the existing main, its focus, too
     event(id, {type:"complete",status:"done",text:"Second native answer"}, packet2.turn);
     await second;
     await native.setForeground(owner,{request_id:randomUUID(),expected_revision:1,profile:null});
+    expect(native.readingSession(owner)).toBeUndefined();
+    expect(native.readingSession(owner,id)?.id).toBe(id);
+    expect(native.readingSession(runtime.actor.id,id)).toBeUndefined();
     await stream(await f.chat(conversation,{message:"What did we just decide?"}));
     expect(JSON.stringify(seen.at(-1))).toContain("Second native answer");
     const again = await native.setForeground(owner,{...update,request_id:randomUUID(),expected_revision:2});

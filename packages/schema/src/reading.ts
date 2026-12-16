@@ -12,6 +12,7 @@ export const ReadingStart = z.strictObject({
     .max(2)
     .refine((a) => new Set(a).size === a.length),
   targets: z.array(targetKey).min(1).max(2).optional(),
+  notify: z.boolean().optional(),
   follows: idOf("job").optional(),
   question: z.string().trim().min(1).max(1200),
 });
@@ -70,6 +71,22 @@ export const ReadingReceipt = ReadingStart.extend({
 });
 export type ReadingReceipt = z.infer<typeof ReadingReceipt>;
 export const ReadingList = z.array(ReadingReceipt);
+export const ReadingUpdate = ReadingReceipt.extend({
+  subscribed: z.boolean(),
+  event: z.string().regex(/^job_[0-9A-HJKMNP-TV-Z]{26}:(done|failed|unknown|waiting_for_human)$/).optional(),
+  waiting: z.enum(["offline", "capacity", "dependency"]).optional(),
+});
+export type ReadingUpdate = z.infer<typeof ReadingUpdate>;
+export const ReadingFeed = z.strictObject({
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  items: z.array(ReadingUpdate).optional(),
+});
+export type ReadingFeed = z.infer<typeof ReadingFeed>;
+export const ReadingCommand = z.union([
+  ReadingCancel.extend({ subscribed: z.boolean() }),
+  ReadingCancel.extend({ ack: ReadingUpdate.shape.event.unwrap() }),
+]);
+export type ReadingCommand = z.infer<typeof ReadingCommand>;
 export const ReadingAPI = z.strictObject({
   runtime: idOf("act"),
   owner: idOf("act"),
