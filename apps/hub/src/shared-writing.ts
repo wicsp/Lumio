@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { text } from "./messages.ts";
 import {
   CaptureReceiptQuery,
+  KnowledgeOriginal,
+  ORIGINAL_CAPABILITY_NAME,
   AttachmentRead,
   WritingRead,
   WritingSave,
@@ -10,7 +13,7 @@ import {
   RevisionCommand,
 } from "@lumio/schema";
 import { referenceText, entityDirectory } from "@lumio/knowledge";
-import { readKnowledgeDocument, revisionHash, type VersionOrigin } from "@lumio/storage";
+import { readKnowledgeDocument, showOriginal, revisionHash, type VersionOrigin } from "@lumio/storage";
 import { describeInput, ToolInputError, type AssistantTool } from "@lumio/assistant";
 import { conflict, denied, publicInput, type RevisionModules, type Revisions } from "./revisions.ts";
 import type { HubConfig } from "./config.ts";
@@ -252,7 +255,7 @@ export function writingTools(
     spec: {
       name: "writing__save",
       description:
-        "Only on an explicit request. Create an Idea or edit read notes in one change group. Omit replace to append, otherwise supply an exact unique excerpt. Read all sources first. Keep guesses as hypothesis. Quote only exact user words. Never include personal details. A reference pane alone is not a target.",
+        "Only on an explicit request. Create an Idea or edit read notes in one change group. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read with writing__read or knowledge__original__show in this turn. Keep guesses as hypothesis. Quote only exact user words. Never include personal details. A reference pane alone is not a target.",
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {
@@ -264,6 +267,29 @@ export function writingTools(
       await check(ctx, op);
       const request_id = "write:" + revisionHash(JSON.stringify([turn, inputSave]));
       const targets = new Set(inputSave.op === "edit" ? inputSave.changes.map((c) => c.note) : []);
+      // A verified original proves a citation, never permission to edit its note.
+      // Keep this separate from writing__read even across multiple saves in this turn.
+      const contributions = inputSave.op === "edit" ? inputSave.changes : [inputSave];
+      const sources = new Set(contributions.flatMap(c => c.sources ?? []));
+      const documents = new Map(reads);
+      const missing = [...sources].filter(id => !documents.has(id));
+      if (missing.length) {
+        await check(ctx, "knowledge.document");
+        const originals = new Map<string, ReturnType<typeof KnowledgeOriginal.parse>>();
+        for (const call of m.assistantStore.calls(turn)) {
+          if (call.capability !== ORIGINAL_CAPABILITY_NAME || call.status !== "succeeded" || call.private_read) continue;
+          const original = KnowledgeOriginal.safeParse(call.result).data;
+          if (original?.note.id) originals.set(original.note.id, original);
+        }
+        for (const id of missing) {
+          const original = originals.get(id);
+          if (!original?.body.trim()) throw new HubError("CONFLICT", { key: "editing.read_source", args: [] });
+          const doc = await read(id);
+          const current = await showOriginal(config.vault, id, { stateDir: config.stateDir }).catch(() => undefined);
+          if (!isDeepStrictEqual(original, current)) conflict();
+          documents.set(id, doc);
+        }
+      }
       const render = (
         c: Extract<WritingSave, { op: "create" }> | Extract<WritingSave, { op: "edit" }>["changes"][number],
         path: string,
@@ -273,11 +299,11 @@ export function writingTools(
         const label = text("writing." + kind);
         const sources = [...new Set(c.sources ?? [])];
         const citations = sources.map((id) => {
-          const doc = reads.get(id) ?? conflict();
+          const doc = documents.get(id) ?? conflict();
           if (targets.has(id)) conflict();
           return { id, revision: doc.revision };
         });
-        const links = sources.map((id) => referenceText(path, reads.get(id)!.document.note, false));
+        const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
         return { body: ["**" + label + "**", c.text, ...links].join("\n"), origin };
       };

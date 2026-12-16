@@ -76,9 +76,12 @@ export class VoiceIdeas {
       return `[${role}](lumio:${message.id})\n\n${quote(excerpt)}`;
     }).join("\n\n");
     const heading = messages[0]!.content.split(/\r?\n/u).find(line => line.trim())?.trim() || text("voice_idea.discussion");
+    // Use link labels in the heading before truncation. The quoted messages retain the original links.
+    const title = heading.replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/gu, (_, ref, label) => label || ref)
+      .replace(/\[([^\]\n]+)\]\([^\n)]+\)/gu, "$1");
     const note = await this.authoring.create(identity, {
       request_id: turn.id, note: { kind: "idea", tags: [], derived_from: messages.map(message => message.id) },
-      body: `# ${[...heading].slice(0, 45).join("")}\n\n${body}\n`,
+      body: `# ${[...title].slice(0, 45).join("")}\n\n${body}\n`,
     }, new Date(user.created));
     return { module: "knowledge", id: note.id, label: text("voice_idea.discussion") };
   }

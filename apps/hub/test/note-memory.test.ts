@@ -1,6 +1,6 @@
 import { WorkCommandResult, RetentionInventory, DeskState, DeskBrief, TopicCommand } from "@lumio/schema";
 import { test, expect } from "bun:test";
-import { backupBusiness, restoreBusiness, VersionStore } from "@lumio/storage";
+import { writeOriginal, backupBusiness, restoreBusiness, VersionStore } from "@lumio/storage";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
@@ -757,4 +757,39 @@ test("a different desk sharing the same home does not inherit automatic recent m
   } finally {
     await f.close();
   }
+});
+
+test("two original reads permit citations, never edits, stale originals or cross-turn reuse", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const sources = ["pap_00000000000000000000000001", "pap_00000000000000000000000002"];
+    const inputs = sources.map((of, i) => ({
+      of, title: "Synthetic paper " + i, captured: "2026-01-01T00:00:00Z", extractor: "pasted@1", body: "Test " + i,
+    }));
+    const originals = await Promise.all(inputs.map(input => writeOriginal(f.vault, input)));
+    const read = async () => sources.map(ref => ({ name: "knowledge__original__show", args: { ref } }));
+    const home = async () => [{ name: "writing__read", args: { note: id } }];
+    const save = async (note: string, refs: string[], text: string) => [{
+      name: "writing__save", args: { op: "edit", changes: [
+        { note, revision: (await f.doc(note)).revision, kind: "interpretation", text, sources: refs },
+      ] },
+    }];
+    plan.push(read, home, () => save(id, sources, "Comparison"), () => save(sources[0]!, [], "Unauthorized edit"));
+    await f.chat("Compare these two papers.");
+    const body = (await f.doc(id)).document.body;
+    expect(body).toContain("Comparison");
+    expect(body).toContain("Alpha_2024_Paper.md");
+    expect(body).toContain("Zeta_2025_Study.md");
+    expect((await f.doc(sources[0]!)).document.body).not.toContain("Unauthorized edit");
+    plan.push(home, () => save(id, sources, "Unverified"));
+    await f.chat("Another comparison");
+    expect((await f.doc(id)).document.body).toBe(body);
+    plan.push(read, home, async () => {
+      await writeOriginal(f.vault, { ...inputs[0]!, body: "Replacement" }, originals[0]!.path);
+      return save(id, sources, "Stale");
+    });
+    await f.chat("A third comparison");
+    expect((await f.doc(id)).document.body).toBe(body);
+  } finally { await f.close(); }
 });
