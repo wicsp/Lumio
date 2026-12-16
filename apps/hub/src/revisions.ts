@@ -1,3 +1,4 @@
+import { CoreError } from "@lumio/foundation";
 import {
   AssistantChatRequest,
   AssistantModelResponse,
@@ -195,11 +196,19 @@ export class Revisions {
       for (const row of this.journal.pending()) {
         const actor = this.hub.actors().find((a) => a.id === row.owner && a.role === "human");
         if (!actor || this.decide(actor, { operation: "knowledge.update" }).result !== "allow") continue;
-        await this.run(row, { actor, label: "revision-recovery" }).catch(() => {
-          /* retain pending receipt */
-        });
+        const identity = { actor, label: "revision-recovery" };
+        await this.run(row, identity).catch(error => this.auditFailure(row, identity, error));
       }
     });
+  }
+  private auditFailure(row: VersionRow, identity: Identity, error: unknown) {
+    // Never log user input, filenames or exception messages.
+    const codes: string[] = [];
+    for (let e = error; e instanceof Error && codes.length < 4; e = e.cause) {
+      const code = "code" in e ? String(e.code) : "";
+      codes.push(/^[A-Z_]{2,40}$/.test(code) ? code : "UNKNOWN");
+    }
+    this.hub.audit(identity, "knowledge.update", "allow", undefined, "pending:" + row.seq + ":" + codes.join("/"));
   }
   private async run(row: VersionRow, identity: Identity) {
     if (row.state !== "pending") return;
@@ -492,7 +501,21 @@ export class Revisions {
         rows = this.journal.batch(owner, group);
       }
       for (const row of rows) await this.check(row, identity);
-      for (const row of rows) await this.run(row, identity);
+      for (const row of rows) {
+        try {
+          await this.run(row, identity);
+        } catch (error) {
+          this.auditFailure(row, identity, error);
+          // Only reconcile a known plan. Never rerun the assistant, generate a new
+          // append, or skip the unchanged-base and permission checks in run().
+          if (!writing || !(error instanceof CoreError) ||
+              !["INDEX_FAILED", "GIT_FAILED", "WRITE_FAILED"].includes(error.code) ||
+              error.cause instanceof HubError || this.modules.signal.aborted) throw error;
+          const pending = this.journal.get(row.seq);
+          if (pending?.state !== "pending") throw error;
+          await this.run(pending, identity);
+        }
+      }
       return RevisionResult.parse({
         group,
         items: this.journal.batch(owner, group).map((r) => ({ note: r.note, state: r.state })),
