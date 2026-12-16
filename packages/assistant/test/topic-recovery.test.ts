@@ -325,6 +325,45 @@ test("a tool step crossing midnight keeps the date until the next utterance", as
 const fixedNames = ["web__search","history__recall","skill__load","tools__list","tools__invoke"];
 const prefix = (input: AssistantModelRequest) => input.messages[0]!.content.split("\n").slice(0, -1).join("\n");
 
+test("discovery leaves room for a final answer grounded in the actual tool results", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(input);
+    if (inputs.length === 1) return call("skill__load", { skill: "desk" });
+    if (inputs.length === 2) return call("tools__invoke", { name: "knowledge__note__show", args: { ref: note.id } });
+    if (input.tools.length) return call("tools__list", { domain: "other" });
+    return reply("I found the note. It is not on the desk yet.");
+  } });
+  f.context.maxSteps = 4;
+  f.context.skillMode = "stable";
+  const result = await f.chat("Resume this topic");
+  expect(result.turn.status).toBe("done");
+  expect(result.messages.at(-1)?.content).toContain("not on the desk yet");
+  expect(inputs).toHaveLength(4);
+  expect(inputs[2]!.tools).toEqual(inputs[0]!.tools);
+  expect(prefix(inputs[2]!)).toEqual(prefix(inputs[0]!));
+  expect(data(inputs[2]!).tool_rounds_remaining).toBe(1);
+  expect(inputs[3]!.tools).toEqual([]);
+  expect(inputs[3]!.messages[0]!.content).toContain("No more tools");
+  expect(JSON.stringify(inputs[3]!.messages)).toContain("SYNTHETIC_EDUCATION_DECISION");
+  expect(f.store.calls(result.turn.id)).toHaveLength(3);
+});
+
+test("a model ignoring the final answer instruction cannot execute another action", async () => {
+  let requests = 0;
+  const f = scenario({ async complete(input) {
+    if (++requests === 1) return call("skill__load", { skill: "desk" });
+    expect(input.tools).toEqual([]);
+    return call("ui__navigate", { target: note });
+  } });
+  f.context.maxSteps = 2;
+  f.context.skillMode = "stable";
+  const result = await f.chat("Resume");
+  expect(result.turn.status).toBe("failed");
+  expect(requests).toBe(2);
+  expect(f.store.calls(result.turn.id).map(c => c.name)).toEqual(["skill__load"]);
+});
+
 test("stable protocol keeps schemas and instructions fixed from first use to desk, clock and daily recall", async () => {
   const inputs: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) {

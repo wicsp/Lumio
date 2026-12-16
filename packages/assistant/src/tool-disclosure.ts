@@ -153,7 +153,7 @@ export function prepareDisclosedTools<T extends DisclosableTool>(
   const invokeTool = {
     spec: {
       name: "tools__invoke",
-      description: "Invoke an authorized on-demand tool discovered via tools__list.",
+      description: "Invoke a permitted tool by name. Use skill examples directly. Only look up a definition if needed.",
       input_schema: {
         type: "object",
         required: ["name"], additionalProperties: false,
