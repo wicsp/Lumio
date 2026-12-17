@@ -119,7 +119,7 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
   const queued = pending.filter((r) => r.request_id !== active && r.status === "waiting");
   const unsent = local.filter((d) => !pending.some((r) => r.request_id === d.request_id));
   return {
-    head: pending[0],
+    head: pending.find(r=>r.status==="running") ?? pending.find(r=>r.status==="waiting"),
     queued,
     unsent,
     legacy,

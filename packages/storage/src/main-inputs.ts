@@ -1,3 +1,4 @@
+import {Deliveries, deliveryJoin, routable} from "./deliveries.ts";
 import type { Database } from "bun:sqlite";
 import { AssistantError } from "@lumio/assistant";
 import { AssistantChatRequest, MainInput, type MainInputCommand, MainInputPage } from "@lumio/schema";
@@ -7,6 +8,7 @@ function conflict(): never {
 }
 
 interface Row {
+  delivery:import("@lumio/schema").DeliveryState|null;
   seq: number;
   input: string;
   accepted: string;
@@ -18,10 +20,11 @@ interface Row {
 
 const joined = `FROM assistant_inputs i
   LEFT JOIN assistant_requests r ON r.owner=i.owner AND r.request=i.request
-  LEFT JOIN assistant_turns t ON t.id=r.turn`;
+  LEFT JOIN assistant_turns t ON t.id=r.turn ${deliveryJoin}`;
 
 /** The execution receipt is the only claim. A rollback leaves the head waiting. */
 export class MainInputs {
+  readonly deliveries:Deliveries;
   constructor(private db: Database) {
     db.exec(`CREATE TABLE IF NOT EXISTS assistant_inputs(
       owner TEXT NOT NULL, request TEXT NOT NULL,
@@ -29,6 +32,7 @@ export class MainInputs {
       seq INTEGER NOT NULL, accepted TEXT NOT NULL, input TEXT NOT NULL CHECK(json_valid(input)),
       uploaded INTEGER NOT NULL DEFAULT 0, withdrawn INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(owner, request), UNIQUE(conversation,seq))`);
+    this.deliveries=new Deliveries(db);
   }
 
   highWater(conversation: string) {
@@ -38,14 +42,14 @@ export class MainInputs {
   private find(owner: string, id: string) {
     return this.db
       .query<Row, [string, string]>(
-        `SELECT i.*,r.turn,t.status ${joined}
+        `SELECT i.*,r.turn,t.status,d.state AS delivery ${joined}
       WHERE i.owner=? AND i.request=?`,
       )
       .get(owner, id);
   }
 
   /** Called in the same transaction as main ownership validation. */
-  command(owner: string, cmd: MainInputCommand, now: string): MainInputPage {
+  command(owner: string, cmd: MainInputCommand, now: string, route?:(value:MainInput,seq:number)=>void): MainInputPage {
     const { conversation, request_id } = cmd;
     const prior = request_id && this.find(owner, request_id);
     if (cmd.action === "accept") {
@@ -70,19 +74,24 @@ export class MainInputs {
           SELECT ?,?,?,coalesce(max(seq),0)+1,?,? FROM assistant_inputs WHERE conversation=?`,
           )
           .run(owner, cmd.request_id, conversation, now, input, conversation);
+        if(value.route) {
+          if(!route)conflict();
+          route(value,this.highWater(conversation));
+        }
       }
     } else if (cmd.action === "withdraw") {
       if (!prior || MainInput.parse(JSON.parse(prior.input)).conversation !== conversation)
         throw new AssistantError("NOT_FOUND", { key: "index.conversation_not_found", args: [] });
-      if (prior.turn) conflict();
+      if (prior.turn || (prior.delivery && !["pending","blocked","next"].includes(prior.delivery))) conflict();
+      this.db.query("UPDATE assistant_delivery SET state='cancelled' WHERE conversation=? AND seq=?").run(conversation,prior.seq);
       this.db.query("UPDATE assistant_inputs SET withdrawn=1 WHERE owner=? AND request=?").run(owner, cmd.request_id);
     }
     const list = cmd.action === "list" ? cmd : undefined;
     const rows = this.db
       .query<Row, [string, string, number, string | null, string | null]>(
-        `SELECT i.*,r.turn,t.status ${joined}
+        `SELECT i.*,r.turn,t.status,d.state AS delivery ${joined}
       WHERE i.owner=? AND i.conversation=? AND i.seq>? AND (? IS NULL OR i.request=?)
-      ${list?.pending ? "AND i.withdrawn=0 AND (r.turn IS NULL OR t.status='running')" : ""}
+      ${list?.pending ? `AND i.withdrawn=0 AND (r.turn IS NULL OR t.status='running') AND (d.state IS NULL OR d.state IN ('pending','sent','next','blocked'))` : ""}
       ORDER BY i.seq LIMIT 41`,
       )
       .all(owner, conversation, list?.after ?? 0, request_id ?? null, request_id ?? null);
@@ -96,7 +105,8 @@ export class MainInputs {
           request_id: input.request_id,
           attachments: input.attachments,
           uploaded: Array.from({ length: input.attachments }, (_, i) => i).filter((i) => r.uploaded & (1 << i)),
-          status: r.status ?? (r.withdrawn ? "withdrawn" : "waiting"),
+          delivery:r.delivery??undefined,
+          status: r.status ?? (r.withdrawn ? "withdrawn" : r.delivery&&r.delivery!=="next" ? "held":"waiting"),
           turn: r.turn ?? undefined,
           ...(list?.text && { input }),
         };
@@ -130,13 +140,13 @@ export class MainInputs {
       workbench_receipts: true,
       ...(input.reply_to && {reply_to:input.reply_to}),
     });
-    if (row.withdrawn || JSON.stringify(expected) !== raw) conflict();
+    if (row.withdrawn || (row.delivery && row.delivery!=="next") || JSON.stringify(expected) !== raw) conflict();
     if (
       row.uploaded !== (1 << input.attachments) - 1 ||
       this.db
         .query(
           `SELECT 1 ${joined}
-      WHERE i.conversation=? AND i.seq<? AND i.withdrawn=0 AND r.turn IS NULL LIMIT 1`,
+      WHERE i.conversation=? AND i.seq<? AND i.withdrawn=0 AND r.turn IS NULL AND NOT ${routable} LIMIT 1`,
         )
         .get(input.conversation, row.seq)
     )

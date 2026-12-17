@@ -23,6 +23,22 @@ export const ReadingInvocation = ReadingCancel.extend({
   lease: z.string().min(16).max(128),
   output: z.string().min(1).max(24000).optional(),
 });
+const NativeRef = z.string().min(1).max(180);
+export const ResearchControl=ReadingInvocation.omit({output:true}).extend({
+  thread:NativeRef, turn:NativeRef,
+  command:z.discriminatedUnion("op",[
+    z.strictObject({op:z.literal("poll")}),
+    z.strictObject({op:z.literal("ack"),seq:z.number().int().positive(),status:z.enum(["delivered","rejected","unknown"])}),
+    z.strictObject({op:z.literal("tool"),call:NativeRef,name:z.string().min(1).max(100),args:z.string().max(40000)}),
+  ])
+});
+export type ResearchControl=z.infer<typeof ResearchControl>;
+export const ResearchControlResult=z.strictObject({
+  input:z.strictObject({seq:z.number().int().positive(),text:z.string().max(4000)}).optional(),
+  result:z.string().max(64000).optional(),
+  ok:z.boolean()
+});
+export type ResearchControlResult=z.infer<typeof ResearchControlResult>;
 export const ReadingAck = ReadingCancel.extend({ accepted: z.literal(true) });
 export const ReadingReport = z.strictObject({
   basis: z.string().trim().min(1).max(2000).optional(),
@@ -95,6 +111,7 @@ export const ReadingAPI = z.strictObject({
 });
 export type ReadingAPI = z.infer<typeof ReadingAPI>;
 export const ReadingWork = ReadingCancel.extend({
+  interactive:z.strictObject({tools:z.boolean()}).optional(),
   system: z.string().max(2000),
   input: z.string().max(320000),
   model: z.string().min(1).max(256),

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { idOf, NativeRuntimeCommand, NativeRuntimeMessage, type ClaudeBackgroundResult } from "@lumio/schema";
 import type { RuntimeConfig } from "../config.ts";
 import { NativeLocalStore } from "./store.ts";
+import { ResearchControlResult } from "@lumio/schema";
 import { NativeManager } from "./manager.ts";
 import { ConnectionAuth } from "./connection-auth.ts";
 import { queryClaudeQuota } from "./claude-quota.ts";
@@ -24,8 +25,8 @@ export async function runNativeChannel(
     pendingFlush = false;
   let controller: AbortController | undefined;
   let claudeFlight: { account?: string; result: Promise<ClaudeBackgroundResult> } | undefined;
-  const post = async (value: unknown) => {
-    const r = await fetch(`${config.url}/v2/runtime/native/events`, {
+  const post = async (value: unknown,endpoint="events") => {
+    const r = await fetch(`${config.url}/v2/runtime/native/${endpoint}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${config.token}`,
@@ -37,6 +38,7 @@ export async function runNativeChannel(
       signal: AbortSignal.any([signal, controller!.signal, AbortSignal.timeout(10000)]),
     });
     if (!r.ok) throw new Error("Native channel unavailable");
+    return r;
   };
   const flush = () => {
     pendingFlush = true;
@@ -77,6 +79,8 @@ export async function runNativeChannel(
         if (!response.ok || !response.body) throw new Error("Native channel unavailable");
         channel = response.headers.get("x-lumio-native-channel") ?? undefined;
         if (!channel) throw new Error("Native handshake unavailable");
+        manager.exchange=response.headers.get("X-Lumio-Steering")==="1"?async packet=>
+          ResearchControlResult.parse(await (await post(packet,"steer")).json()):undefined;
         const connectionAuth = response.headers.get("x-lumio-native-connection-auth") === "1";
         const connectionUsage = response.headers.get("x-lumio-native-connection-usage") === "1" && connectionAuth;
         const antigravityUsage = process.platform === "darwin" && !!antigravityConnection && response.headers.get("x-lumio-native-antigravity-usage") === "1";
@@ -171,6 +175,7 @@ export async function runNativeChannel(
       } catch {
         /* The durable outbox remains for the next authenticated channel. */
       } finally {
+        manager.exchange=undefined;
         channel = undefined;
         current.abort();
         await manager.disconnect();

@@ -190,7 +190,8 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         if (!modules.assistantMain.isMain(owner,cmd.conversation))
           throw new HubError("NOT_FOUND",{key:"index.conversation_not_found",args:[]});
         if (cmd.action === "accept") modules.assistantStore.receipt(owner,cmd.request_id); // check purge tombstone
-        return modules.assistantStore.inputs.command(owner,cmd,now.toISOString());
+        modules.research.reconcile();
+        return modules.assistantStore.inputs.command(owner,cmd,now.toISOString(),(value,seq)=>modules.research.route(owner,value,seq));
       }).immediate();
       return Response.json(page,{headers:{"Cache-Control":"no-store"}});
     }

@@ -2,7 +2,7 @@ import type { DiscussionItem, DiscussionTarget, MainInput, DiscussionPage } from
 
 export type DiscussionView = "all" | "desk" | "active";
 export type LiveAnswer = { input: MainInput; text: string };
-export type ReplyChoice = { target: DiscussionTarget; label: string };
+export type ReplyChoice = { target: DiscussionTarget; label: string; route?:import("@lumio/schema").InputRoute };
 export interface DiscussionMemory {
   items: DiscussionItem[];
   before?: string;

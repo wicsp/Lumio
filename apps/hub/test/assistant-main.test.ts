@@ -438,6 +438,37 @@ test("main inputs survive restart, preserve 20 separate scenes, and claim only t
   } finally {await f.close()}
 });
 
+test("fast supplements arrive after a complete tool batch and never replay as normal questions",async()=>{
+  let inject:()=>Promise<void>,step=0;
+  const f=await fixture({async complete(input){
+    if(step++===0){
+      await inject();
+      return {content:"",tool_calls:[{id:"list",name:toolName("work.task.list"),args:{}}]};
+    }
+    expect(input.messages.at(-2)?.role).toBe("tool");
+    expect(input.messages.at(-1)).toMatchObject({role:"user"});
+    expect(input.messages.at(-1)?.content).toContain("verify this");
+    return reply;
+  }});
+  try {
+    const {conversation}=AssistantMain.parse(await (await f.ensure()).json());
+    const post=async(args:object)=>MainInputPage.parse(await (await f.api("/v2/assistant/inputs","POST",{conversation,...args})).json()).items;
+    const input={request_id:randomUUID(),conversation,message:"look up tasks"};
+    const base={action:"accept",attachments:0,sent:new Date().toISOString()};
+    await post({...base,...input});
+    inject=async()=>{
+      const extra={...base,message:"verify this",request_id:randomUUID(),reply_to:{role:"user",request_id:input.request_id},route:{kind:"fast"}};
+      expect((await post(extra))[0]?.delivery).toBe("pending");
+      expect((await post(extra))[0]?.delivery).toBe("pending");
+    };
+    const result=await f.chat({...input,keep_running:true,workbench_receipts:true});
+    expect(AssistantChatResult.parse(await result.json()).turn.status).toBe("done");
+    expect(step).toBe(2);
+    expect(await post({action:"list",pending:true})).toHaveLength(0);
+    expect((await post({action:"list"})).map(x=>x.delivery)).toEqual([undefined,"delivered"]);
+  }finally{await f.close()}
+});
+
 test("a running stream does not block acceptance or let a late stop affect its successor",async()=>{
   const f=await fixture({async complete(_,opts){
     opts.token("waiting");

@@ -32,7 +32,9 @@ export function ParallelPicker({
   );
   const [mode, setMode] = useState<"observe" | "answer">(binding.parallel?.mode ?? "observe");
   const pair = binding.parallel;
-  const unchanged = pair && binding.profile === fast && pair.profile === slow && pair.mode === mode;
+  const [tools, chooseTools] = useState(!!pair?.tools);
+  const unchanged =
+    pair && tools === !!pair.tools && binding.profile === fast && pair.profile === slow && pair.mode === mode;
   return (
     <details className="pd-parallel" open={!!pair}>
       <summary>
@@ -57,7 +59,7 @@ export function ParallelPicker({
             </select>
           </label>
           <label>
-            {zh ? "独立研究（只读）" : "Independent research (read only)"}
+            {zh ? "独立研究" : "Independent research"}
             <select value={slow} onChange={(e) => setSlow(e.target.value)}>
               {deep.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -73,15 +75,28 @@ export function ParallelPicker({
               <option value="answer">{zh ? "直接接在快答后面" : "Directly after fast reply"}</option>
             </select>
           </label>
+          <label>
+            <input type="checkbox" checked={tools} onChange={(e) => chooseTools(e.target.checked)} />
+            {zh ? "允许研究助手使用共享工具" : "Enable shared tools for research"}
+          </label>
+          {tools && (
+            <p>
+              {zh
+                ? "共享笔记内容可发给 OpenAI，公开搜索使用快助手连接。允许写笔记、导入和委派，保留现有审批。仅快助手操作页面。"
+                : "Shared notes can be sent to OpenAI. Public searches use the fast connection. Allows writing, importing and delegating with existing approvals. Only the fast assistant controls pages."}
+            </p>
+          )}
           <p>
             {zh
-              ? "快助手接收正常对话上下文，独占工具操作。Mac Codex 会经 OpenAI 独立处理启用后新提交的文字、同桌最近 5 条原话和公开页面标题。附件不转发。两端分别消耗额度。"
-              : "The API sees normal chat context and alone controls tools. Mac Codex via OpenAI sees new text, up to five preceding same-desk inputs and public page titles. No attachments. Both use quota."}
+              ? "快助手接收正常对话上下文。Mac Codex 会经 OpenAI 独立处理启用后新提交的文字、同桌最近 5 条原话和公开页面标题。附件不转发。两端分别消耗额度。"
+              : "The API sees normal chat context. Mac Codex via OpenAI sees new text, up to five preceding same-desk inputs and public page titles. No attachments. Both use quota."}
           </p>
           <button
             type="button"
             disabled={!!unchanged}
-            onClick={() => fast && slow && void save(fast, { profile: slow, mode })}
+            onClick={() =>
+              fast && slow && void save(fast, { profile: slow, mode, ...(tools && { tools: true as const }) })
+            }
           >
             {pair ? (zh ? "更新双路配置" : "Update pair") : zh ? "同意并开启" : "Enable both"}
           </button>
@@ -156,7 +171,16 @@ export function useResearch(
   return { updates, revision };
 }
 
-export function ResearchLine({ result, session }: { result: ResearchResult; session: Session }) {
+type Reply = (choice: import("./discussion-model.ts").ReplyChoice) => void;
+export function ResearchLine({
+  result,
+  session,
+  reply,
+}: {
+  reply: Reply;
+  result: ResearchResult;
+  session: Session;
+}) {
   const zh = lang() === "zh";
   const [error, fail] = useState("");
   const [stopping, stop] = useState(false);
@@ -204,8 +228,36 @@ export function ResearchLine({ result, session }: { result: ResearchResult; sess
       ) : (
         <>
           <span>
-            {label} · {states[state]} · {result.runtime}
+            {label} · {states[state]} · {result.runtime} ·{" "}
+            {result.tools ? (zh ? "共享工具" : "Shared tools") : zh ? "只读" : "Read only"}
           </span>
+          {studying(result) &&
+            (["research", "after"] as const).map((kind) => (
+              <button
+                type="button"
+                key={kind}
+                data-steer={kind}
+                onClick={() =>
+                  reply({
+                    label: result.preview ?? "#" + result.seq,
+                    target: { request_id: result.request_id, role: "user" },
+                    route: { kind, job: result.job },
+                  })
+                }
+              >
+                {kind === "after"
+                  ? zh
+                    ? "等研究完成再继续"
+                    : "Wait for result"
+                  : result.interactive === false
+                    ? zh
+                      ? "下一轮补充"
+                      : "Follow up next turn"
+                    : zh
+                      ? "补充给研究"
+                      : "Steer research"}
+              </button>
+            ))}
           {studying(result) && (
             <button
               type="button"

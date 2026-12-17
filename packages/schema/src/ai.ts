@@ -57,7 +57,7 @@ export const AssistantDefaultBindingUpdate = z.strictObject({
   expected_revision: Revision.optional(),
 });
 /** ADR 0120: independent from assistant.default, including after clearing. */
-const ParallelRole = z.strictObject({ profile: idOf("aip"), mode: z.enum(["observe","answer"]) });
+const ParallelRole = z.strictObject({ tools:z.literal(true).optional(), profile: idOf("aip"), mode: z.enum(["observe","answer"]) });
 export const ForegroundBinding = z.strictObject({
     parallel: ParallelRole.extend({ runtime: z.string(), model: z.string() }).optional(),
     profile: idOf("aip").nullable(), revision: z.number().int().nonnegative(),
@@ -103,6 +103,11 @@ export const CodexQuotaResult = z.union([
     z.strictObject({ status: z.enum(["error", "unsupported"]), binding: NativeAccountBinding.optional() }),
 ]);
 export type CodexQuotaResult = z.infer<typeof CodexQuotaResult>;
+export const NativeSteering = z.strictObject({
+  session:idOf("ais"),turn:idOf("turn"),command:z.string().min(1),thread:z.string().min(1).max(256),native:z.string().min(1).max(256),
+  ack:z.strictObject({seq:z.number().int().positive(),status:z.enum(["delivered","rejected","unknown"])}).optional(),
+});
+export type NativeSteering=z.infer<typeof NativeSteering>;
 export const NativeRuntimeCommand = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
         generation: z.string().uuid(), account: z.string().regex(/^[a-f0-9]{64}$/).optional() }),

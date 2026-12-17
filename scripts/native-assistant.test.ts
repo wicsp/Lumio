@@ -1,5 +1,8 @@
 import { Jobs } from "../apps/hub/src/jobs.ts";
-import { ReadingWork } from "../packages/schema/src/index.ts";
+import { ResearchActions } from "../apps/hub/src/research-actions.ts";
+import { steerNative } from "../apps/runtime/src/research-channel.ts";
+import { NativeError } from "../apps/runtime/src/native/isolation.ts";
+import { ResearchControlResult,ReadingWork } from "../packages/schema/src/index.ts";
 import { homedir,tmpdir } from "node:os";
 import { test, expect, spyOn } from "bun:test";
 import { mkdtemp, rm, mkdir, readFile, copyFile, chmod, stat,realpath } from "node:fs/promises";
@@ -113,6 +116,18 @@ async function fixture(options: {
     const close = async () => { await manager.stop(); await accounts?.stop(); channel = undefined; abort?.abort(); await reading; await hub.stop(); store.close(); await rm(root, { recursive: true, force: true }); };
     return { actor, runtimeToken, root, local, hub, client, profile, connection, create, close, store, manager, accounts, url, owner, connect };
 }
+test("native steering binds expected turn and distinguishes timeout, stale acknowledgement and rejection",async()=>{
+  const run=(request:Parameters<typeof steerNative>[0]["request"])=>steerNative({request},"thread","native","extra");
+  expect(await run(async(method,params)=>{
+    expect(method).toBe("turn/steer");
+    expect(params).toMatchObject({threadId:"thread",expectedTurnId:"native"});
+    return {turnId:"native"};
+  })).toBe("delivered");
+  expect(await run(async()=>({turnId:"another"}))).toBe("unknown");
+  expect(await run(async()=>{throw new NativeError("native.timeout")})).toBe("unknown");
+  expect(await run(async()=>{throw new NativeError("native.rpc_failed")})).toBe("rejected");
+});
+
 test("parallel foreground independently reviews accepted text and keeps tools with the fast role", async () => {
   const f = await fixture({ connectionAuth:true, codexVersion:"0.177.1" });
   try {
@@ -126,6 +141,11 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     spyOn(ai,"model").mockReturnValue(selected);
     let calls=0;
     spyOn(selected.model,"complete").mockImplementation(async input => {
+      if (calls===3) {
+        const request=JSON.parse(input.messages.at(-1)!.content);
+        expect(request.research_result.answer).toBe("new evidence");
+        expect(request.user_message).toBe("wait for this one");
+      }
       if (calls===1) expect(input.messages.at(-1)?.content).toContain("response_role");
       if (calls===0) expect(input.messages.at(-1)?.content).not.toContain("response_role");
       calls++;
@@ -143,13 +163,13 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     };
     const updates=async()=> (await client.discussion({conversation,research_only:true})).updates!;
     const jobs=new Jobs(hub.store);
-    const post=(path:string,data:object)=>fetch(f.url+path,{method:"POST",headers:{
+    const post=(path:string,data:object,interactive=false)=>fetch(f.url+path,{method:"POST",headers:{...(interactive&&{"X-Lumio-Research":"1"}),
       Authorization:"Bearer "+f.runtimeToken,"Content-Type":"application/json"},body:JSON.stringify(data)});
-    async function claim(job:string) {
+    async function claim(job:string,interactive=false) {
       expect(hub.store.readingReady!(jobs.get(job))).toBe(true);
       jobs.ack(f.actor.id,[job],new Date());
       const lease=jobs.get(job).spec.lease;
-      const send=(output?:string)=>post("/v2/runtime/reading",{job,lease,output});
+      const send=(output?:string)=>post("/v2/runtime/reading",{job,lease,output},interactive);
       const packet=ReadingWork.parse(await (await send()).json());
       expect((await send()).ok).toBe(false);
       return {packet,send,finish:()=>post("/v1/runtime/results",{job,lease,status:"done",finished:new Date().toISOString()})};
@@ -163,7 +183,46 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     await client.assistantChat(a);
     await client.assistantChat(a);
     const first=(await updates())[0]!;
-    const worker=await claim(first.job);
+    const worker=await claim(first.job,true);
+    const supplemental=async(kind:"research"|"after",message:string)=> (await client.mainInputs({
+      request_id:crypto.randomUUID(),conversation,message,action:"accept",attachments:0,sent:new Date().toISOString(),
+      reply_to:{request_id:a.request_id,role:"user"},route:{kind,job:first.job}
+    })).items[0]!;
+    const supplement=await supplemental("research","test the alternative");
+    const dependency=await supplemental("after","wait for this one");
+    expect(supplement.delivery).toBe("pending");
+    expect(dependency.delivery).toBe("blocked");
+    const control=(command:object,turn="native",lease=jobs.get(first.job).spec.lease)=>post("/v2/runtime/research",{
+      thread:"thread",turn,job:first.job,lease,command
+    });
+    expect((await control({op:"poll"},"wrong","x".repeat(24))).ok).toBe(false);
+    expect(ResearchControlResult.parse(await (await control({op:"poll"})).json()).input?.seq).toBe(supplement.seq);
+    expect((await control({op:"poll"},"wrong")).ok).toBe(false);
+    expect(ResearchControlResult.parse(await (await control({op:"poll"})).json()).input).toBeUndefined();
+    expect((await control({op:"tool",name:"list",args:"{}",call:"call"})).ok).toBe(false);
+    const ack={op:"ack",seq:supplement.seq,status:"delivered"};
+    expect(ResearchControlResult.parse(await (await control(ack)).json()).ok).toBe(true);
+    expect(ResearchControlResult.parse(await (await control(ack)).json()).ok).toBe(false);
+    await supplemental("research","lost acknowledgement");
+    await control({op:"poll"});
+    const actions=new ResearchActions(hub.store,()=>[]);
+    const tool={spec:{name:"writing__save"},effect:"write"} as Parameters<typeof actions.execute>[3];
+    const turn=hub.modules.research.row(first.job)!.turn;
+    let writes=0;
+    const submit=(role:"fast"|"research",args:object)=>actions.execute(turn,role,crypto.randomUUID(),tool,{...args},async()=>++writes);
+    await Promise.all([submit("fast",{a:1,b:2}),submit("research",{b:2,a:1})]);
+    await submit("fast",{b:2,a:1});
+    expect(writes).toBe(1);
+    expect(actions.receipts(turn).map(r=>r.state)).toEqual(["done","shared","shared"]);
+    const importer={...tool,spec:{...tool.spec,name:"capture__import_link"}};
+    for(const url of ["https://arxiv.org/abs/2005.11401","https://arxiv.org/pdf/2005.11401.pdf"])
+      await actions.execute(turn,"research",crypto.randomUUID(),importer,{url},async()=>++writes);
+    expect(writes).toBe(2);
+    const dispatch={...tool,spec:{...tool.spec,name:"work__task__dispatch"}};
+    await expect(actions.execute(turn,"research","uncertain",dispatch,{task:"sample"},async()=>{throw Error("lost")})).rejects.toThrow("lost");
+    await actions.execute(turn,"fast","other",dispatch,{task:"sample"},async()=>++writes);
+    expect(writes).toBe(2);
+    expect(actions.receipts(turn).slice(-2).map(a=>a.state)).toEqual(["unknown","shared"]);
     expect(worker.packet.route.method).toBe("codex");
     expect(worker.packet.input).toContain(a.message);
     expect((await updates())[0]?.preview).toBe(a.message);
@@ -172,6 +231,13 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     const b=await accept("what is running","desk_00000000000000000000000001");
     expect((await client.assistantChat(b)).turn.status).toBe("done");
     expect(calls).toBe(3);
+    const otherTurn=hub.modules.research.row((await updates())[0]!.job)!.turn;
+    const saveDiscussion={...tool,spec:{...tool.spec,name:"knowledge__idea__save_discussion"}};
+    let notes=0;
+    await actions.execute(otherTurn,"research","new",tool,{title:"different request"},async()=>++notes);
+    await actions.execute(otherTurn,"fast","legacy",saveDiscussion,{},async()=>++notes);
+    expect(notes).toBe(1);
+    expect(actions.receipts(otherTurn).map(a=>a.state)).toEqual(["done","shared"]);
     expect((await updates())[1]!.state).toBe("running");
     const answer={answer:"new evidence",basis:"from the question",citations:[first.seq]};
     expect((await worker.send("not-json")).status).toBe(409);
@@ -181,9 +247,18 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     expect((await worker.finish()).ok).toBe(true);
     const page=await client.discussion({conversation});
     expect(page.items[1]?.research?.output).toEqual(answer);
+    expect(page.items[1]?.deliveries?.map(d=>d.state)).toEqual(["delivered","next","unknown"]);
+
     expect(page.items[1]?.answer?.content).toBe("fast-only response");
     const second=await claim((await updates())[0]!.job);
     expect(second.packet.input).not.toContain(a.message);
+    const resumed=await client.assistantChat({conversation,request_id:dependency.request_id,keep_running:true,workbench_receipts:true,
+      message:"wait for this one",reply_to:{role:"user",request_id:a.request_id}});
+    expect(resumed.turn.status).toBe("done");
+    const due=(await updates()).find(r=>r.request_id===dependency.request_id)!;
+    const downstream=await claim(due.job);
+    expect(JSON.parse(downstream.packet.input).dependency).toEqual({seq:first.seq,answer:"new evidence"});
+    await client.cancelJob(due.job);
     await bind("answer");
     expect((await second.send(JSON.stringify(answer))).ok).toBe(false);
     const c=await accept("third");
@@ -204,7 +279,7 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     expect((await updates())[0]?.state).toBe("cancelled");
     await bind();
     await client.assistantChat(await accept("single"));
-    expect(await updates()).toHaveLength(4);
+    expect(await updates()).toHaveLength(5);
   } finally { await f.close(); }
 });
 

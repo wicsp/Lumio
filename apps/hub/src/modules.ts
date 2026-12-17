@@ -1,3 +1,6 @@
+import {ResearchActions} from "./research-actions.ts";
+import {webSearchTool} from "./assistant-web-search.ts";
+import {AssistantChatRequest as ResearchInput} from "@lumio/schema";
 import { ParallelResearch } from "./parallel-research.ts";
 import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
@@ -266,7 +269,20 @@ export class BusinessModules {
     this.explorations = new Explorations(store, this,
       () => options.assistantModel ?? (config.assistantModel ? configuredModel(config.assistantModel) : undefined),
       { max_tokens: config.explorationMaxTokens, max_ms: config.explorationMaxMs }, now, this.signal);
-    this.research = new ParallelResearch(store,this,now);
+    const actions=new ResearchActions(store,(row,previous)=>{
+      const record=this.assistantStore.receipt(row.owner,row.request);
+      if(!record || record.turn!==row.turn)return [];
+      const input=ResearchInput.parse(JSON.parse(record.input));
+      const profile=this.native.foreground(row.owner).effective;
+      return [...this.capabilities.tools(),
+        ...writingTools(config,store,this,options.authorize??authorize,now,input,row,previous),
+        webSearchTool(()=> {
+          if(!profile)return;
+          const {model}=this.ai.model(row.owner,profile);
+          return model.searchWeb.bind(model);
+        })];
+    });
+    this.research = new ParallelResearch(store,this,now,actions);
     this.readings = new Readings(store, this, config.localRuntime, now, config.readingEndpoints);
     this.watchdog = new Watchdog(store, this.notices, () => this.workStore.tasks(), config.watchdogIntervalMinutes * 60_000, now);
     this.funAsr = new FunAsr(options.funAsr, this.signal);
@@ -294,6 +310,10 @@ export class BusinessModules {
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+      dependency:(owner,conversation,request)=>this.research.dependency(owner,conversation,request),
+      coordinate:(turn,call,tool,args,run)=>actions.execute(turn,"fast",call,tool,args,run),
+      steer:turn=>this.assistantStore.inputs.deliveries.claim(turn,"fast"),
+      delivered:(turn,seq)=>this.assistantStore.inputs.deliveries.move(turn,"fast",seq,"sent","delivered"),
       foreground: (owner,turn) => this.native.target(owner,turn),
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),

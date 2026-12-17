@@ -4,7 +4,7 @@ import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, Revisio
 export * from "./revisions.ts";
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "./image-hosting.ts";
 import { AIQuotaSnapshot, AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate, ClaudeQuotaBindings, ClaudeQuotaSample, ClaudeBackgroundResult } from "./ai-usage.ts";
-import {ForegroundBinding,ForegroundUpdate,AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIUsageBinding,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIConfiguration,AIConfigurationDelete,AIConfigurationDeleted,AIModel,AIRuntime,NativeAccountBinding,NativeConnectionAction,NativeConnectionView,NativeSession,NativeRuntimeView,NativeApproval,NativeAction,NativeCreate,NativeEventData,NativeEventRecord,NativeRuntimeCommand,NativeRuntimeMessage,NativeMCPRequest,NativeMCPResult} from "./ai.ts";
+import {ForegroundBinding,ForegroundUpdate,AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIUsageBinding,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIConfiguration,AIConfigurationDelete,AIConfigurationDeleted,AIModel,AIRuntime,NativeAccountBinding,NativeConnectionAction,NativeConnectionView,NativeSession,NativeRuntimeView,NativeApproval,NativeAction,NativeCreate,NativeEventData,NativeEventRecord,NativeSteering,NativeRuntimeCommand,NativeRuntimeMessage,NativeMCPRequest,NativeMCPResult} from "./ai.ts";
 import { KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeContext, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "./knowledge-editing.ts";
 /**
  * @lumio/schema —— Lumio 的契约，唯一事实来源（ADR 0003）。
@@ -18,7 +18,7 @@ import { Collection, CollectionBrowserPage, CollectionSubmit } from "./collectio
 export * from "./knowledge-graph.ts";
 export * from "./entities.ts";
 export * from "./job.ts";
-import { ReadingFeed, ReadingUpdate, ReadingCommand, ReadingTarget, ReadingWorker, ReadingAPI, ReadingWork, ReadingStart, ReadingLookup, ReadingCancel, ReadingReceipt, ReadingList, ReadingAck, ReadingInvocation, ReadingReport } from "./reading.ts";
+import { ResearchControl, ResearchControlResult, ReadingFeed, ReadingUpdate, ReadingCommand, ReadingTarget, ReadingWorker, ReadingAPI, ReadingWork, ReadingStart, ReadingLookup, ReadingCancel, ReadingReceipt, ReadingList, ReadingAck, ReadingInvocation, ReadingReport } from "./reading.ts";
 export * from "./reading.ts";
 export * from "./project-operation.ts";
 export * from "./project-delivery-setup.ts";
@@ -100,7 +100,7 @@ export const CONTRACTS = {
   "aliyun-billing-update": AliyunBillingUpdate,
   "claude-quota-bindings": ClaudeQuotaBindings, "claude-quota-sample": ClaudeQuotaSample, "claude-background-result": ClaudeBackgroundResult,
   "native-account-binding": NativeAccountBinding, "native-connection-action": NativeConnectionAction, "native-connection-view": NativeConnectionView,
-  "native-session": NativeSession, "native-runtime-view": NativeRuntimeView, "native-approval": NativeApproval, "native-action": NativeAction, "native-create": NativeCreate, "native-event": NativeEventData, "native-event-record": NativeEventRecord, "native-runtime-command": NativeRuntimeCommand, "native-runtime-message": NativeRuntimeMessage, "native-mcp-request": NativeMCPRequest, "native-mcp-result": NativeMCPResult,
+  "native-session": NativeSession, "native-runtime-view": NativeRuntimeView, "native-approval": NativeApproval, "native-action": NativeAction, "native-create": NativeCreate, "native-event": NativeEventData, "native-event-record": NativeEventRecord, "native-steering":NativeSteering, "native-runtime-command": NativeRuntimeCommand, "native-runtime-message": NativeRuntimeMessage, "native-mcp-request": NativeMCPRequest, "native-mcp-result": NativeMCPResult,
   "knowledge-graph-args": KnowledgeGraphArgs,
   "knowledge-graph": KnowledgeGraph,
   "knowledge-graph-edge": KnowledgeGraphEdge,
@@ -133,7 +133,7 @@ export const CONTRACTS = {
   "ai-note-command": KnowledgeAiNoteCommand,
   "resource-summary": ResourceSummary,
   "reading-feed": ReadingFeed, "reading-update": ReadingUpdate, "reading-command": ReadingCommand,
-  "reading-target": ReadingTarget, "reading-worker": ReadingWorker, "reading-api": ReadingAPI, "reading-work": ReadingWork,
+  "research-control":ResearchControl, "research-control-result":ResearchControlResult, "reading-target": ReadingTarget, "reading-worker": ReadingWorker, "reading-api": ReadingAPI, "reading-work": ReadingWork,
   "reading-start": ReadingStart, "reading-lookup": ReadingLookup, "reading-cancel": ReadingCancel,
   "reading-receipt": ReadingReceipt, "reading-list": ReadingList, "reading-report": ReadingReport,
   "reading-invocation": ReadingInvocation, "reading-ack": ReadingAck,

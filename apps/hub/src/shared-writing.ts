@@ -258,7 +258,7 @@ export function writingTools(
     spec: {
       name: "writing__save",
       description:
-        "Only on an explicit request. Create an Idea or edit read notes in one change group. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read with writing__read or knowledge__original__show in this turn. Keep guesses as hypothesis. Quote only exact user words. Never include personal details. A reference pane alone is not a target.",
+        "Only on an explicit request. Create an Idea with op=create, or edit read notes in one change group. Choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read with writing__read or knowledge__original__show in this turn. Keep guesses as hypothesis. Quote only exact user words. Never include personal details. A reference pane alone is not a target.",
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {

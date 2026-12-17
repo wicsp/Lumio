@@ -3,7 +3,7 @@ import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo } from "rea
 import { X, ArrowDown, CornerDownLeft, ChevronRight, Clock3 } from "lucide-react";
 import type { DiscussionItem, DiscussionPage, Job, MainInputReceipt, ResourceRef } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
-import { t } from "../i18n.ts";
+import { t, lang } from "../i18n.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import type { DeskDecision, DeskModel, PaperRef } from "./state.ts";
 import { pendingInputs } from "../main-outbox.ts";
@@ -56,24 +56,40 @@ function Heading({ primary, right, name }: { primary?: ResourceRef; right?: Reso
   ) : null;
 }
 
+function deliveryLabel(state:NonNullable<MainInputReceipt["delivery"]>){
+  return lang()==="zh"?{pending:"待投递",sent:"等待确认",delivered:"已送达",next:"下一轮处理",unknown:"送达待核实",blocked:"等待研究完成",cancelled:"已取消"}[state]:state;
+}
+function Receipts({row}:{row?:DiscussionItem}){
+ const zh=lang()==="zh";
+ return <>
+ {row?.deliveries?.map(d=><div key={d.seq} className="pd-disc-question"><small>{d.route.kind==="fast"?t("Steer fast reply"):d.route.kind==="research"?t("Steer research"):t("Wait for result")} · {deliveryLabel(d.state)}</small><p>{d.text}</p></div>)}
+ {!!row?.actions?.length&&<details><summary>{zh?"工具记录":"Actions"} · {row.actions.length}
+ {row.actions.some(a=>["unknown","conflict","failed"].includes(a.state))&&(zh?" · 请核对":" · Review")}</summary>
+ {row.actions.map((a,i)=><p key={i}>{zh?(a.role==="fast"?"快答":"研究"):a.role} · {a.name} · {zh?{running:"进行中",done:"已完成",shared:"已阻止重复提交",conflict:"操作冲突",unknown:"结果待核实",failed:"未成功"}[a.state]:a.state}</p>)}</details>}
+ </>;
+}
+function steer(p:Props,request_id:string,label:string){
+ return <button className="pd-disc-reply" data-steer="fast" onClick={()=>p.reply({label,target:{role:"user",request_id},route:{kind:"fast"}})}>{t("Steer fast reply")}</button>;
+}
 function Activity({ p, items }: { p: Props; items: MainInputReceipt[] }) {
   const pending=p.research.filter(studying);
   const jobs = p.jobs.filter(job=>!p.research.some(r=>r.job===job.spec.id) && (job.status==="running" || job.status==="queued"));
   return (
     <div className="pd-disc-body pd-activity">
-      {pending.map(r=><article key={r.job}><small>#{r.seq}</small><p>{r.preview}</p><ResearchLine result={r} session={p.session}/></article>)}
+      {pending.map(r=><article key={r.job}><small>#{r.seq}</small><p>{r.preview}</p><ResearchLine reply={p.reply} result={r} session={p.session}/></article>)}
       {pending.length + items.length + jobs.length + p.decisions.length === 0 && <p>{t("No ongoing work")}</p>}
       {items.map((row) => (
         <article key={row.request_id}>
           <small>
-            {row.status === "running"
+            {row.delivery ? deliveryLabel(row.delivery) : row.status === "running"
               ? t("In progress")
               : row.attachments > row.uploaded.length
                 ? t("Waiting for files")
                 : t("Saved, awaiting reply")}
           </small>
           <p>{row.input?.message}</p>
-          {row.input && (
+          {row.input&&row.status==="running"&&steer(p,row.request_id,row.input.message)}
+          {row.input && !row.delivery && (
             <button
               onClick={() =>
                 p.reply({ label: row.input!.message, target: { request_id: row.request_id, role: "user" } })
@@ -322,7 +338,9 @@ function Timeline({
             </small>
           )}
         </div>
-        {row.research && <ResearchLine key={row.research.job} result={row.research} session={session}/>}
+        {row.status==="running"&&steer(p,request_id,question.content)}
+        <Receipts row={row}/>
+        {row.research && <ResearchLine reply={p.reply} key={row.research.job} result={row.research} session={session}/>}
         <button
           className="pd-disc-reply"
           onClick={() =>
@@ -383,6 +401,8 @@ function Timeline({
               <Heading primary={live.input.focus?.primary} name={origin(live.input.focus?.scene?.desk)} />
             </div>
             <div className="pd-disc-question">{live.input.message}</div>
+            {steer(p,live.input.request_id,live.input.message)}
+            <Receipts row={page.items.find(r=>r.request_id===live.input.request_id)}/>
             <div className="pd-disc-answer">{live.text ? <Markdown text={live.text} /> : t("Still working")}</div>
           </article>
         )}
