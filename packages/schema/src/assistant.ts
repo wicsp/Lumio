@@ -241,7 +241,22 @@ export type AssistantChatStopRequest = z.infer<typeof AssistantChatStopRequest>;
 /** ADR 0126. The source and the current reading scene are independent. */
 export const DiscussionTarget = z.strictObject({request_id:RequestId,role:z.enum(["user","assistant"])});
 export type DiscussionTarget = z.infer<typeof DiscussionTarget>;
+export const ResearchOutput = z.strictObject({
+  answer: z.string().trim().max(12000),
+  basis: z.string().trim().max(2400),
+  citations: z.array(z.number().int().positive().safe()).max(8),
+});
+export const ResearchStatus = z.strictObject({
+  request_id: RequestId, job: idOf("job"), seq: z.number().int().positive(),
+  mode: z.enum(["observe", "answer"]),
+  state: z.enum(["queued","running","done","silent","failed","cancelled","unknown"]),
+  runtime: z.string(), model: z.string(), preview:z.string().max(96).optional(),
+});
+export type ResearchStatus = z.infer<typeof ResearchStatus>;
+export const ResearchResult = ResearchStatus.extend({ output: ResearchOutput.optional() });
+export type ResearchResult = z.infer<typeof ResearchResult>;
 export const DiscussionQuery = z.strictObject({
+  research_only: z.literal(true).optional(),
   conversation:idOf("conv"), before:idOf("turn").optional(),
   desk:FocusSnapshot.shape.scene.unwrap().shape.desk.optional(),
   materials:z.array(z.string().min(1).max(256)).max(32).optional(),
@@ -249,13 +264,14 @@ export const DiscussionQuery = z.strictObject({
 export type DiscussionQuery = z.infer<typeof DiscussionQuery>;
 const DiscussionText=z.strictObject({id:idOf("amsg"),content:z.string(),created:Timestamp});
 export const DiscussionItem=z.strictObject({
+  research: ResearchResult.optional(),
   turn:idOf("turn"), request_id:RequestId, status:TurnStatus, question:DiscussionText,
   answer:DiscussionText.optional(), desk:DiscussionQuery.shape.desk, primary:ResourceRef.optional(),
   right:ResourceRef.optional(), reply_to:DiscussionTarget.optional(), sent:Timestamp.optional(),
   linked_desk:DiscussionQuery.shape.desk, presentation:z.enum(["stale","deferred"]).optional(),
 });
 export type DiscussionItem=z.infer<typeof DiscussionItem>;
-export const DiscussionPage=z.strictObject({items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
+export const DiscussionPage=z.strictObject({updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
 export type DiscussionPage=z.infer<typeof DiscussionPage>;
 
 export const AssistantChatRequest = z.strictObject({
@@ -398,7 +414,7 @@ export const ASSISTANT_REASONING_DELTA_LIMIT = 65_536;
 /** Assistant NDJSON 事件。进度事件需要客户端显式订阅（ADR 0050）。 */
 export const AssistantEvent = z.discriminatedUnion("type", [
   z.strictObject({type:z.literal("native"),turn:idOf("turn"),event:NativeEventData}),
-  z.strictObject({ type: z.literal("model_waiting"), turn: idOf("turn") }),
+  z.strictObject({ type: z.literal("model_waiting"), turn: idOf("turn"), parallel: z.literal(true).optional() }),
   z.strictObject({ type: z.literal("idea_saved"), turn: idOf("turn"), idea: idOf("idea") }),
   z.strictObject({ type: z.literal("reasoning"), turn: idOf("turn"), delta: z.string().min(1).max(ASSISTANT_REASONING_DELTA_LIMIT) }),
   z.strictObject({ type: z.literal("token"), turn: idOf("turn"), delta: z.string() }),

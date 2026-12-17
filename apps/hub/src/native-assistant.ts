@@ -1,3 +1,4 @@
+import { text as msg } from "./messages.ts";
 import { CoreError } from "@lumio/foundation";
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import {
@@ -35,7 +36,9 @@ import type { Notifications } from "./notifications.ts";
 import type { SpeechConfiguration } from "./speech-config.ts";
 import type { AssistantMainConversations } from "./assistant-main.ts";
 import { workbenchSearchCards, workbenchToolSpecs, type WorkbenchTools } from "./workbench-tools.ts";
+import type { ResearchPin } from "./parallel-research.ts";
 interface NativeModules {
+  research: import("./parallel-research.ts").ParallelResearch;
   ai: AIConfigurationService;
   speech: SpeechConfiguration;
   assistant: AssistantService;
@@ -522,6 +525,30 @@ export class NativeAssistant {
     ).get(owner) ?? { profile: null, session: null, revision: 0 };
   }
 
+  private async prepareResearch(owner:string, role:NonNullable<ForegroundUpdate["parallel"]>):Promise<ResearchPin> {
+    const {profile,connection}=this.modules.ai.get(owner,role.profile);
+    const r=this.hub.runtimes(new Date()).find(r=>r.registration.name===connection.host);
+    if(profile.engine!=="codex" || connection.kind!=="codex-account") throw problem("ai.engine_mismatch");
+    if(!r || !this.online(r.actor) || !(["reading","reading_split","reading_codex"] as const).every(f=>r.registration.features?.includes(f)))
+      throw problem("native.runtime_offline","CONFLICT");
+    const view=await this.authCommand(connection,"status");
+    if(view.state!=="ready" || !view.binding || this.authChanges.has(connection.id))
+      throw problem("native.connection_sign_in","CONFLICT");
+    const model=profile.model==="default" ? view.models[0]?.id : profile.model;
+    if(!model || !view.models.some(m=>m.id===model)) throw problem("native.rebuild_required","CONFLICT");
+    return {...role,actor:r.actor,runtime:connection.host,binding:view.binding,model,connection:connection.id,
+      connectionRevision:connection.revision,profileRevision:profile.revision};
+  }
+
+  validResearch(owner:string, pin:ResearchPin) {
+    const c=this.ai.connection(pin.connection), p=this.ai.profile(pin.profile);
+    const current=this.authViews.get(pin.connection);
+    return c?.owner===owner && c.revision===pin.connectionRevision && c.host===pin.runtime &&
+      p?.owner===owner && p.revision===pin.profileRevision && p.connection===c.id &&
+      !this.authChanges.has(c.id) && (!current || (current.runtime===pin.actor && current.view.state==="ready" &&
+        current.view.binding?.account===pin.binding.account && current.view.binding.generation===pin.binding.generation));
+  }
+
   foreground(owner: string): ForegroundBinding {
     const { profile, revision, session } = this.selection(owner);
     if (!profile) return { profile, revision, state: "default", effective: this.modules.ai.defaultAssistantProfile(owner) };
@@ -532,7 +559,7 @@ export class NativeAssistant {
       !s || s.owner !== owner || s.profile.id !== profile ? "unavailable" :
       s.quarantined ? "unknown" : !this.online(s.runtime) ? "offline" :
       this.active.has(s.id) ? "running" : this.sessionView(s).view.state === "ready" ? "ready" : "unavailable";
-    return ForegroundBinding.parse({ profile, revision, session: session ?? undefined, effective: profile, state });
+    return ForegroundBinding.parse({ profile, revision, parallel:this.modules.research.role(owner,revision), session: session ?? undefined, effective: profile, state });
   }
 
   readingSession(owner: string, pinned?: string) {
@@ -550,11 +577,16 @@ export class NativeAssistant {
     return s;
   }
 
-  target(owner: string) {
+  target(owner: string, turn: import("@lumio/schema").AssistantTurn) {
     const row = this.selection(owner);
     if (!row.profile) return;
     const { profile } = this.modules.ai.get(owner, row.profile);
-    if (profile.engine === "lumio" && !row.session) return { profile: row.profile };
+    if (profile.engine === "lumio" && !row.session) {
+      let parallel;
+      try { parallel=this.modules.research.start(owner,turn,row.revision); }
+      catch { /* The optional read-only worker must never break foreground execution. */ }
+      return {profile: row.profile, parallel: parallel && msg("assistant.parallel.fast")};
+    }
     if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
     return { profile: row.profile, session: row.session };
   }
@@ -608,6 +640,8 @@ export class NativeAssistant {
     guard();
     const previous = this.selection(owner);
     const selected = input.profile && this.modules.ai.get(owner, input.profile);
+    if(input.parallel && (!selected || selected.profile.engine!=="lumio")) throw problem("ai.engine_mismatch");
+    const pin=input.parallel && await this.prepareResearch(owner,input.parallel);
     let segment: NativeSession | undefined;
     try {
       if (selected && selected.profile.engine === "codex") {
@@ -622,6 +656,8 @@ export class NativeAssistant {
           throw problem("ai.conflict", "CONFLICT");
         this.ai.db.query("INSERT OR REPLACE INTO assistant_foreground(owner,profile,revision,session) VALUES (?,?,?,?)")
           .run(owner, input.profile, previous.revision + 1, segment?.id ?? null);
+        if(pin && !this.validResearch(owner,pin)) throw problem("ai.conflict","CONFLICT");
+        this.modules.research.bind(owner,conversation,previous.revision+1,pin);
         const binding = this.foreground(owner);
         this.ai.putReceipt(scope, input.request_id, fingerprint, binding);
         return binding;
@@ -1227,6 +1263,7 @@ export class NativeAssistant {
     }
   }
   beforePurge(conversation: string) {
+    this.modules.research.cancelConversation(conversation);
     if (this.ai.sessions().some((s) => s.conversation === conversation && s.quarantined))
       throw problem("native.unknown", "CONFLICT");
   }

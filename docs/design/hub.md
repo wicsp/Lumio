@@ -71,3 +71,7 @@
 - 本机只部署到日常实例 7420。更新前备份，原位更新时保留业务库、配置、凭据和已有功能。隔离测试使用合成数据与临时端口，见[本机部署流程](../local-deployment.md)。
 
 GitHub 连接属于实例，由所有者在「设置 → GitHub」管理。仓库选择属于项目，Hub 在保存时复核 GitHub 授权、仓库稳定 ID 和项目修订号。实例断开停止其绑定项目的新交付。见 [ADR 0097](../adr/0097-self-service-github-connection.md) 和 [ADR 0098](../adr/0098-instance-github-repository-selection.md)。
+
+## 独立研究执行（ADR 0127）
+
+主助手 PUT 接受可选 parallel，保存前检查设备、模型和登录代次。parallel_binding 保存授权起始序号和版本，parallel_research 唯一约束 conversation 与 seq 及来源 turn。只在新执行启动时创建只读工作，不按自然语言分类。复用 reading worker 的账号与设备准入、临时沙箱及 outbox。领取和交付时复核租约、来源、当前授权与输入摘要。未领取的工作最多等待十分钟。变更绑定、撤权、取消或来源失效时拒绝交付，未知状态不自动重试模型。讨论只返回本人主对话的已确认结果和运行状态。

@@ -1,5 +1,5 @@
 import {drafts} from "../drafts.ts";
-import type {LiveAnswer,ReplyChoice} from "./discussion-model.ts";
+import {quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
@@ -34,7 +34,7 @@ export function WhisperBar({
   onChangeGranularity,
   onClearSelection,
   cue,
-  chatOpen, unread, onArrival, deskName, replyTarget, clearReply, jobTarget, clearJob,
+  chatOpen, researching, unread, onArrival, deskName, replyTarget, clearReply, jobTarget, clearJob,
   autoExpand,
   onCue,
   onClearCue,
@@ -59,7 +59,7 @@ export function WhisperBar({
   onClearSelection?(): void;
   cue: string;
   chatOpen: boolean;
-  unread:number;onArrival(id:string):void;deskName:string;
+  researching?:number;unread:number;onArrival(id:string):void;deskName:string;
   replyTarget?:ReplyChoice;clearReply():void;jobTarget?:string;clearJob():void;
   autoExpand: boolean;
   onCue(text: string): void;
@@ -167,11 +167,15 @@ export function WhisperBar({
 
   const bubble = useRef<HTMLDivElement>(null);
   const reply = useRef("");
+  const paired=useRef(false);
+  const [more,setMore]=useState(false);
   const origin = useRef(locationKey);
   const dismissed = useRef(false);
   function preview(text: string) {
     // Bound work during streaming. The full answer is always in the discussion.
-    reply.current = text.trim().slice(0, 2000);
+    const body=text.trim().slice(0,2000);
+    reply.current = paired.current ? quickPreview(body) : body;
+    setMore(paired.current && reply.current!==body);
     if(!dismissed.current && !showing.current && origin.current===currentLocation.current)onCue(reply.current);
   }
   const isReply = !!cue && cue === reply.current;
@@ -182,7 +186,7 @@ export function WhisperBar({
     if (chatOpen || origin.current!==locationKey) {
       dismissed.current = true;
       onClearCue();
-    } else if (box && autoExpand && origin.current === locationKey && !dismissed.current &&
+    } else if (box && !paired.current && autoExpand && origin.current === locationKey && !dismissed.current &&
         box.scrollHeight > box.clientHeight + 1 && document.visibilityState === "visible" &&
         !document.activeElement?.closest(".pd-editor-host,[contenteditable=true],[role=dialog]")) {
       dismissed.current = true;
@@ -254,6 +258,7 @@ export function WhisperBar({
     setBusy(true);
     origin.current = sourceLocation;
     dismissed.current = showing.current || sourceLocation!==currentLocation.current;
+    paired.current=false;
     preview("正在思考…");
     onLiveChange({ input:record, text: "" });
     let acc = "";
@@ -281,6 +286,7 @@ export function WhisperBar({
         true,
       )) {
         if (controller.signal.aborted) break;
+        if(ev.type==="model_waiting" && ev.parallel)paired.current=true;
         if (ev.type === "result") {
           succeeded = true;
           terminal = true;
@@ -392,6 +398,7 @@ export function WhisperBar({
             }}
             dangerouslySetInnerHTML={{__html:renderMarkdown(cue)}} />
             : <span className="min-w-0 flex-1 break-words">{cue}</span>}
+          {isReply && more && <button type="button" className="shrink-0 text-xs underline" onClick={onExpandChat}>{t("Full reply")}</button>}
           <button
             type="button"
             onClick={() => { if (isReply) dismissed.current = true; onClearCue(); }}
@@ -500,6 +507,7 @@ export function WhisperBar({
           }}
           className="shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] transition-colors"
         >
+          {researching ? <span>{t("Studying")} {researching} · </span> : null}
           {t("Discussion")} {unread>0?<b className="pd-disc-count">{unread}</b>:"↗"}
         </button>
         {busy && (!!input.trim() || !!materials.files.length) && <button type="submit" className="text-xs shrink-0">排队</button>}

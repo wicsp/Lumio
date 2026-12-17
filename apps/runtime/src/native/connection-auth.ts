@@ -144,6 +144,8 @@ export class ConnectionAuth {
         const verified = await this.verify(c.connection, c.owner, account);
         if (!verified) return { state: "signed_out", models: [] };
         const catalog = await verified.rpc.request("model/list", { limit: 100 });
+        // Keep the provider's declared default first for consumers of the existing ordered catalog.
+        catalog.data.sort((a:{isDefault?:boolean},b:{isDefault?:boolean})=>Number(!!b.isDefault)-Number(!!a.isDefault));
         const models = catalog.data.map((m: { model?: string; id: string; defaultReasoningEffort?: string; supportedReasoningEfforts?: { reasoningEffort: string }[] }) => ({
           id: m.model ?? m.id, default_effort: m.defaultReasoningEffort, efforts: (m.supportedReasoningEfforts ?? []).map(v => v.reasoningEffort),
         }));
