@@ -1070,3 +1070,24 @@ test("recover abandoned unplanned events once and avoid replay after recovery", 
     expect((await f.doc(id)).document.body.split("Recovered requirement.")).toHaveLength(2);
   } finally { await f.close(); }
 });
+
+test("a newer correction preempts failed idle planning and owns its evidence", async () => {
+  const f = await fixture();
+  try {
+    await speakOnPage(f, "Use an offline label.");
+    f.draft({ edits: [{ index: 0, text: "Saved offline." }] });
+    await f.drain();
+    f.draft({ edits: [{ index: 0, replace: "never present", text: "stale" }] });
+    await expect(f.drain()).rejects.toBeInstanceOf(Error);
+    await speakOnPage(f, "Call it waiting to sync.");
+    f.draft({ edits: [{ index: 0, replace: "Saved offline.", text: "Waiting to sync." }] });
+    await f.drain();
+    expect((await f.doc(id)).document.body).toContain("Waiting to sync.");
+    expect((await f.page(id)).versions[0]!.evidence.map(e => e.text)).toEqual(["Call it waiting to sync."]);
+    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events WHERE event LIKE 'review:%' ORDER BY seq LIMIT 1").get())
+      .toEqual({ state: "superseded" });
+    f.draft({ edits: [] });
+    await f.drain();
+    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events ORDER BY seq DESC LIMIT 1").get()).toEqual({ state: "done" });
+  } finally { await f.close(); }
+});

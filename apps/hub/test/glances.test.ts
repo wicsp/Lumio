@@ -982,3 +982,20 @@ test("a long wiki reference becomes a readable discussion title without changing
   expect(note.note.title).toBe("Retry the earlier keyboard discussion");
   expect(note.body).toContain(message);
 }, input => input.messages.at(-1)!.role === "user" ? assistantCall("knowledge.idea.save_discussion") : capturedAnswer("Saved.")));
+
+test("a plain task links the originating utterance without materializing unrelated chat as an Idea", () => fixture(async f => {
+  const main = AssistantMain.parse(await (await f.request("/v2/assistant/main", "POST", { request_id: randomUUID() })).json());
+  const chat = async (message: string) => AssistantChatResult.parse(await (await f.request("/v2/assistant/chat", "POST",
+    { conversation: main.conversation, request_id: randomUUID(), message })).json());
+  await chat("Unrelated synthetic cabinet.");
+  const result = await chat("Create a task for receipts.");
+  const tasks = WorkTask.array().parse(await (await f.request("/v2/work/tasks")).json());
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]!.references).toMatchObject([{ module: "assistant", id: result.messages[0]!.id }]);
+  expect(SearchResult.parse(await (await f.request("/v2/knowledge/search?q=cabinet&type=idea")).json()).hits).toEqual([]);
+}, input => {
+  const last = input.messages.at(-1)!;
+  if (last.role === "user" && last.content === "Create a task for receipts.")
+    return assistantCall("work.task.create", { title: "Receipts" });
+  return { content: "OK", tool_calls: [] };
+}));

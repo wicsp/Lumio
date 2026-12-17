@@ -223,7 +223,7 @@ test("private reads require the in-process tool closure and a human owner; each 
 
 test("task provenance omits preceding exchanges that accessed private notes", async () => {
   const read = "Read the private fixture";
-  const create = "Create a public task to check the keyboard.";
+  const create = "Save this discussion as an Idea and create a public keyboard task.";
   const toolResponse = (name: string, args: Record<string, unknown>) => ({ content: "",
     tool_calls: [{ id: "synthetic", name: toolName(name), args }] });
   let step = 0;
@@ -231,7 +231,8 @@ test("task provenance omits preceding exchanges that accessed private notes", as
     switch (step++) {
       case 0: return toolResponse("knowledge.note.show", { ref: "Private" });
       case 1: return { content: "Synthetic private answer for provenance", tool_calls: [] };
-      case 2: return toolResponse("work.task.create", { title: "Public keyboard task" });
+      case 2: return toolResponse("knowledge.idea.save_discussion", {});
+      case 3: return toolResponse("work.task.create", { title: "Public keyboard task" });
       default: return { content: "Task created", tool_calls: [] };
     }
   } };
