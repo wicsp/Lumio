@@ -68,6 +68,14 @@ export class VoiceIdeas {
     }
     if (this.assistant.calls(turn.id).some(item => item.private_read)) return;
 
+    // A task needs a source, not a transcript of the preceding, possibly unrelated exchange.
+    if (call?.name !== saveDiscussionTool) {
+      const saved = this.assistant.calls(turn.id).find(item => item.name === saveDiscussionTool && item.status === "succeeded");
+      const id = ideaId.safeParse((saved?.result as { idea?: unknown } | undefined)?.idea);
+      if (id.success && (await this.resources.resolve(id.data, agent)).status === "visible")
+        return { module: "knowledge", id: id.data, label: text("voice_idea.discussion") };
+      return { module: "assistant", id: user.id, label: text("voice_idea.discussion") };
+    }
     const messages = await this.discussionMessages(user);
     signal?.throwIfAborted();
     const body = messages.map(message => {
@@ -111,7 +119,7 @@ export class VoiceIdeas {
     return {
       effect: "write",
       spec: { name: saveDiscussionTool,
-        description: "Save the current discussion as an Idea when the user explicitly asks. Its source messages are linked automatically. Task creation already saves and attaches its source, so saving separately is unnecessary.",
+        description: "Save the current discussion as an Idea when the user explicitly asks. Its source messages are linked automatically. A task already references its source message. Save first only when a separate transcript is explicitly requested.",
         input_schema: { type: "object", properties: {}, additionalProperties: false } },
       execute: async (args, context) => {
         const self = current();

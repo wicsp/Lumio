@@ -272,6 +272,17 @@ export class NoteMemory {
   // mutating an in-flight plan. Failed batches remain inspectable without
   // blocking the next one. No replay of pre-upgrade conversation history.
   private collect(now: number) {
+    // Only the single worker collects. A failed idle review without a saved
+    // plan has no side effects and must never hold a newer correction hostage.
+    this.db.query(`UPDATE note_memory_jobs AS j SET completed=watermark,messages='[]'
+      WHERE j.root=? AND j.watermark LIKE 'review:%' AND j.completed IS NOT j.watermark AND j.plan IS NULL
+        AND EXISTS (SELECT 1 FROM note_maintenance_events e WHERE e.root=j.root AND e.owner=j.owner
+          AND e.scope=j.scope AND e.batch IS NULL AND e.event NOT LIKE 'review:%')
+      RETURNING owner,scope,watermark`).all(this.root).forEach(row => {
+      const { owner, scope, watermark } = row as Pick<Job, "owner" | "scope" | "watermark">;
+      this.db.query("UPDATE note_maintenance_events SET state='superseded' WHERE root=? AND owner=? AND scope=? AND batch=?")
+        .run(this.root, owner, scope, watermark);
+    });
     // Recover unplanned batches stranded by the earlier collector. Never replay
     // a journalled write, a saved draft, or an already retried recovery.
     this.db.query(`UPDATE note_maintenance_events AS e SET batch=NULL,state='recovered'
@@ -610,6 +621,7 @@ export class NoteMemory {
                   ordinary,
                   memories: candidates,
                   review: !!review,
+                  ...(job.attempts && { retry: "Use a minimal valid plan. Copy unique exact passages from the current body, including punctuation. Omit optional fields when absent. Return null if nothing to change." }),
                   laterCorrections,
                 }),
               },
@@ -641,13 +653,22 @@ export class NoteMemory {
         return;
       }
       const result = JSON.parse(response.content.trim().replace(/^\x60{3}(?:json)?\s*|\x60{3}$/g, ""));
-      if (result === null || containsSensitiveText(response.content)) {
+      if (result === null || containsSensitiveText(response.content) ||
+          (Array.isArray(result?.edits) && !result.edits.length && result.create == null)) {
         done();
         return;
       }
       stage("plan");
       if ("edits" in result || "create" in result) {
-        const plan = validatePlan(result, available);
+        let plan;
+        try {
+          plan = validatePlan(result, available);
+        } catch (error) {
+          // No effect has been attempted. Re-read candidates before trying a smaller edit.
+          stage(error instanceof Error && error.name === "ZodError" ? "shape" : "selection");
+          this.db.query("UPDATE note_memory_jobs SET due=?" + where).run(this.now().getTime() + 5000, ...key);
+          throw error;
+        }
         if (review && plan.create) {
           done("superseded");
           return;
