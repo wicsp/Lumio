@@ -272,6 +272,14 @@ export class NoteMemory {
   // mutating an in-flight plan. Failed batches remain inspectable without
   // blocking the next one. No replay of pre-upgrade conversation history.
   private collect(now: number) {
+    // Recover unplanned batches stranded by the earlier collector. Never replay
+    // a journalled write, a saved draft, or an already retried recovery.
+    this.db.query(`UPDATE note_maintenance_events AS e SET batch=NULL,state='recovered'
+      WHERE e.root=? AND e.state='pending' AND e.batch IS NOT NULL AND e.at<=?
+        AND NOT EXISTS (SELECT 1 FROM note_memory_jobs j WHERE j.root=e.root AND j.owner=e.owner AND j.scope=e.scope
+          AND j.watermark=e.batch AND (j.plan IS NOT NULL OR j.attempts<3 OR j.due>? OR j.completed IS j.watermark))
+        AND NOT EXISTS (SELECT 1 FROM note_version_sources s WHERE s.source=e.message)`)
+      .run(this.root, now - 90000, now);
     const scope = this.db
       .query<{ owner: string; scope: string }, [string, number, number, number]>(
         `SELECT e.owner,e.scope FROM note_maintenance_events e
@@ -509,6 +517,12 @@ export class NoteMemory {
         .run(now + 90000, ...key, now).changes
     )
       return;
+    // Persist only a bounded stage name. Never log text, model output, or provider errors.
+    const stage = (name: string) => {
+      this.db.query("UPDATE note_maintenance_events SET state=? WHERE root=? AND owner=? AND scope=? AND batch=?")
+        .run((job.attempts >= 2 ? "last:" : "retry:") + name, ...key);
+    };
+    stage("evidence");
     const exchanges = await this.exchanges(ids, owner, conversation, identity);
     const candidates = [];
     for (const r of this.rules(owner).sort((a, b) => b.priority - a.priority)) {
@@ -535,6 +549,7 @@ export class NoteMemory {
       process.env.LUMIO_SHARED_WRITING !== "0" &&
       process.env.LUMIO_VERSION_WRITES !== "0" &&
       this.decide(actor, { operation: "knowledge.document" }).result === "allow";
+    stage("candidates");
     const available =
       shared() && !job.plan
         ? await this.related(
@@ -559,6 +574,7 @@ export class NoteMemory {
           [string, string, string]
         >("SELECT * FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND batch IS NULL ORDER BY seq DESC LIMIT 4")
         .all(this.root, owner, scope);
+    stage("corrections");
     const ahead = pending();
     const laterCorrections = [];
     for (const event of ahead.slice().reverse()) {
@@ -578,9 +594,11 @@ export class NoteMemory {
         done();
         return;
       }
+      stage("model");
       const response = AssistantModelResponse.parse(
         await selected.model.complete(
           {
+            ...selected.settings,
             tools: [],
             messages: [
               { role: "system", content: organize },
@@ -600,6 +618,7 @@ export class NoteMemory {
           { signal: AbortSignal.any([this.modules.signal, AbortSignal.timeout(45000)]), token() {} },
         ),
       );
+      stage("response");
       if (!current() || response.tool_calls.length || response.content.length > 25000) return;
       if (pending()[0]?.seq !== ahead[0]?.seq && rows.length >= 12 && job.attempts === 0) {
         // Re-evaluate a full batch once with fresher correction context.
@@ -626,6 +645,7 @@ export class NoteMemory {
         done();
         return;
       }
+      stage("plan");
       if ("edits" in result || "create" in result) {
         const plan = validatePlan(result, available);
         if (review && plan.create) {
@@ -675,6 +695,7 @@ export class NoteMemory {
       if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify(draft), ...key).changes)
         return;
     }
+    stage("commit");
     if ("type" in draft) {
       const { sources, group, plan } = draft;
       const journal = this.modules.revisions!.journal;
@@ -705,6 +726,7 @@ export class NoteMemory {
           }
           docs.push(fresh);
         }
+      stage("write");
       await applyMaintenance(
         draft,
         docs,
