@@ -8,7 +8,7 @@ import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/sche
 import { Collection, CollectionSubmit } from "@lumio/schema";
 import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {ForegroundBinding,ForegroundUpdate,AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
-import { MainInputCommand, MainInputPage, WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, TopicCommand, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
+import { DiscussionPage, DiscussionQuery, MainInputCommand, MainInputPage, WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, TopicCommand, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
 import { KnowledgeGraph, KnowledgeGraphArgs, Id, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult } from "@lumio/schema";
 import { KnowledgeTemplateRequest, KnowledgeTemplateResult, PaperResolveRequest, PaperResolveResult, KnowledgeCreateRequest, KnowledgeCreateResult } from "@lumio/schema";
@@ -358,6 +358,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     },
     explorationCommand(input: ExplorationCommand) { return request("/v2/explorations/commands", {}, Exploration, validate(ExplorationCommand, input)); },
     /** 主对话（ADR 0059，A1-3）：幂等，没有时由 Hub 创建。 */
+    discussion(input: DiscussionQuery) { return request("/v2/assistant/discussion", {}, DiscussionPage, validate(DiscussionQuery,input)); },
     mainInputs(input: MainInputCommand) { return request("/v2/assistant/inputs", {}, MainInputPage, validate(MainInputCommand, input)); },
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
     /** 纸面书桌状态（ADR 0103）：跨设备同步每张桌子摊开的主纸与当前书桌。 */

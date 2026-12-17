@@ -1,0 +1,507 @@
+import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { X, ArrowDown, CornerDownLeft, ChevronRight, Clock3 } from "lucide-react";
+import type { DiscussionItem, DiscussionPage, Job, MainInputReceipt, ResourceRef } from "@lumio/schema";
+import { errorText, type Session } from "../api.ts";
+import { t } from "../i18n.ts";
+import { renderMarkdown } from "../utils/markdown.ts";
+import type { DeskDecision, DeskModel, PaperRef } from "./state.ts";
+import { pendingInputs } from "../main-outbox.ts";
+import { useResource } from "./resources.ts";
+import {
+  belongs,
+  combinePages,
+  type DiscussionMemory,
+  type DiscussionView,
+  type ReplyChoice,
+  type LiveAnswer,
+} from "./discussion-model.ts";
+
+interface Props {
+  session: Session;
+  conversation?: string;
+  live?: LiveAnswer;
+  version: number;
+  desk: DeskModel;
+  desks: DeskModel[];
+  reference?: PaperRef;
+  jobs: Job[];
+  decisions: DeskDecision[];
+  view: DiscussionView;
+  setView(v: DiscussionView): void;
+  unread: ReadonlySet<string>;
+  read(id: string): void;
+  width: number;
+  resize(n: number): void;
+  docked: boolean;
+  close(): void;
+  reply(choice: ReplyChoice): void;
+  openRef(paper: PaperRef, source: string): void;
+  openDecision(d: DeskDecision): void;
+  openJob(id: string, title: string): void;
+  followJob(id: string): void;
+}
+const Markdown = memo(function Markdown({ text }: { text: string }) {
+  return <div className="pd-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />;
+});
+
+function Heading({ primary, right, name }: { primary?: ResourceRef; right?: ResourceRef; name?: string }) {
+  const source = [name, primary?.label, right?.label].filter(Boolean).join(" · ");
+  return source ? (
+    <span title={source} className="pd-disc-source">
+      {source}
+    </span>
+  ) : null;
+}
+
+function Activity({ p, items }: { p: Props; items: MainInputReceipt[] }) {
+  const jobs = p.jobs.filter((job) => job.status === "running" || job.status === "queued");
+  return (
+    <div className="pd-disc-body pd-activity">
+      {items.length + jobs.length + p.decisions.length === 0 && <p>{t("No ongoing work")}</p>}
+      {items.map((row) => (
+        <article key={row.request_id}>
+          <small>
+            {row.status === "running"
+              ? t("In progress")
+              : row.attachments > row.uploaded.length
+                ? t("Waiting for files")
+                : t("Saved, awaiting reply")}
+          </small>
+          <p>{row.input?.message}</p>
+          {row.input && (
+            <button
+              onClick={() =>
+                p.reply({ label: row.input!.message, target: { request_id: row.request_id, role: "user" } })
+              }
+            >
+              {t("Follow up next turn")}
+            </button>
+          )}
+        </article>
+      ))}
+      {p.decisions.map((decision, i) => (
+        <article key={i}>
+          <small>{t("Needs your decision")}</small>
+          <button onClick={() => p.openDecision(decision)}>
+            {decision.type === "proposal"
+              ? decision.item.operation.op
+              : (decision.taskTitle ?? (decision.type === "round" ? decision.item.title : t("Agent run")))}
+            <ChevronRight size={14} />
+          </button>
+        </article>
+      ))}
+      {jobs.map((job) => {
+        const title = job.spec.source?.task ?? t("Agent run");
+        return (
+          <article key={job.spec.id}>
+            <small>{job.status === "running" ? t("Running in background") : t("Queued")}</small>
+            <button onClick={() => p.openJob(job.spec.id, title)}>
+              {title}
+              <ChevronRight size={14} />
+            </button>
+            <details>
+              <summary>{t("Execution details")}</summary>
+              {job.spec.runtime} · {job.spec.run.kind === "agent" ? job.spec.run.engine : "Command"}
+            </details>
+            <button onClick={() => p.followJob(job.spec.id)}>{t("Discuss this run")}</button>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+function Timeline({
+  p,
+  materials,
+  memory,
+  originJump,
+}: {
+  originJump: { current: string | undefined };
+  p: Props;
+  materials: string[];
+  memory: DiscussionMemory;
+}) {
+  const { session, conversation, version, unread, read } = p;
+  const [page, show] = useState<DiscussionPage>(() => ({ items: memory.items, before: memory.before }));
+  const [error, fail] = useState<unknown>();
+  const [loading, setLoading] = useState(false);
+  const pane = useRef<HTMLDivElement>(null);
+  const latest = useRef<HTMLDivElement>(null);
+  const generation = useRef(0);
+  const [jumpTo, setJump] = useState<string | undefined>(originJump.current);
+  const live = p.live && (p.view === "all" || belongs(p.live.input, p.desk.id, materials)) ? p.live : undefined;
+  const last = page.items.at(-1);
+  const request = live?.input.request_id ?? last?.request_id;
+  const origin = (id?: string) => p.desks.find((d) => d.id === id)?.name ?? (id ? t("Earlier desk") : undefined);
+
+  async function load(older = false) {
+    if (!conversation) return;
+    const n = ++generation.current;
+    setLoading(true);
+    fail(undefined);
+    try {
+      const next = await session.client.discussion({
+        conversation,
+        ...(older && { before: memory.before }),
+        ...(p.view === "desk" && { desk: p.desk.id, materials }),
+      });
+      if (n !== generation.current) return;
+      const merged = combinePages(memory, next, older);
+      memory.items = merged.items;
+      memory.before = merged.before;
+      show(merged);
+    } catch (e) {
+      if (n === generation.current) fail(e);
+    } finally {
+      if (n === generation.current) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    void load();
+    return () => {
+      generation.current++;
+    };
+  }, [conversation, version]);
+  function jump() {
+    const box = pane.current;
+    if (!box || !latest.current) return;
+    memory.reading = false;
+    memory.anchor = undefined;
+    box.scrollTop += latest.current.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+  }
+  function remember(box: HTMLElement) {
+    const top = box.getBoundingClientRect().top;
+    const anchor = Array.from(box.querySelectorAll<HTMLElement>("[data-request]")).find(
+      (n) => n.getBoundingClientRect().bottom > top,
+    );
+    memory.anchor = anchor?.dataset.request;
+    memory.offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
+    memory.top = box.scrollTop;
+    const distance = (latest.current?.getBoundingClientRect().top ?? top) - top;
+    memory.reading =
+      distance > 32 || (distance < -24 && (!live || box.scrollHeight - box.clientHeight - box.scrollTop > 48));
+  }
+  function locate(id: string) {
+    const box = pane.current;
+    const source = Array.from(box?.querySelectorAll<HTMLElement>("[data-request]") ?? []).find(
+      (el) => el.dataset.request === id,
+    );
+    if (!box || !source) return false;
+    box.scrollTop += source.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+    remember(box);
+    return true;
+  }
+  useLayoutEffect(() => {
+    const box = pane.current;
+    if (!box) return;
+    if (jumpTo) {
+      if (locate(jumpTo)) {
+        originJump.current = undefined;
+        setJump(undefined);
+        return;
+      }
+      if (!loading && page.before && !error) {
+        void load(true);
+        return;
+      }
+      if (!page.before && !loading && page.items.length) {
+        originJump.current = undefined;
+        setJump(undefined);
+      }
+      return;
+    }
+    if (memory.reading) {
+      const anchor = Array.from(box.querySelectorAll<HTMLElement>("[data-request]")).find(
+        (n) => n.dataset.request === memory.anchor,
+      );
+      if (anchor)
+        box.scrollTop += anchor.getBoundingClientRect().top - box.getBoundingClientRect().top - (memory.offset ?? 0);
+      else box.scrollTop = memory.top;
+    } else jump();
+  }, [page, request, jumpTo, p.width]);
+  const follow = useRef(true);
+  useEffect(() => {
+    follow.current = true;
+  }, [request]);
+  useLayoutEffect(() => {
+    if (live?.text && follow.current && !memory.reading && pane.current)
+      pane.current.scrollTop = pane.current.scrollHeight;
+  }, [live?.text]);
+  useEffect(() => {
+    const box = pane.current;
+    if (!box) return;
+    const mark = () => {
+      if (document.visibilityState !== "visible") return;
+      const rect = box.getBoundingClientRect();
+      box.querySelectorAll<HTMLElement>("[data-read]").forEach((el) => {
+        const r = el.getBoundingClientRect();
+        const id = el.dataset.read!;
+        if (r.top >= rect.top && r.top < rect.bottom && unread.has(id)) read(id);
+      });
+    };
+    mark();
+    box.addEventListener("scroll", mark);
+    document.addEventListener("visibilitychange", mark);
+    return () => {
+      box.removeEventListener("scroll", mark);
+      document.removeEventListener("visibilitychange", mark);
+    };
+  }, [page, unread, read]);
+  useLayoutEffect(() => {
+    const box = pane.current;
+    if (!box || live) return;
+    const observer = new ResizeObserver(() => {
+      if (memory.reading || jumpTo) return;
+      jump();
+    });
+    for (const el of box.querySelectorAll("article")) observer.observe(el);
+    return () => observer.disconnect();
+  }, [page, live?.input.request_id, jumpTo]);
+  const firstUnread = page.items.find((row) => unread.has(row.request_id));
+  const rows = page.items.filter((row) => row.request_id !== live?.input.request_id);
+  function exchange(row: DiscussionItem) {
+    const { request_id, question, answer, reply_to } = row;
+    const parent = reply_to && page.items.find((m) => m.request_id === reply_to.request_id);
+    return (
+      <article key={request_id} data-request={request_id} ref={request_id === request ? latest : undefined}>
+        <div className="pd-disc-meta">
+          <Heading primary={row.primary} right={row.right} name={origin(row.desk ?? row.linked_desk)} />
+          <time title={new Date(row.sent ?? question.created).toLocaleString()}>
+            {new Date(row.sent ?? question.created).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </time>
+        </div>
+        {reply_to && (
+          <button
+            className="pd-disc-origin"
+            onClick={() => {
+              if (!locate(reply_to.request_id)) {
+                if (p.view === "desk" && !parent) {
+                  originJump.current = reply_to.request_id;
+                  p.setView("all");
+                } else setJump(reply_to.request_id);
+              }
+            }}
+          >
+            ↳ {parent?.question.content.slice(0, 64) ?? t("Earlier question")}
+          </button>
+        )}
+        <div className="pd-disc-question">
+          <Markdown text={question.content} />
+        </div>
+        <MessageNotes session={session} message={question.id} onPullRef={p.openRef} />
+        <div className="pd-disc-answer" data-read={request_id}>
+          {answer && <Markdown text={answer.content} />}
+          {row.presentation && (
+            <small className="pd-disc-receipt">
+              {row.presentation === "stale"
+                ? t("Page changed. The requested view was not opened.")
+                : t("View deferred while you were working.")}
+            </small>
+          )}
+          {row.status !== "done" && (
+            <small>
+              {row.status === "running"
+                ? t("Still working")
+                : row.status === "cancelled"
+                  ? t("Stopped")
+                  : row.status === "unknown"
+                    ? t("Verify outcome")
+                    : t("Reply failed")}
+            </small>
+          )}
+        </div>
+        <button
+          className="pd-disc-reply"
+          onClick={() =>
+            p.reply({ label: question.content, target: { request_id, role: answer ? "assistant" : "user" } })
+          }
+        >
+          <CornerDownLeft size={13} />
+          {t("Continue from here")}
+        </button>
+      </article>
+    );
+  }
+  return (
+    <>
+      <div
+        className="pd-disc-body"
+        ref={pane}
+        onScroll={(e) => {
+          const box = e.currentTarget;
+          follow.current = box.scrollHeight - box.clientHeight - box.scrollTop < 48;
+          remember(box);
+        }}
+        onClick={(e) => {
+          const note = (e.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
+          if (note) {
+            e.preventDefault();
+            p.openRef({ kind: "note", id: note }, t("Discussion"));
+          }
+        }}
+      >
+        {page.before && (
+          <button
+            className="pd-earlier"
+            disabled={loading}
+            onClick={() => {
+              if (pane.current) {
+                remember(pane.current);
+                memory.reading = true;
+              }
+              void load(true);
+            }}
+          >
+            {t("Earlier messages")}
+          </button>
+        )}
+        {error != null && (
+          <button onClick={() => void load()}>
+            {errorText(error)} · {t("Retry")}
+          </button>
+        )}
+        {!page.items.length && !live && !error && (
+          <p className="pd-disc-empty">{loading ? t("Loading…") : t("No messages in this view")}</p>
+        )}
+        {rows.map(exchange)}
+        {live && (
+          <article data-request={live.input.request_id} ref={latest}>
+            <div className="pd-disc-meta">
+              <Heading primary={live.input.focus?.primary} name={origin(live.input.focus?.scene?.desk)} />
+            </div>
+            <div className="pd-disc-question">{live.input.message}</div>
+            <div className="pd-disc-answer">{live.text ? <Markdown text={live.text} /> : t("Still working")}</div>
+          </article>
+        )}
+      </div>
+      <div className="pd-disc-footer">
+        {firstUnread && <button onClick={() => locate(firstUnread.request_id)}>{t("New reply")}</button>}
+        <button onClick={jump}>
+          <ArrowDown size={14} />
+          {t("Latest question")}
+        </button>
+      </div>
+    </>
+  );
+}
+// Each authenticated workspace owns its own positions. Closing the rail doesn't close the conversation.
+const bookmarks = new WeakMap<Session, Map<string, DiscussionMemory>>();
+export function Discussion(p: Props) {
+  const { session, view, desk, conversation, version } = p;
+  const scoped = view === "desk";
+  const originJump = useRef<string | undefined>(undefined);
+  const [tick, poll] = useState(0);
+  useEffect(() => {
+    if (view !== "active") return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) poll((n) => n + 1);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [view]);
+  const materials = [...new Set([...desk.primaryDocs.map((d) => d.id), ...(p.reference ? [p.reference.id] : [])])];
+  const key = JSON.stringify([conversation, scoped ? desk.id : "all", scoped ? materials : []]);
+  const memory = useMemo(() => {
+    let map = bookmarks.get(session);
+    if (!map) {
+      map = new Map();
+      bookmarks.set(session, map);
+    }
+    if (!map.has(key)) {
+      if (map.size >= 12) map.delete(map.keys().next().value!);
+      map.set(key, { items: [], top: 0, reading: false });
+    }
+    return map.get(key)!;
+  }, [session, key]);
+  const waiting = useResource(
+    conversation ? "pd:pending:" + conversation : undefined,
+    version + tick,
+    () => pendingInputs(session.client, conversation!),
+    view === "active" && !!conversation,
+  );
+  const activeJobs = p.jobs.filter((j) => j.status === "running" || j.status === "queued").length + p.decisions.length;
+  return (
+    <aside className="pd-discussion" aria-label={t("Discussion")}>
+      {p.docked && (
+        <div
+          className="pd-disc-handle"
+          role="separator"
+          tabIndex={0}
+          aria-label={t("Resize discussion")}
+          aria-orientation="vertical"
+          aria-valuenow={p.width}
+          aria-valuemin={336}
+          aria-valuemax={660}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            e.preventDefault();
+          }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) p.resize(window.innerWidth - e.clientX);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+              e.preventDefault();
+              p.resize(p.width + (e.key === "ArrowLeft" ? 24 : -24));
+            }
+          }}
+        />
+      )}
+      <header>
+        <div className="pd-disc-title">
+          <strong>Lumio</strong>
+          <button aria-label={t("Collapse discussion")} title={t("Collapse discussion")} onClick={p.close}>
+            <X size={17} />
+          </button>
+        </div>
+        <div className="pd-disc-tabs">
+          {(["all", "desk", "active"] as const).map((tab) => (
+            <button key={tab} onClick={() => p.setView(tab)} aria-pressed={view === tab}>
+              {tab === "all" ? t("All discussions") : tab === "desk" ? t("Current desk") : t("In progress")}
+              {tab === "all" && p.unread.size > 0 && <b>{p.unread.size}</b>}
+              {tab === "active" && activeJobs + Number(!!p.live) > 0 && <Clock3 size={13} />}
+            </button>
+          ))}
+        </div>
+        {scoped && <div className="pd-disc-scope">{desk.name}</div>}
+      </header>
+      {view === "active" ? (
+        <>
+          {waiting.error != null && <p>{errorText(waiting.error)}</p>}
+          <Activity p={p} items={waiting.data ?? []} />
+        </>
+      ) : (
+        <Timeline originJump={originJump} key={key} p={p} memory={memory} materials={materials} />
+      )}
+    </aside>
+  );
+}
+
+function MessageNotes({
+  session,
+  message,
+  onPullRef,
+}: {
+  session: Session;
+  message: string;
+  onPullRef(paper: PaperRef, sourceTitle: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const links = useResource(open ? "notes:" + message : undefined, 0, () => session.client.messageNotes(message), open);
+  return (
+    <details className="mt-2 text-xs" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer text-[var(--pd-ink-3)]">{t("Notes from this message")}</summary>
+      {links.error !== undefined && <span>{errorText(links.error)}</span>}
+      {links.data?.length === 0 && t("No linked notes yet.")}
+      {links.data?.map((row) => (
+        <button
+          key={row.note}
+          className="block py-2 underline"
+          onClick={() => onPullRef({ kind: "note", id: row.note, title: row.title }, t("Notes from this message"))}
+        >
+          {row.title}
+        </button>
+      ))}
+    </details>
+  );
+}

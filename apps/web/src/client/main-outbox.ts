@@ -97,6 +97,7 @@ export async function deliverInputs(
       message,
       focus,
       sent,
+      ...(draft.reply_to && {reply_to:draft.reply_to}),
       attachments: files.length,
     });
     const page = await client.mainInputs({ action: "accept", ...input });

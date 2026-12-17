@@ -1,4 +1,4 @@
-import { MainInputCommand, TopicCommand } from "@lumio/schema";
+import { DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
 import { changeTopic } from "./topics.ts";
 import { RevisionCommand, MemorySetting, Id as NoteId } from "@lumio/schema";
 import { CoreError as RevisionError } from "@lumio/foundation";
@@ -143,6 +143,7 @@ export const V2_ROUTES = [
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/brief\/refresh$/, path: "/v2/desk/brief/refresh" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/context-inspector$/, path: "/v2/desk/context-inspector" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings\/feed$/, path: "/v2/assistant/readings/feed" },
+  { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/discussion$/, path:"/v2/assistant/discussion" },
   { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/inputs$/, path:"/v2/assistant/inputs" },
   { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/readings\/subscription$/, path: "/v2/assistant/readings/subscription" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings$/, path: "/v2/assistant/readings" },
@@ -168,6 +169,16 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if (route.path === "/v2/assistant/discussion") {
+      if (identity.actor.role !== "human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
+      const parsed = DiscussionQuery.safeParse(await json(request));
+      if (!parsed.success) throw new HubError("INVALID",{key:"v2.invalid_assistant_request_parameters",args:[]});
+      const owner=identity.actor.id;
+      modules.assistant.ownedConversation(parsed.data.conversation,owner);
+      if (!modules.assistantMain.isMain(owner,parsed.data.conversation))
+        throw new HubError("NOT_FOUND",{key:"index.conversation_not_found",args:[]});
+      return Response.json(modules.assistantStore.discussion(owner,parsed.data),{headers:{"Cache-Control":"no-store"}});
+    }
     if (route.path === "/v2/assistant/inputs") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
       const parsed = MainInputCommand.safeParse(await json(request));
@@ -720,7 +731,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     const conversation = parsed.data.conversation && modules.assistant.detail(parsed.data.conversation, owner).conversation;
     const native = conversation ? conversation.native_session : undefined;
     const main = !!conversation && !native && modules.assistantMain.isMain(owner, conversation.id);
-    if ((parsed.data.keep_running || parsed.data.focus || parsed.data.glance || parsed.data.journal_range || parsed.data.personal_edit) && !main)
+    if ((parsed.data.reply_to || parsed.data.keep_running || parsed.data.focus || parsed.data.glance || parsed.data.journal_range || parsed.data.personal_edit) && !main)
       throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
     const personal = main && modules.personal?.owner === owner ? modules.personal : undefined;
     if ((parsed.data.journal_range || parsed.data.personal_edit) && !personal)

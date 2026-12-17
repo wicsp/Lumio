@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useState } from "react";
 import { errorText, type Session } from "../api.ts";
 import { artifactPresentation } from "../artifact-row.ts";
 import { answerCommand, newRequestId } from "../commands.ts";
@@ -195,160 +195,6 @@ function ApprovalSheetBody({
   );
 }
 
-function MessageNotes({session,message,onPullRef}:{session:Session;message:string;onPullRef(paper:PaperRef,sourceTitle:string):void}) {
-  const [open,setOpen]=useState(false);
-  const links=useResource(open?"notes:"+message:undefined,0,()=>session.client.messageNotes(message),open);
-  return <details className="mt-2 text-xs" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer text-[var(--pd-ink-3)]">{t("Notes from this message")}</summary>
-    {links.error!==undefined && <span>{errorText(links.error)}</span>}
-    {links.data?.length===0 && t("No linked notes yet.")}
-    {links.data?.map(row=><button key={row.note} className="block py-2 underline" onClick={()=>
-      onPullRef({kind:"note",id:row.note,title:row.title},t("Notes from this message"))}>{row.title}</button>)}
-  </details>;
-}
-
-// Keep only a position, scoped to the current authenticated client. A different last
-// question always takes priority over the bookmark.
-const chatPositions = new WeakMap<Session, { conversation: string; question: string; top: number }>();
-
-function ChatSheetBody({
-  session,
-  conversationId,
-  live,
-  version,
-  onPullRef,
-  onClose,
-}: {
-  session: Session;
-  conversationId?: string;
-  live?: { question: string; text: string };
-  version: number;
-  onPullRef(paper: PaperRef, sourceTitle: string): void;
-  onClose(): void;
-}) {
-  const history = useResource(
-    conversationId ? `pd:chat:${conversationId}` : undefined,
-    version,
-    () => session.client.conversationMessages(conversationId!),
-    Boolean(conversationId),
-  );
-
-  const pane = useRef<HTMLDivElement>(null);
-  const previous = useRef<HTMLDivElement>(null);
-  const latest = useRef<HTMLDivElement>(null);
-  const following = useRef(false);
-  // Only the streaming answer needs to be parsed again on each delta.
-  const messages = useMemo(() => (history.data?.messages ?? []).map(msg => ({
-    ...msg, html: renderMarkdown(msg.content),
-  })), [history.data]);
-  const last = messages.findLastIndex(msg => msg.role === "user");
-  const question = live ? "live" : messages[last]?.id;
-  const start = live ? (messages.at(-1)?.role === "user" && messages.at(-1)?.content === live.question
-    ? messages.length - 1 : messages.length) : last < 0 ? messages.length : last;
-  function questionOffset(box: HTMLElement) {
-    return (latest.current?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top
-      - (box.firstElementChild?.clientHeight ?? 0) - 12;
-  }
-  function jump() {
-    const box = pane.current;
-    if (box && latest.current) box.scrollTop += questionOffset(box);
-  }
-
-  useLayoutEffect(() => {
-    const box = pane.current;
-    if (!box || !question || !conversationId || !history.data) return;
-    const saved = chatPositions.get(session);
-    following.current = !!live;
-    if (!live && saved?.conversation === conversationId && saved.question === question) box.scrollTop = saved.top;
-    else jump();
-    // Earlier messages can reflow after the final text arrives (fonts, formulae, pane width).
-    // Keep the question anchored until the reader deliberately scrolls away.
-    if (live || !previous.current) return;
-    const observer = new ResizeObserver(() => {
-      const bookmark = chatPositions.get(session);
-      if (bookmark?.conversation !== conversationId || bookmark.question !== question) jump();
-    });
-    observer.observe(previous.current);
-    return () => observer.disconnect();
-  }, [conversationId, question, history.data, session]);
-
-  useLayoutEffect(() => {
-    const box = pane.current;
-    if (box && live?.text && following.current) box.scrollTop = box.scrollHeight;
-  }, [live?.text]);
-
-  const message = (msg: (typeof messages)[number]) => (
-    <div
-      key={msg.id}
-      className={
-        msg.role === "user"
-          ? "self-end max-w-[86%] rounded-2xl rounded-tr-sm bg-[var(--pd-accent-soft)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--pd-ink)]"
-          : "min-w-0 px-1 py-2"
-      }
-    >
-      <div
-        className="pd-markdown text-[13.5px]"
-        dangerouslySetInnerHTML={{ __html: msg.html }}
-        onClick={event => {
-          const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
-          if (!targetNote) return;
-          event.preventDefault();
-          onPullRef({ kind: "note", id: targetNote }, "助手对话");
-        }}
-      />
-      {msg.role==="user" && <MessageNotes session={session} message={msg.id} onPullRef={onPullRef}/>}
-    </div>
-  );
-
-  return (
-    <div ref={pane} className="pd-pane-content pd-chat-scroll" onScroll={event => {
-      const box = event.currentTarget;
-      if (live) following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-      else if (conversationId && question) {
-        if (Math.abs(questionOffset(box)) < 4) chatPositions.delete(session);
-        else chatPositions.set(session, { conversation: conversationId, question, top: box.scrollTop });
-      }
-    }}>
-      <div className="pd-chat-bar">
-        <h1>长讨论</h1>
-        <button type="button" onClick={jump}>回到最新</button>
-        <button type="button" onClick={onClose}>收起</button>
-      </div>
-      <div className="pd-front space-y-4">
-        {history.loading && !history.data && <p className="text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
-        {history.error !== undefined && (
-          <p className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
-            {errorText(history.error)}
-          </p>
-        )}
-
-        <div className="flex flex-col gap-3">
-          {start > 0 && <div ref={previous} className="flex flex-col gap-3">
-            {messages.slice(0, start).map(message)}
-          </div>}
-          <div ref={latest} className="pd-current-turn flex flex-col gap-3">
-            {!live && messages.slice(start).map(message)}
-            {live && (
-              <>
-                <div className="self-end max-w-[86%] rounded-2xl rounded-tr-sm bg-[var(--pd-accent-soft)] px-3.5 py-2.5 text-[13.5px]">
-                  {live.question}
-                </div>
-                <div className="min-w-0 px-1 py-2">
-                  {live.text ? (
-                    <div className="pd-markdown text-[13.5px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(live.text) }} />
-                  ) : (
-                    <span className="text-xs text-[var(--pd-ink-3)]">思考中…</span>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function JobSheetBody({
   jobId,
   title,
@@ -525,9 +371,6 @@ export function RightSheetBody({
   onResolveReference,
   session,
   revision,
-  conversationId,
-  liveChat,
-  chatVersion,
   onPullRef,
   onPromote,
   onClose,
@@ -538,9 +381,6 @@ export function RightSheetBody({
   onResolveReference(paper: PaperRef): void;
   session: Session;
   revision: number;
-  conversationId?: string;
-  liveChat?: { question: string; text: string };
-  chatVersion: number;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onPromote(): void;
   onClose(): void;
@@ -569,18 +409,6 @@ export function RightSheetBody({
         onClose={onClose}
         onRefresh={onRefresh}
         onSpeak={onSpeak}
-      />
-    );
-  }
-  if (payload.kind === "chat") {
-    return (
-      <ChatSheetBody
-        session={session}
-        conversationId={conversationId}
-        live={liveChat}
-        version={chatVersion}
-        onPullRef={onPullRef}
-        onClose={onClose}
       />
     );
   }

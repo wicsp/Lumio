@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { AssistantModel } from "@lumio/assistant";
 import { parseFrontmatter } from "@lumio/knowledge";
 import {
-  MainInputPage, MainInputCommand, AI_NOTE_CAPABILITY_NAMES, AssistantEvaluation, AiNote, ApiError, AssistantChatResult, AssistantConversationDetail, AssistantEvent,
+  DiscussionPage, MainInputPage, MainInputCommand, AI_NOTE_CAPABILITY_NAMES, AssistantEvaluation, AiNote, ApiError, AssistantChatResult, AssistantConversationDetail, AssistantEvent,
   AssistantMain, AssistantMessagePage, AssistantModelRequest, KnowledgeAiNoteResult, ResourceRef, WorkCommandRequest, WorkCommandResult,
   WorkTaskDetail, toolName, type WorkCommand,
 } from "@lumio/schema";
@@ -463,5 +463,43 @@ test("a running stream does not block acceptance or let a late stop affect its s
     while(!(await reader.read()).done) { /* wait for committed terminal state */ }
     expect((await post({action:"list",pending:true})).map(x=>x.request_id)).toEqual([two.request_id]);
     expect((await post({action:"list",request_id:one.request_id}))[0]?.turn).toBeDefined();
+  } finally {await f.close()}
+});
+
+test("global discussion follows stable origins, paging, replies and a return to the same desk", async()=>{
+  const calls:AssistantModelRequest[]=[];
+  const f=await fixture({async complete(input){calls.push(input);return {...reply,content:"answer-"+calls.length}}});
+  try {
+    const {conversation}=AssistantMain.parse(await (await f.ensure()).json());
+    const a="desk_00000000000000000000000001",b="desk_00000000000000000000000002";
+    const path="/v2/assistant/discussion";
+    const get=async(query:object={})=>DiscussionPage.parse(await(await f.api(path,"POST",{conversation,...query})).json());
+    async function send(desk:string,ref?:string){
+      const request_id=randomUUID();
+      const focus={scene:{desk,revision:1,captured_at:new Date().toISOString(),timezone:"UTC",displayed:[]}};
+      const data={conversation,request_id,message:"same words",focus,...(ref?{reply_to:{request_id:ref,role:"assistant"}}:{})};
+      expect((await f.api("/v2/assistant/inputs","POST",{...data,action:"accept",sent:new Date().toISOString(),attachments:0})).status).toBe(200);
+      const r=await f.chat({...data,keep_running:true,workbench_receipts:true});
+      expect(AssistantChatResult.parse(await r.json()).turn.status).toBe("done");
+      return request_id;
+    }
+    const first=await send(a);await send(b);await send(a,first);
+    const page=await get();
+    expect(page.items.map(i=>i.desk)).toEqual([a,b,a]);
+    expect(page.items[2]!.reply_to?.request_id).toBe(first);
+    expect(page.items[2]!.question.content).toBe("same words");
+    expect(JSON.stringify(calls[2]?.messages)).toContain("answer-1");
+    expect(JSON.stringify(calls[2]?.messages)).not.toContain("answer-2");
+    expect((await get({desk:a})).items).toHaveLength(2);
+    expect((await get({before:page.items[1]!.turn})).items[0]!.request_id).toBe(first);
+    expect((await f.api(path,"POST",{conversation},f.credential("other").token)).status).toBe(404);
+    expect((await f.api(path,"POST",{conversation},f.credential("agent","agent").token)).status).toBe(403);
+    expect((await f.api("/v2/assistant/inputs","POST",{action:"accept",conversation,request_id:randomUUID(),
+      message:"unknown",sent:new Date().toISOString(),attachments:0,reply_to:{request_id:randomUUID(),role:"assistant"}})).status).toBe(404);
+    for(let i=0;i<19;i++)await send(b);
+    const last=await get();
+    expect(last.items).toHaveLength(20);
+    expect((await get({before:last.before})).items).toHaveLength(2);
+    expect((await get({desk:a})).items[0]?.request_id).toBe(first);
   } finally {await f.close()}
 });

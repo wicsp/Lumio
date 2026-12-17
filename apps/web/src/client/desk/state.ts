@@ -19,7 +19,6 @@ export type DeskDecision =
 export type RightSheetPayload =
   | { kind: "ref"; paper: PaperRef; sourceTitle: string; afterPrimaryId: string }
   | { kind: "approval"; decision: DeskDecision; afterPrimaryId: string }
-  | { kind: "chat"; afterPrimaryId: string }
   | { kind: "job"; jobId: string; title?: string; afterPrimaryId: string };
 
 export interface DeskModel {

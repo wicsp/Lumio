@@ -1,3 +1,5 @@
+import {Discussion} from "./discussion.tsx";
+import {discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { TopicCard, TopicDialog } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, TopicAction, Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
@@ -58,7 +60,21 @@ export function PaperDeskApp({
   const [jobs, setJobs] = useState<Job[]>([]);
   const [recentNotes, setRecentNotes] = useState<PaperRef[]>([]);
   const [revision, setRevision] = useState(0);
-  const [vw, setVw] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1440));
+  const [chatOpen,setChatOpen]=useState(false);
+  const [screen,setScreen]=useState(()=>window.innerWidth);
+  const [preferred,setPreferred]=useState(()=>drafts().read<number>("discussion.width")??410);
+  const [view,setView]=useState<DiscussionView>("all");
+  const [target,setTarget]=useState<ReplyChoice|undefined>(()=>drafts().read<ReplyChoice>("discussion.target"));
+  const [jobTarget,setJobTarget]=useState<string>();
+  const [unread,setUnread]=useState<Set<string>>(()=>new Set());
+  const arrived=useCallback((id:string)=>setUnread(prev=>prev.has(id)?prev:new Set([...prev,id])),[]);
+  const read=useCallback((id:string)=>setUnread(prev=>{if(!prev.has(id))return prev;const next=new Set(prev);next.delete(id);return next}),[]);
+  const rail=discussionWidth(screen,Number.isFinite(preferred)?preferred:410);
+  const inset=chatOpen?rail.inset:0;
+  const vw=screen-inset;
+  const closeDiscussion=()=>{setChatOpen(false);setCue("")};
+  useEffect(()=>{ if(target)drafts().write("discussion.target",target);else drafts().remove("discussion.target") },[target]);
+
 
   const hubKey = typeof location !== "undefined" ? location.origin : "local";
   const persisted = useMemo(() => loadPersistedDesks(hubKey), [hubKey]);
@@ -78,7 +94,7 @@ export function PaperDeskApp({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cue, setCue] = useState("");
   const [conversationId, setConversationId] = useState<string>();
-  const [liveChat, setLiveChat] = useState<{ question: string; text: string }>();
+  const [liveChat, setLiveChat] = useState<LiveAnswer>();
   const [chatVersion, setChatVersion] = useState(0);
   const [scrubbingWs, setScrubbingWs] = useState(false);
   const [scrubY, setScrubY] = useState<number>();
@@ -166,7 +182,7 @@ export function PaperDeskApp({
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") refresh();
     }, 15_000);
-    const onResize = () => setVw(window.innerWidth);
+    const onResize = () => setScreen(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => {
       window.clearInterval(timer);
@@ -273,6 +289,20 @@ export function PaperDeskApp({
     strip.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "instant" });
   }, [vw]);
 
+  // Docking changes the usable strip width even when the browser hasn't resized.
+  const previousWidth=useRef(vw);
+  useLayoutEffect(()=>{
+    if(previousWidth.current===vw)return;
+    previousWidth.current=vw;
+    const strip=stripRefs.current[activeDesk.id];
+    if(!strip)return;
+    const panes=Array.from(strip.children);
+    const index=panes.findIndex(el=>el.classList.contains("active"));
+    if(index<0)return;
+    const roles=panes.map((el,i):PaneRole=>!i?"summary":el.classList.contains("reference")?"reference":"primary");
+    scrollDeskToIndex(activeDesk.id,roles,index,false);
+  },[vw,activeDesk.id,scrollDeskToIndex]);
+
   // Initial landing: if a desk has 2+ primary docs, scroll past 00 Summary so 00 sits as leftmost 42px spine!
   useEffect(() => {
     const desk = activeDesk;
@@ -294,7 +324,7 @@ export function PaperDeskApp({
     });
   }, []);
 
-  // Use the committed pane order, including any discussion or reference between papers.
+  // Use the committed pane order, including any reference between papers.
   const pendingPrimary = useRef<{ desk: string; key: string } | undefined>(undefined);
   useLayoutEffect(() => {
     const pending = pendingPrimary.current;
@@ -362,7 +392,7 @@ export function PaperDeskApp({
       if (i === pIdx || (pIdx < 0 && i === docs.length - 1)) roles.push("reference");
     });
     if (docs.length === 0) roles.push("reference");
-    const targetPaneIdx = payload.kind === "chat" && (vw < 860 || pIdx < 0)
+    const targetPaneIdx = (vw < 860 || pIdx < 0)
       ? roles.indexOf("reference") : pIdx >= 0 ? pIdx + 1 : 0;
     requestAnimationFrame(() => scrollDeskToIndex(deskId, roles, targetPaneIdx, true));
   }, [desks, scrollDeskToIndex, vw]);
@@ -402,6 +432,7 @@ export function PaperDeskApp({
         if (trayOpen) { setTrayOpen(false); return; }
         if (inspectorOpen) { setInspectorOpen(false); return; }
         if (settingsOpen) { setSettingsOpen(false); return; }
+        if(chatOpen){closeDiscussion();return}
         setOverviewOpen(v => !v);
         return;
       }
@@ -448,7 +479,7 @@ export function PaperDeskApp({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [cmdOpen, trayOpen, settingsOpen, desks, activeDeskIdx, activeDesk, activePrimaryByDesk, rightSheets, closeRightSheet, putAwayPrimary, scrollDeskToIndex]);
+  }, [chatOpen, inspectorOpen, cmdOpen, trayOpen, settingsOpen, desks, activeDeskIdx, activeDesk, activePrimaryByDesk, rightSheets, closeRightSheet, putAwayPrimary, scrollDeskToIndex]);
 
   // Real live decisions & unread notices for the Corner Tray
   const tasks = (snapshot && settled(snapshot.tasks)) || [];
@@ -530,6 +561,8 @@ export function PaperDeskApp({
   return (
     <div
       className="pd-root h-full w-full overflow-hidden"
+      data-discussion={chatOpen?(inset?"dock":"overlay"):undefined}
+      style={{"--discussion-inset":inset+"px","--discussion-width":rail.width+"px"} as React.CSSProperties}
       onClick={e => {
         if (!selection || e.detail > 1) return;
         const el = e.target as HTMLElement | null;
@@ -785,25 +818,19 @@ export function PaperDeskApp({
                       const kindCls =
                         payload.kind === "approval"
                           ? "kind-approval"
-                          : payload.kind === "chat"
-                            ? "kind-chat"
-                            : payload.kind === "job"
+                          : payload.kind === "job"
                               ? "kind-job"
                               : "";
                       const spineNum =
                         payload.kind === "approval"
                           ? "审"
-                          : payload.kind === "chat"
-                            ? "聊"
-                            : payload.kind === "job"
+                          : payload.kind === "job"
                               ? "产"
                               : "参";
                       const spineTitle =
                         payload.kind === "approval"
                           ? "L2 待拍板"
-                          : payload.kind === "chat"
-                            ? "长讨论"
-                            : payload.kind === "job"
+                          : payload.kind === "job"
                               ? payload.title ?? "执行产物"
                               : payload.paper.title ?? payload.paper.id;
                       return (
@@ -830,9 +857,6 @@ export function PaperDeskApp({
                             }}
                             session={session}
                             revision={revision}
-                            conversationId={conversationId}
-                            liveChat={liveChat}
-                            chatVersion={chatVersion}
                             onPullRef={(paper, src) =>
                               openRightSheet(desk.id, payload.afterPrimaryId, { kind: "ref", paper, sourceTitle: src, afterPrimaryId: payload.afterPrimaryId })
                             }
@@ -1067,6 +1091,29 @@ export function PaperDeskApp({
       />
 
       {/* Bottom Floating Whisper Bar (unified input for fuzzy selection, viewport context & whole desk) */}
+      {chatOpen&&<Discussion session={session} conversation={conversationId} version={chatVersion} live={liveChat}
+        desk={activeDesk} desks={desks} reference={reference} jobs={jobs} decisions={decisions} view={view} setView={setView}
+        width={rail.width} docked={!!rail.inset} resize={value=>{
+          const width=discussionWidth(screen,value).width;
+          setPreferred(width);drafts().write("discussion.width",width);
+        }} close={closeDiscussion} unread={unread} read={read}
+        reply={choice=>{setTarget(choice);document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus()}}
+        followJob={id=>{setJobTarget(id);document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus()}}
+        openDecision={decision=>{
+          const afterId=activePrimaryKey??"summary";
+          if(!rail.inset)closeDiscussion();
+          openRightSheet(activeDesk.id,afterId,{kind:"approval",decision,afterPrimaryId:afterId});
+        }}
+        openJob={(jobId,title)=>{
+          const afterId=activePrimaryKey??"summary";
+          if(!rail.inset)closeDiscussion();
+          openRightSheet(activeDesk.id,afterId,{kind:"job",jobId,title,afterPrimaryId:afterId});
+        }}
+        openRef={(paper,sourceTitle)=>{
+          const afterId=activePrimaryKey??"summary";
+          if(!rail.inset)closeDiscussion();
+          openRightSheet(activeDesk.id,afterId,{kind:"ref",paper,sourceTitle,afterPrimaryId:afterId});
+        }}/>}
       <WhisperBar
         session={session}
         deskRevision={() => hubRevisionRef.current}
@@ -1078,16 +1125,17 @@ export function PaperDeskApp({
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
         onClearSelection={() => setSelection(undefined)}
         cue={cue}
-        chatOpen={right?.kind === "chat"}
-        autoExpand={!right && !blockArrival.current && !dirty.size}
+        chatOpen={chatOpen} unread={unread.size} onArrival={arrived} deskName={activeDesk.name}
+        replyTarget={target} clearReply={()=>setTarget(undefined)}
+        jobTarget={jobTarget} clearJob={()=>setJobTarget(undefined)}
+        autoExpand={(!right || right.kind==="ref") && !blockArrival.current && !dirty.size}
         onCue={setCue}
         onClearCue={() => setCue("")}
         onConversationReady={setConversationId}
         onLiveChange={setLiveChat}
         onChatUpdated={() => {setChatVersion(v => v + 1);refresh(["tasks","notices"]);}}
         onExpandChat={() => {
-          const afterId = activePrimaryKey ?? "summary";
-          openRightSheet(activeDesk.id, afterId, { kind: "chat", afterPrimaryId: afterId });
+          setChatOpen(true);setView("all");setCue("");
         }}
         onPullRef={(paper, src) => {
           const afterId = activePrimaryKey ?? "summary";

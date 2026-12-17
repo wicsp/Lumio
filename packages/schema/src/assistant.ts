@@ -238,10 +238,31 @@ export const AssistantChatStopRequest = z.strictObject({
 });
 export type AssistantChatStopRequest = z.infer<typeof AssistantChatStopRequest>;
 
+/** ADR 0126. The source and the current reading scene are independent. */
+export const DiscussionTarget = z.strictObject({request_id:RequestId,role:z.enum(["user","assistant"])});
+export type DiscussionTarget = z.infer<typeof DiscussionTarget>;
+export const DiscussionQuery = z.strictObject({
+  conversation:idOf("conv"), before:idOf("turn").optional(),
+  desk:FocusSnapshot.shape.scene.unwrap().shape.desk.optional(),
+  materials:z.array(z.string().min(1).max(256)).max(32).optional(),
+});
+export type DiscussionQuery = z.infer<typeof DiscussionQuery>;
+const DiscussionText=z.strictObject({id:idOf("amsg"),content:z.string(),created:Timestamp});
+export const DiscussionItem=z.strictObject({
+  turn:idOf("turn"), request_id:RequestId, status:TurnStatus, question:DiscussionText,
+  answer:DiscussionText.optional(), desk:DiscussionQuery.shape.desk, primary:ResourceRef.optional(),
+  right:ResourceRef.optional(), reply_to:DiscussionTarget.optional(), sent:Timestamp.optional(),
+  linked_desk:DiscussionQuery.shape.desk, presentation:z.enum(["stale","deferred"]).optional(),
+});
+export type DiscussionItem=z.infer<typeof DiscussionItem>;
+export const DiscussionPage=z.strictObject({items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
+export type DiscussionPage=z.infer<typeof DiscussionPage>;
+
 export const AssistantChatRequest = z.strictObject({
   request_id: RequestId,
   conversation: idOf("conv").optional().describe("缺省时创建新对话"),
   message: z.string().min(1).describe("用户输入"),
+  reply_to: DiscussionTarget.optional(),
   keep_running: z.literal(true).optional().describe("内置主对话在 HTTP 断开后继续执行"),
   workbench_receipts: z.literal(true).optional(),
   workbench_passages: z.literal(true).optional().describe("本客户端支持带版本与行号的证据面板"),
@@ -264,6 +285,7 @@ export const AssistantChatRequest = z.strictObject({
 /** ADR 0125. Acceptance precedes execution, even when a previous turn is running. */
 export const MainInput = z.strictObject({
   request_id: RequestId, conversation: idOf("conv"), message: z.string().min(1).max(50000),
+  reply_to: DiscussionTarget.optional(),
   focus: FocusSnapshot.optional(), sent: Timestamp, attachments: z.number().int().min(0).max(8),
 });
 export type MainInput = z.infer<typeof MainInput>;

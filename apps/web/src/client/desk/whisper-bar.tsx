@@ -1,3 +1,5 @@
+import {drafts} from "../drafts.ts";
+import type {LiveAnswer,ReplyChoice} from "./discussion-model.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
@@ -32,7 +34,7 @@ export function WhisperBar({
   onChangeGranularity,
   onClearSelection,
   cue,
-  chatOpen,
+  chatOpen, unread, onArrival, deskName, replyTarget, clearReply, jobTarget, clearJob,
   autoExpand,
   onCue,
   onClearCue,
@@ -57,11 +59,13 @@ export function WhisperBar({
   onClearSelection?(): void;
   cue: string;
   chatOpen: boolean;
+  unread:number;onArrival(id:string):void;deskName:string;
+  replyTarget?:ReplyChoice;clearReply():void;jobTarget?:string;clearJob():void;
   autoExpand: boolean;
   onCue(text: string): void;
   onClearCue(): void;
   onConversationReady(id: string): void;
-  onLiveChange(live?: { question: string; text: string }): void;
+  onLiveChange(live?: LiveAnswer): void;
   onChatUpdated(): void;
   onExpandChat(): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
@@ -71,10 +75,25 @@ export function WhisperBar({
   onRefresh(): void;
 }) {
   const { client } = session;
-  const locationKey = JSON.stringify([deskId, focus?.id]);
+  const locationKey = JSON.stringify([deskId, focus?.id, reference?.id===focus?.id?undefined:reference?.id]);
   const currentLocation = useRef(locationKey);
   currentLocation.current = locationKey;
-  const [input, setInput] = useState("");
+  type Pinned={key:string;label:string;focus:MainInput["focus"]};
+  const [store]=useState(()=>drafts());
+  const [saved]=useState(()=>store.read<{text:string;pin?:Pinned}>("discussion.draft"));
+  const [input,setInput]=useState(saved?.text??"");
+  const [pin,setPin]=useState<Pinned|undefined>(saved?.pin);
+  const showing=useRef(chatOpen);
+  showing.current=chatOpen;
+  useEffect(()=>{
+    if(input)store.write("discussion.draft",{text:input,pin});else store.remove("discussion.draft");
+  },[input,pin,store]);
+  useEffect(()=>{
+    if(jobTarget){
+      setInput(value=>t("Regarding run {0}: ",jobTarget)+value);
+      clearJob();
+    }
+  },[jobTarget]);
   const materials=useMaterials(onCue);
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<AbortController | null>(null);
@@ -114,7 +133,8 @@ export function WhisperBar({
           callbacks.current.onLiveChange(undefined);
           const last = page.messages.at(-1);
           const answer = last?.role === "assistant" ? last.content : "";
-          callbacks.current.onCue(running ? t("Still working") : page.latest_turn?.error ?? preview(answer));
+          if(!running&&answer&&page.latest_turn){dismissed.current=true;onArrival(page.latest_turn.request_id)}
+          if(!running&&page.latest_turn?.error)callbacks.current.onCue(page.latest_turn.error);
         }, error => callbacks.current.onCue(errorText(error)));
         recovery.current.resume();
       }).catch(() => { /* Retry on reconnect or next send. */ });
@@ -152,13 +172,14 @@ export function WhisperBar({
   function preview(text: string) {
     // Bound work during streaming. The full answer is always in the discussion.
     reply.current = text.trim().slice(0, 2000);
-    return dismissed.current ? "" : reply.current;
+    if(!dismissed.current && !showing.current && origin.current===currentLocation.current)onCue(reply.current);
   }
   const isReply = !!cue && cue === reply.current;
   useLayoutEffect(() => {
+    if(chatOpen || origin.current!==locationKey) dismissed.current=true;
     if (!isReply) return;
     const box = bubble.current;
-    if (chatOpen) {
+    if (chatOpen || origin.current!==locationKey) {
       dismissed.current = true;
       onClearCue();
     } else if (box && autoExpand && origin.current === locationKey && !dismissed.current &&
@@ -179,16 +200,7 @@ export function WhisperBar({
     if(head.status==="waiting" && head.uploaded.length===head.attachments) void run(head.input);
   },[busy,head,queue.paused]);
 
-  async function send(event:FormEvent) {
-    event.preventDefault();
-    const message=input.trim()?input:(materials.files.length?t("Attachments submitted"):"");
-    if(!message || saving.current) return;
-    if(message.length>50000){onCue(t("Keep this message under 50,001 characters."));return}
-    if(materials.files.some(file=>!file.size||file.size>8388608)){
-      onCue(t("Choose a nonempty file up to 8 MB."));
-      return;
-    }
-    const request_id=newRequestId("chat");
+  function snapshot(){
     const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
     const supportsScene = session.client.supportsDeskScene?.();
     const selectionText = selection
@@ -206,10 +218,26 @@ export function WhisperBar({
         })
       : undefined;
     const scoped=supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
+    return scoped;
+  }
+  function currentPin(){return {key:locationKey,label:[deskName,focus?.label].filter(Boolean).join(" · "),focus:snapshot()}}
+  async function send(event:FormEvent) {
+    event.preventDefault();
+    const message=input.trim()?input:(materials.files.length?t("Attachments submitted"):"");
+    if(!message || saving.current) return;
+    if(message.length>50000){onCue(t("Keep this message under 50,001 characters."));return}
+    if(materials.files.some(file=>!file.size||file.size>8388608)){
+      onCue(t("Choose a nonempty file up to 8 MB."));
+      return;
+    }
+    const request_id=newRequestId("chat");
+    const scoped=pin&&pin.key!==locationKey?pin.focus:snapshot();
     saving.current=true;
     try {
-      await queue.enqueue({request_id,message,focus:scoped,sent:new Date().toISOString(),files:materials.files});
+      await queue.enqueue({request_id,message,focus:scoped,reply_to:replyTarget?.target,sent:new Date().toISOString(),files:materials.files});
       setInput(current=>current===input?"":current);
+      if(replyTarget)clearReply();
+      setPin(undefined);
       materials.clear();
     } catch {
       onCue(t("Could not save locally. Your message is still in the input."));
@@ -219,15 +247,15 @@ export function WhisperBar({
   async function run(record:MainInput) {
     const {message,request_id,conversation,focus:scoped}=record;
     const sourceDesk=scoped?.scene?.desk??deskId;
-    const sourceLocation=JSON.stringify([sourceDesk,scoped?.primary?.id]);
+    const sourceLocation=JSON.stringify([sourceDesk,scoped?.primary?.id,scoped?.scene?.right?.id]);
     const controller=new AbortController();
     queue.start(request_id);
     streamRef.current = controller;
     setBusy(true);
     origin.current = sourceLocation;
-    dismissed.current = chatOpen;
-    onCue(preview("正在思考…"));
-    onLiveChange({ question: message, text: "" });
+    dismissed.current = showing.current || sourceLocation!==currentLocation.current;
+    preview("正在思考…");
+    onLiveChange({ input:record, text: "" });
     let acc = "";
     let terminal = false;
     let succeeded = false;
@@ -245,6 +273,7 @@ export function WhisperBar({
           conversation,
           message,
           ...(scoped && { focus: scoped }),
+          ...(record.reply_to && {reply_to:record.reply_to}),
           workbench_receipts: true,
           keep_running: true,
         },
@@ -257,8 +286,9 @@ export function WhisperBar({
           terminal = true;
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
           if (last) {
+            if(showing.current||dismissed.current||origin.current!==currentLocation.current)onArrival(request_id);
             const hint = searched && !original ? "本轮有检索记录 · " : "";
-            onCue(preview(hint + last.content));
+            preview(hint + last.content);
           }
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
@@ -267,13 +297,13 @@ export function WhisperBar({
           if (ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
         } else if (ev.type === "token") {
           acc += ev.delta;
-          onLiveChange({ question: message, text: acc });
-          onCue(preview(acc));
+          onLiveChange({ input:record, text: acc });
+          preview(acc);
         } else if (ev.type === "notice") {
           onRefresh();
         } else if (ev.type === "error") {
           terminal = true;
-          onCue(ev.error);
+          if(origin.current===currentLocation.current&&!showing.current)onCue(ev.error);else onArrival(request_id);
         } else if (ev.type === "ui") {
           const action = ev.action;
           const receipt = (outcome: "presented" | "deferred" | "stale") =>
@@ -433,13 +463,25 @@ export function WhisperBar({
       <InputReceipts session={session} revision={materials.revision} busy={busy} open={id=>onPullRef({kind:id.startsWith("task_")?"task":"note",id},t("Recent inputs"))} chat={onExpandChat} notify={onCue}/>
       {materials.chips}
       {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("Text files enter shared knowledge. PDF and image files are stored privately.")}</span>}
+      {replyTarget&&<div className="pd-disc-target">
+        <span>{t("Replying to")} · {replyTarget.label.slice(0,70)}</span>
+        <button type="button" aria-label={t("Clear reply target")} onClick={clearReply}>×</button>
+      </div>}
+      {pin&&pin.key!==locationKey&&<div className="pd-disc-target">
+        <span>{t("Send with")} · {pin.label}</span>
+        <button type="button" onClick={()=>setPin(currentPin())}>{t("Use current page")}</button>
+      </div>}
       <form onSubmit={e => void send(e)} className="pd-whisper-pill"
         onDragOver={e=>e.preventDefault()} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();if(client.supportsSharedInput?.())materials.attach(e.dataTransfer.files)}}}
         onPaste={e=>{if(client.supportsSharedInput?.()&&e.clipboardData.files.length)materials.attach(e.clipboardData.files)}}>
         {client.supportsSharedInput?.()&&materials.button}
         <input
           value={input}
-          onChange={e => setInput(e.target.value)}
+          onChange={e => {
+            const text=e.target.value;
+            if(!text)setPin(undefined);else if(!input||!pin)setPin(currentPin());
+            setInput(text)
+          }}
           placeholder={busy ? "继续输入，回车排到下一轮…" :
             selection
               ? "对着这段划线直接开口或输入想法…"
@@ -451,13 +493,14 @@ export function WhisperBar({
         />
         <button
           type="button"
+          hidden={chatOpen}
           onClick={() => {
             void ensureMain().catch(() => {});
             onExpandChat();
           }}
           className="shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] transition-colors"
         >
-          长讨论 ↗
+          {t("Discussion")} {unread>0?<b className="pd-disc-count">{unread}</b>:"↗"}
         </button>
         {busy && (!!input.trim() || !!materials.files.length) && <button type="submit" className="text-xs shrink-0">排队</button>}
         {busy ? (
