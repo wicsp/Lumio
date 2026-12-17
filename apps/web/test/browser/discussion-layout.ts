@@ -22,6 +22,10 @@ function mount(topic: boolean) {
       { id: other, title: longTitle, scope: "", watching: [], excluded: [] },
     ],
   };
+  const job = "job_00000000000000000000000001";
+  const report = { job, finished: "2026-12-17T10:01:00Z", request_id: "layout-1", round: 1, title: "检查",
+    task: "task_00000000000000000000000001", status: "done", summary: "原始报告" };
+  const utterance = { id: job, job, request_id: report.request_id, created: report.finished, content: "Lumio **已核实**。" };
   const empty = async () => [];
   session.hub.attention = empty;
   Object.assign(session.client, {
@@ -40,7 +44,13 @@ function mount(topic: boolean) {
     sharedReading: undefined, imageHostingSettings: async () => ({}),
     assistantMain: async () => ({ conversation: "conv_00000000000000000000000001" }),
     conversationMessages: async () => ({ messages: [] }),
-    discussion: async () => ({ items: [1, 2, 3].map(turn => ({
+    discussion: async () => ({
+      ...(topic && { utterances: [utterance], work: [report] }),
+      items: [1, 2, 3].map(turn => ({
+      ...(topic && turn === 1 && {
+        work: [report],
+        research: { mode: "answer", job, state: "done", output: { answer: "原始建议", citations: [] } },
+      }),
       turn, request_id: "layout-" + turn, status: "done",
       question: { content: "问题 " + turn, created: "2026-12-17T10:00:00Z" },
       answer: { content: "跨页阅读时保留当前讨论。" },
@@ -130,7 +140,11 @@ async function verify() {
         assert(get(".pd-front h1").textContent === title, "wrong desk");
         await settle();
         checkDesk(title);
-        get(".pd-whisper-input + button").click();
+        const bubble = view.contentDocument!.querySelector<HTMLElement>("[data-speech] button");
+        if (bubble) {
+          assert(get("[data-speech] strong").textContent === "已核实", "missing notification formatting");
+          bubble.click();
+        } else get(".pd-whisper-input + button").click();
       }
       await load();
       await verifyOpen(width, 410);
@@ -146,6 +160,19 @@ async function verify() {
         return observe();
       }
       if (page === "topic") {
+        assert(!view.contentDocument!.querySelector("[data-speech]"), "double reply");
+        assert(view.contentDocument!.querySelectorAll("[data-utterance]").length === 1, "duplicate delivery");
+        assert(get("[data-utterance] strong").textContent === "已核实", "missing Lumio Markdown");
+        const body = get(".pd-disc-body");
+        assert(!body.innerText.includes("原始"), "raw report escaped details");
+        assert(get(".pd-run-details").textContent!.includes("原始建议"), "missing research details");
+        assert(get(".pd-run-details").textContent!.includes("原始报告"), "missing task details");
+        get("[data-utterance] .pd-disc-origin").click();
+        await settle();
+        assert(body.scrollTop < 20, "original turn not located");
+        get(".pd-disc-footer button:last-child").click();
+        await settle();
+        assert(body.scrollTop > 0, "latest Lumio message not located");
         const switchDesk = async (key: string, name: string) => {
           view.contentWindow!.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true }));
           await settle();

@@ -10,7 +10,7 @@ import type { DeskDecision, DeskModel, PaperRef } from "./state.ts";
 import { pendingInputs } from "../main-outbox.ts";
 import { useResource } from "./resources.ts";
 import {
-  quickPreview, workLabel,
+  quickPreview, workLabel, timeline, type Utterance,
   belongs,
   combinePages,
   type DiscussionMemory,
@@ -33,6 +33,7 @@ interface Props {
   view: DiscussionView;
   setView(v: DiscussionView): void;
   unread: ReadonlySet<string>;
+  openAt?: string;
   read(id: string): void;
   readJob?(id: string): void;
   width: number;
@@ -61,10 +62,13 @@ function Heading({ primary, right, name }: { primary?: ResourceRef; right?: Reso
 function deliveryLabel(state:NonNullable<MainInputReceipt["delivery"]>){
   return lang()==="zh"?{pending:"待投递",sent:"等待确认",delivered:"已送达",next:"下一轮处理",unknown:"送达待核实",blocked:"等待研究完成",cancelled:"已取消"}[state]:state;
 }
-function Receipts({row}:{row?:DiscussionItem}){
+function Receipts({row, unified}:{row?:DiscussionItem; unified?:boolean}){
  const zh=lang()==="zh";
+ const deliveries = row?.deliveries?.map(d=><div key={JSON.stringify([d.seq,d.route])} className="pd-disc-question"><small>{d.route.kind==="fast"?t("Steer fast reply"):d.route.kind==="research"?t("Steer research"):t("Wait for result")} · {deliveryLabel(d.state)}</small><p>{d.text}</p></div>);
  return <>
- {row?.deliveries?.map(d=><div key={d.seq} className="pd-disc-question"><small>{d.route.kind==="fast"?t("Steer fast reply"):d.route.kind==="research"?t("Steer research"):t("Wait for result")} · {deliveryLabel(d.state)}</small><p>{d.text}</p></div>)}
+ {!!deliveries?.length && (unified
+    ? <details><summary>{zh?"补充记录":"Follow-ups"} · {deliveries.length}</summary>{deliveries}</details>
+    : deliveries)}
  {!!row?.actions?.length&&<details><summary>{zh?"工具记录":"Actions"} · {row.actions.length}
  {row.actions.some(a=>["unknown","conflict","failed"].includes(a.state))&&(zh?" · 请核对":" · Review")}</summary>
  {row.actions.map((a,i)=><p key={i}>{zh?(a.role==="fast"?"快答":"研究"):a.role} · {a.name} · {zh?{running:"进行中",done:"已完成",shared:"已阻止重复提交",conflict:"操作冲突",unknown:"结果待核实",failed:"未成功"}[a.state]:a.state}</p>)}</details>}
@@ -146,7 +150,8 @@ function Timeline({
   memory: DiscussionMemory;
 }) {
   const { session, conversation, version, unread, read } = p;
-  const [page, show] = useState<DiscussionPage>(() => ({ items: memory.items, before: memory.before }));
+  const [page, show] = useState<DiscussionPage>(() => ({ items: memory.items, before: memory.before, utterances: memory.utterances }));
+  const initial = useRef(page);
   const [error, fail] = useState<unknown>();
   const [loading, setLoading] = useState(false);
   const pane = useRef<HTMLDivElement>(null);
@@ -154,8 +159,9 @@ function Timeline({
   const generation = useRef(0);
   const [jumpTo, setJump] = useState<string | undefined>(originJump.current);
   const live = p.live && (p.view === "all" || belongs(p.live.input, p.desk.id, materials)) ? p.live : undefined;
-  const last = page.items.at(-1);
-  const request = live?.input.request_id ?? last?.request_id;
+  const rows = useMemo(() => timeline(page, live?.input.request_id), [page, live?.input.request_id]);
+  const request = live?.input.request_id ?? rows.at(-1)?.key;
+  const unified = page.utterances !== undefined;
   const origin = (id?: string) => p.desks.find((d) => d.id === id)?.name ?? (id ? t("Earlier desk") : undefined);
 
   async function load(older = false) {
@@ -171,6 +177,14 @@ function Timeline({
       });
       if (n !== generation.current) return;
       const merged = combinePages(memory, next, older);
+      const box = pane.current;
+      if (!older && box && page.items.length && !memory.reading &&
+          merged.items.at(-1)?.turn === page.items.at(-1)?.turn &&
+          box.scrollHeight - box.clientHeight - box.scrollTop > 48) {
+        remember(box);
+        memory.reading = true;
+      }
+      memory.utterances = merged.utterances;
       memory.items = merged.items;
       memory.before = merged.before;
       show(merged);
@@ -222,6 +236,14 @@ function Timeline({
       if (locate(jumpTo)) {
         originJump.current = undefined;
         setJump(undefined);
+        return;
+      }
+      if (jumpTo.startsWith("/speech/")) {
+        // A notification may predate our cached turns. Wait for one refresh.
+        if (!loading && page !== initial.current) {
+          originJump.current = undefined;
+          setJump(undefined);
+        }
         return;
       }
       if (!loading && page.before && !error) {
@@ -285,12 +307,56 @@ function Timeline({
     for (const el of box.querySelectorAll("article")) observer.observe(el);
     return () => observer.disconnect();
   }, [page, live?.input.request_id, jumpTo]);
-  const firstUnread = page.items.find((row) => unread.has(row.request_id));
-  const rows = page.items.filter((row) => row.request_id !== live?.input.request_id);
+  const firstUnread = rows.find(item => unread.has(item.key));
+  function showOrigin(id: string) {
+    if (locate(id)) return;
+    if (p.view === "desk") {
+      originJump.current = id;
+      p.setView("all");
+    } else setJump(id);
+  }
+  function utterance(entry: Utterance, key: string) {
+    const parent = page.items.find(item => item.request_id === entry.request_id);
+    return (
+      <article key={key} data-request={key} data-read-job={key} data-utterance={entry.id} ref={key === request ? latest : undefined}>
+        <div className="pd-disc-meta">
+          <span>Lumio</span>
+          <time title={new Date(entry.created).toLocaleString()}>
+            {new Date(entry.created).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </time>
+        </div>
+        <button className="pd-disc-origin" onClick={() => showOrigin(entry.request_id)}>
+          ↳ {parent?.question.content.slice(0, 64) ?? t("Earlier question")}
+        </button>
+        <div className="pd-disc-answer"><Markdown text={entry.content} /></div>
+        <button className="pd-disc-reply" onClick={() => p.reply({
+          label: parent?.question.content ?? t("Earlier question"),
+          target: {request_id: entry.request_id, role: "user"},
+        })}>
+          <CornerDownLeft size={13} />{t("Continue from here")}
+        </button>
+      </article>
+    );
+  }
   function exchange(row: DiscussionItem) {
     const { request_id, question, answer, reply_to } = row;
-    const shorter = answer && row.research?.mode==="answer" &&
+    const shorter = !unified && answer && row.research?.mode==="answer" &&
       (row.research.state==="done" || studying(row.research)) && quickPreview(answer.content);
+    const runs = (
+      <>
+        {row.status==="running"&&steer(p,request_id,question.content)}
+        {row.research && <ResearchLine reply={p.reply} key={row.research.job} result={row.research} session={session}/>}
+        {row.work?.map(report => (
+          <section key={report.job} data-read-job={!unified && report.finished ? report.job : undefined} className="pd-disc-answer" aria-live={unified ? undefined : "polite"}>
+            <small>{workLabel(report,lang()==="zh")} · {report.title}</small>
+            {report.summary && <Markdown text={report.summary}/>}
+            <button className="pd-disc-reply" onClick={()=>p.openJob(report.job,report.title)}>
+              {lang()==="zh"?"查看执行记录":"View run"}
+            </button>
+          </section>
+        ))}
+      </>
+    );
     const parent = reply_to && page.items.find((m) => m.request_id === reply_to.request_id);
     return (
       <article key={request_id} data-request={request_id} ref={request_id === request ? latest : undefined}>
@@ -303,14 +369,7 @@ function Timeline({
         {reply_to && (
           <button
             className="pd-disc-origin"
-            onClick={() => {
-              if (!locate(reply_to.request_id)) {
-                if (p.view === "desk" && !parent) {
-                  originJump.current = reply_to.request_id;
-                  p.setView("all");
-                } else setJump(reply_to.request_id);
-              }
-            }}
+            onClick={() => showOrigin(reply_to.request_id)}
           >
             ↳ {parent?.question.content.slice(0, 64) ?? t("Earlier question")}
           </button>
@@ -344,18 +403,14 @@ function Timeline({
             </small>
           )}
         </div>
-        {row.status==="running"&&steer(p,request_id,question.content)}
-        <Receipts row={row}/>
-        {row.research && <ResearchLine reply={p.reply} key={row.research.job} result={row.research} session={session}/>}
-        {row.work?.map(report => (
-          <section key={report.job} data-read-job={report.finished ? report.job : undefined} className="pd-disc-answer" aria-live="polite">
-            <small>{workLabel(report,lang()==="zh")} · {report.title}</small>
-            {report.summary && <Markdown text={report.summary}/>}
-            <button className="pd-disc-reply" onClick={()=>p.openJob(report.job,report.title)}>
-              {lang()==="zh"?"查看执行记录":"View run"}
-            </button>
-          </section>
-        ))}
+        <Receipts row={row} unified={unified} />
+        {unified ? (
+          (row.status==="running" || (row.research && row.research.state !== "silent") || !!row.work?.length) &&
+          <details className="pd-run-details">
+            <summary>{t("Execution details")}</summary>
+            {runs}
+          </details>
+        ) : runs}
         <button
           className="pd-disc-reply"
           onClick={() =>
@@ -406,27 +461,27 @@ function Timeline({
             {errorText(error)} · {t("Retry")}
           </button>
         )}
-        {!page.items.length && !live && !error && (
+        {!rows.length && !live && !error && (
           <p className="pd-disc-empty">{loading ? t("Loading…") : t("No messages in this view")}</p>
         )}
-        {rows.map(exchange)}
+        {rows.map(item => "row" in item ? exchange(item.row) : utterance(item.entry, item.key))}
         {live && (
           <article data-request={live.input.request_id} ref={latest}>
             <div className="pd-disc-meta">
               <Heading primary={live.input.focus?.primary} name={origin(live.input.focus?.scene?.desk)} />
             </div>
             <div className="pd-disc-question">{live.input.message}</div>
-            {steer(p,live.input.request_id,live.input.message)}
-            <Receipts row={page.items.find(r=>r.request_id===live.input.request_id)}/>
+            {!unified && steer(p,live.input.request_id,live.input.message)}
+            <Receipts unified={unified} row={page.items.find(r=>r.request_id===live.input.request_id)}/>
             <div className="pd-disc-answer">{live.text ? <Markdown text={live.text} /> : t("Still working")}</div>
           </article>
         )}
       </div>
       <div className="pd-disc-footer">
-        {firstUnread && <button onClick={() => locate(firstUnread.request_id)}>{t("New reply")}</button>}
+        {firstUnread && <button onClick={() => locate(firstUnread.key)}>{t("New reply")}</button>}
         <button onClick={jump}>
           <ArrowDown size={14} />
-          {t("Latest question")}
+          {!live && rows.at(-1)?.key.startsWith("/speech/") ? (lang()==="zh"?"最新回复":"Latest reply") : t("Latest question")}
         </button>
       </div>
     </>
@@ -437,7 +492,7 @@ const bookmarks = new WeakMap<Session, Map<string, DiscussionMemory>>();
 export function Discussion(p: Props) {
   const { session, view, desk, conversation, version } = p;
   const scoped = view === "desk";
-  const originJump = useRef<string | undefined>(undefined);
+  const originJump = useRef<string | undefined>(p.openAt);
   const [tick, poll] = useState(0);
   useEffect(() => {
     if (view !== "active") return;

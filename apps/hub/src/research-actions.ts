@@ -65,8 +65,15 @@ export class ResearchActions {
       turn TEXT NOT NULL REFERENCES assistant_turns(id) ON DELETE CASCADE,
       role TEXT NOT NULL,call TEXT NOT NULL,name TEXT NOT NULL,family TEXT,key TEXT NOT NULL,state TEXT NOT NULL,
       PRIMARY KEY(turn,role,call));
+      CREATE TABLE IF NOT EXISTS research_action_scope(
+        turn TEXT NOT NULL REFERENCES assistant_turns(id) ON DELETE CASCADE,
+        question TEXT NOT NULL, PRIMARY KEY(turn,question));
+      CREATE INDEX IF NOT EXISTS action_scope ON research_action_scope(question);
       CREATE INDEX IF NOT EXISTS action_claims ON assistant_actions(turn,family,key);
       UPDATE assistant_actions SET state='unknown' WHERE state='running';`);
+  }
+  link(turn:string, question:string) {
+    this.store.db.query("INSERT OR IGNORE INTO research_action_scope VALUES(?,?)").run(turn,question);
   }
   close(job: string) {
     this.live.get(job)?.abort.abort();
@@ -92,7 +99,8 @@ export class ResearchActions {
       role === "fast" &&
       (tool.effect === "read" ||
         (!permitted.has(tool.spec.name) && !workActions.has(tool.spec.name) && !otherNoteWrites.has(tool.spec.name)) ||
-        !this.store.db.query("SELECT 1 FROM parallel_research WHERE turn=?").get(turn))
+        !this.store.db.query(`SELECT 1 FROM assistant_turns t
+          WHERE t.id=? AND EXISTS(SELECT 1 FROM parallel_binding b WHERE b.conversation=t.conversation)`).get(turn))
     )
       return run();
     const name = tool.spec.name,
@@ -103,7 +111,16 @@ export class ResearchActions {
         .query("SELECT 1 FROM assistant_actions WHERE turn=? AND role=? AND call=?")
         .get(turn, role, call);
       if (same) throw conflict();
-      const occupied =
+      // A handoff can cross multiple frontend turns. Do not retry an identical
+      // effect or let parallel workers race on the same operation family.
+      const related = group && this.store.db.query(
+        `SELECT 1 FROM research_action_scope here
+         JOIN research_action_scope other ON other.question=here.question AND other.turn<>here.turn
+         JOIN assistant_actions a ON a.turn=other.turn
+         WHERE here.turn=? AND a.family=? AND
+           (a.state IN ('running','unknown') OR (a.state='done' AND a.key=?)) LIMIT 1`
+      ).get(turn,group,key);
+      const occupied = related ||
         group &&
         this.store.db
           .query(

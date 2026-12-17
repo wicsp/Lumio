@@ -12,7 +12,7 @@
 **目标**：在一个地方管理论文笔记、外部资料、想法、项目与任务、实验结果、发布内容和个人资产；
 把想法通过链接串成报告；把工作派给 Mac 或服务器上的 AI，并支持定时工作流。
 
-**非目标**（至少在 P3 之前）：自己写编辑器、复杂的多 agent 协作与模型路由、多用户与托管服务、完整的 AI 权限系统
+**非目标**（至少在 P3 之前）：自己写编辑器、通用多用户智能体编排、多用户与托管服务、完整的 AI 权限系统
 （只预留接口，见 [`design/security.md`](design/security.md)）、与飞书双向同步正文、同步第二份 vault。
 
 ## 1. 总体结构
@@ -110,7 +110,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 | [`design/knowledge.md`](design/knowledge.md) | vault 目录、实体类型、元数据补全、citekey、链接与 AI 区块、外部资料与 Inbox、自动提交、搜索 |
 | [`design/work.md`](design/work.md) | 数据库项目与任务：任务模型、交接计划、通知、提问与验收、CLI |
 | [`design/execution.md`](design/execution.md) | 执行器与 Job、日志与托管文件、数据库 Routine |
-| [`design/assistant.md`](design/assistant.md) | 内置助手：对话、模型适配、显式记忆、工具状态 |
+| [`design/assistant.md`](design/assistant.md) | 内置助手、连续交流、后台研究与统一发言 |
 | [`design/context.md`](design/context.md) | 发言现场、只读回忆、模型请求预算、版本恢复、可编辑工作记忆、共同写作与统一接收 |
 | [`design/personal.md`](design/personal.md) | 个人日程、待办与生活日志契约（ADR 0080） |
 | [`design/hub.md`](design/hub.md) | Hub 的职责、运行数据存放与备份、部署与安装 |

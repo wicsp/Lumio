@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  DiscussionPage,
   ResearchStatus,
   WorkReply,
   ResearchResult,
@@ -31,7 +32,7 @@ export function ParallelPicker({
   const [slow, setSlow] = useState(
     binding.parallel?.profile ?? deep.find((p) => p.id === binding.profile)?.id ?? deep[0]?.id,
   );
-  const [mode, setMode] = useState<"observe" | "answer">(binding.parallel?.mode ?? "observe");
+  const [mode, setMode] = useState<"observe" | "answer">(binding.parallel?.mode ?? "answer");
   const pair = binding.parallel;
   const [tools, chooseTools] = useState(!!pair?.tools);
   const unchanged =
@@ -39,18 +40,18 @@ export function ParallelPicker({
   return (
     <details className="pd-parallel" open={!!pair}>
       <summary>
-        {zh ? "快慢助手并行" : "Parallel assistants"} · {pair ? (zh ? "已开启" : "On") : zh ? "关闭" : "Off"}
+        {zh ? "后台研究" : "Background research"} · {pair ? (zh ? "已开启" : "On") : zh ? "关闭" : "Off"}
       </summary>
       {pair && (
         <p>
           {pair.runtime} · {pair.model} ·{" "}
-          {pair.mode === "observe" ? (zh ? "折叠建议" : "Suggestions") : zh ? "直接回答" : "Direct answers"}
+          {pair.mode === "observe" ? (zh ? "仅记录" : "Keep on file") : zh ? "由 Lumio 综合回复" : "Lumio follow-up"}
         </p>
       )}
       {models.length && deep.length ? (
         <fieldset disabled={pending}>
           <label>
-            {zh ? "快答与操作" : "Fast response and actions"}
+            {zh ? "前台 Lumio" : "Foreground Lumio"}
             <select value={fast} onChange={(e) => setFast(e.target.value)}>
               {models.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -72,8 +73,8 @@ export function ParallelPicker({
           <label>
             {zh ? "研究结果" : "Show findings"}
             <select value={mode} onChange={(e) => setMode(e.target.value === "answer" ? "answer" : "observe")}>
-              <option value="observe">{zh ? "先折叠为建议" : "Collapsed suggestions"}</option>
-              <option value="answer">{zh ? "直接接在快答后面" : "Directly after fast reply"}</option>
+              <option value="observe">{zh ? "仅在详情中保留" : "Details only"}</option>
+              <option value="answer">{zh ? "由 Lumio 综合后按需回复" : "Let Lumio follow up when useful"}</option>
             </select>
           </label>
           <label>
@@ -83,14 +84,14 @@ export function ParallelPicker({
           {tools && (
             <p>
               {zh
-                ? "共享笔记内容可发给 OpenAI，公开搜索使用快助手连接。允许写笔记、导入和委派，保留现有审批。仅快助手操作页面。"
-                : "Shared notes can be sent to OpenAI. Public searches use the fast connection. Allows writing, importing and delegating with existing approvals. Only the fast assistant controls pages."}
+                ? "共享笔记内容可发给 OpenAI，公开搜索使用前台连接。允许写笔记、导入和委派，保留现有审批。仅前台操作页面。"
+                : "Shared notes can be sent to OpenAI. Public searches use the foreground connection. Allows writing, importing and delegating with existing approvals. Only the foreground assistant controls pages."}
             </p>
           )}
           <p>
             {zh
-              ? "快助手接收正常对话上下文。Mac Codex 会经 OpenAI 独立处理启用后新提交的文字、同桌最近 5 条原话和公开页面标题。附件不转发。两端分别消耗额度。"
-              : "The API sees normal chat context. Mac Codex via OpenAI sees new text, up to five preceding same-desk inputs and public page titles. No attachments. Both use quota."}
+              ? "前台接收对话上下文和后台结果。后台研究会按需将获准的新发言、近期问答、公开页面标题和相关问题的跨主题补充交给 Mac Codex，经 OpenAI 处理。附件和私人操作不转发。两端分别消耗额度。"
+              : "The foreground API receives conversation context and results. For research, Mac Codex via OpenAI can receive authorized new text, recent exchanges, public page titles and cross-desk follow-ups on related questions. Attachments and private operations are excluded. Both use quota."}
           </p>
           <button
             type="button"
@@ -116,7 +117,7 @@ export function ParallelPicker({
   );
 }
 
-// Fetch status, never full history, while the discussion is closed.
+// Fetch only the summary stream while the discussion is closed.
 export function useResearch(
   session: Session,
   conversation: string | undefined,
@@ -128,10 +129,14 @@ export function useResearch(
   const [revision, refresh] = useState(0);
   const previous = useRef<ResearchStatus[]>([]);
   const priorWork = useRef<WorkReply[]>([]);
+  const speech = useRef<DiscussionPage["utterances"]>(undefined);
+  const [utterances, setUtterances] = useState<DiscussionPage["utterances"]>();
   const [work, setWork] = useState<WorkReply[]>([]);
   useEffect(() => {
     previous.current = [];
     priorWork.current = [];
+    speech.current = undefined;
+    setUtterances(undefined);
     setWork([]);
     set([]);
   }, [session, conversation]);
@@ -151,9 +156,14 @@ export function useResearch(
           setWork(replies);
           refresh(v => v + 1);
         }
+        if (JSON.stringify(speech.current) !== JSON.stringify(page.utterances)) {
+          speech.current = page.utterances;
+          setUtterances(page.utterances);
+          refresh(v => v + 1);
+        }
         const prior = previous.current;
         for (const result of next) {
-          if (result.state === "done" && prior.some((r) => r.job === result.job && studying(r)))
+          if (!page.utterances && result.state === "done" && prior.some((r) => r.job === result.job && studying(r)))
             arrived(result.request_id);
         }
         if (JSON.stringify(prior) !== JSON.stringify(next)) {
@@ -161,8 +171,11 @@ export function useResearch(
           set(next);
           refresh((v) => v + 1);
         }
-        if (!next.some(studying) && !live && !replies.some(r => !r.finished)) return;
-        delay = next.some(studying) || live ? 1800 : 4500;
+        // Synthesis may finish after the last job did. Older Hubs have no such stream.
+        if (!next.some(studying) && !live && !replies.some(r => !r.finished)) {
+          if (!page.utterances) return;
+          delay = document.hidden ? 30000 : 7000;
+        } else delay = next.some(studying) || live ? 1800 : 4500;
       } catch {
         delay = 9000;
       }
@@ -174,7 +187,7 @@ export function useResearch(
       window.clearTimeout(timer);
     };
   }, [session, conversation, version, live, arrived]);
-  return { updates, revision, work };
+  return { updates, revision, work, utterances };
 }
 
 type Reply = (choice: import("./discussion-model.ts").ReplyChoice) => void;

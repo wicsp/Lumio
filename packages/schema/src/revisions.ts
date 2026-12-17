@@ -128,3 +128,26 @@ export const MemoryCatalog = z.strictObject({
   ),
 });
 export type MemoryCatalog = z.infer<typeof MemoryCatalog>;
+
+// Internal plan. Models only see numbered candidates, never paths or executable commands.
+export const MaintenancePlan = z
+  .strictObject({
+    create: z
+      .strictObject({
+        title: z.string().trim().min(1).max(180),
+        body: z.string().trim().min(1).max(12000),
+      })
+      .optional(),
+    edits: z
+      .array(
+        z.strictObject({
+          index: z.number().int().nonnegative(),
+          replace: z.string().min(1).max(12000).optional(),
+          text: z.string().trim().min(1).max(12000),
+        }),
+      )
+      .max(8)
+      .default([]),
+  })
+  .refine((p) => !!p.create || !!p.edits.length);
+export type MaintenancePlan = z.infer<typeof MaintenancePlan>;

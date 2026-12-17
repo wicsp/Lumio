@@ -20,7 +20,26 @@ export function pendingReplies(rows: WorkReply[], seen: string[]) {
 export type DiscussionView = "all" | "desk" | "active";
 export type LiveAnswer = { input: MainInput; text: string };
 export type ReplyChoice = { target: DiscussionTarget; label: string; route?:import("@lumio/schema").InputRoute };
+export type Utterance = NonNullable<DiscussionPage["utterances"]>[number];
+// The slash is outside the request ID alphabet, so a notification cannot mark an input seen.
+export const speechKey = (entry: Utterance) => "/speech/" + entry.id;
+
+export function pendingSpeech(entries: Utterance[] | undefined, seen: string[]) {
+  return [...new Map(entries?.map(row => [row.id, row])).values()]
+    .filter(row => !seen.includes(speechKey(row)))
+    .sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+}
+
+export function timeline(page: DiscussionPage, live?: string) {
+  const messages = page.items.filter(row => row.request_id !== live)
+    .map(row => ({ key: row.request_id, time: Date.parse(row.question.created), row }));
+  const speech = [...new Map(page.utterances?.map(row => [row.id, row])).values()]
+    .map(entry => ({ key: speechKey(entry), time: Date.parse(entry.created), entry }));
+  return [...messages, ...speech].sort((a, b) => a.time - b.time);
+}
+
 export interface DiscussionMemory {
+  utterances?: Utterance[];
   items: DiscussionItem[];
   before?: string;
   top: number;
@@ -56,5 +75,13 @@ export function combinePages(old: DiscussionMemory | undefined, page: Discussion
   if (!older && !page.items.some((r) => old.items.some((o) => o.turn === r.turn))) return page;
   const rows = new Map<string, DiscussionItem>();
   for (const item of older ? [...page.items, ...old.items] : [...old.items, ...page.items]) rows.set(item.turn, item);
-  return { items: [...rows.values()], before: older ? page.before : old.before };
+  // Refresh replaces visible entries, including suppressed or revoked ones. An older
+  // page can overlap the recent stream if Lumio replied to an earlier question.
+  const refreshed = new Set(page.items.map(item => item.request_id));
+  const retained = new Set(old.items.filter(item => !refreshed.has(item.request_id)).map(item => item.request_id));
+  const history = older ? old.utterances : old.utterances?.filter(item => retained.has(item.request_id));
+  const utterances = page.utterances && [...new Map(
+    [...(history ?? []), ...page.utterances].map(item => [item.id, item]),
+  ).values()];
+  return { items: [...rows.values()], before: older ? page.before : old.before, utterances };
 }

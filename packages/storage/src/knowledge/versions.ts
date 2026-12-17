@@ -21,6 +21,7 @@ export interface VersionOrigin {
   writer: NoteVersion["writer"];
   reason: string;
   source?: string;
+  maintenance?: { group: string; sources: string[] };
   citations?: { id: string; revision: string }[];
   model?: string;
 }
@@ -77,6 +78,7 @@ export function versionEvidence(row: VersionRow) {
   const origin: VersionOrigin = JSON.parse(row.origin);
   const refs = new Map<string, string | undefined>();
   if (origin.source && Id.safeParse(origin.source).success) refs.set(origin.source, undefined);
+  for (const id of origin.maintenance?.sources ?? []) refs.set(id, undefined);
   for (const citation of origin.citations ?? []) refs.set(citation.id, citation.revision);
   for (const raw of [row.base, row.target]) {
     if (!raw) continue;
@@ -107,7 +109,8 @@ export class VersionStore {
       base TEXT, target TEXT NOT NULL, state TEXT NOT NULL, fingerprint TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS note_version_sources(source TEXT,seq INTEGER REFERENCES note_versions(seq) ON DELETE CASCADE,PRIMARY KEY(source,seq));
       CREATE INDEX IF NOT EXISTS versions_by_note ON note_versions(root,note,original,seq);
-      CREATE INDEX IF NOT EXISTS versions_by_batch ON note_versions(root,batch,owner);`);
+      CREATE INDEX IF NOT EXISTS versions_by_batch ON note_versions(root,batch,owner);
+      CREATE INDEX IF NOT EXISTS versions_by_maintenance ON note_versions(root,owner,json_extract(origin,'$.maintenance.group'));`);
   }
   get root() {
     return realpathSync(this.vault);
@@ -182,6 +185,11 @@ export class VersionStore {
         [string, string, string]
       >("SELECT * FROM note_versions WHERE root=? AND owner=? AND batch=? ORDER BY seq")
       .all(this.root, owner, batch);
+  }
+  maintenanceGroup(owner: string, group: string) {
+    return this.db.query<VersionRow, [string,string,string]>(
+      "SELECT * FROM note_versions WHERE root=? AND owner=? AND json_extract(origin,'$.maintenance.group')=? ORDER BY seq"
+    ).all(this.root, owner, group);
   }
   linked(message: string, owner: string) {
     return this.db

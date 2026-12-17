@@ -101,7 +101,7 @@ export async function deliverInputs(
       ...(draft.reply_to && {reply_to:draft.reply_to}),
       attachments: files.length,
     });
-    const page = await client.mainInputs({ action: "accept", ...input });
+    const page = await client.mainInputs({ action: "accept", ...input }, true);
     const receipt = page.items[0];
     if (!receipt || receipt.request_id !== request_id) throw new Error("Invalid input receipt");
     if (receipt.status === "waiting" && receipt.uploaded.length < files.length) waiting.push({ draft, receipt });

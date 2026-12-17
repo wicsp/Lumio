@@ -64,6 +64,8 @@ import { HubError } from "./errors.ts";
 import { configuredModel } from "./assistant-model.ts";
 import { Personal } from "./personal.ts";
 import type { AssistantConfiguration } from "./assistant-config.ts";
+import { MainRecovery } from "./main-recovery.ts";
+import { AssistantDelivery } from "./assistant-delivery.ts";
 import { Capabilities } from "./capabilities.ts";
 import { authorize } from "./authorize.ts";
 import { requireLocalInteractiveWorkdir, workdirInVault } from "./execution-policy.ts";
@@ -105,6 +107,8 @@ export class BusinessModules {
   readonly workStore: SqliteWorkStore;
   readonly work: WorkService;
   readonly workCommands: WorkCommands;
+  readonly recovery:MainRecovery;
+  readonly delivery:AssistantDelivery;
   readonly assistantWork: AssistantWork;
   readonly projectOperations: ProjectOperations;
   readonly hubGitDelivery: HubGitDelivery;
@@ -293,6 +297,11 @@ export class BusinessModules {
     this.speech = new SpeechConfiguration(new SqliteSpeechStore(store.db), this.ai.store, this.funAsr,
       () => this.work.projects().map(project => project.title), now);
     this.native=new NativeAssistant(this.ai.store,this,store,config,{ fetch: options.quotaFetch, now });
+    this.recovery=new MainRecovery(store,this,now,options.authorize??authorize);
+    this.delivery=new AssistantDelivery(store,this,()=> {
+      const model=options.assistantModel ?? (config.assistantModel ? configuredModel(config.assistantModel) : undefined);
+      return model && { model, settings:{ model:config.assistantModel?.model ?? "default" } };
+    },now);
     this.shared=new SharedInput(config,store,this,options.authorize??authorize,now);
     const assistantContext: AssistantContext = {
       text: msg, now, id, toolActor: store.assistantActor(),
@@ -313,6 +322,7 @@ export class BusinessModules {
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+      utterances:(owner,conversation,turns)=>this.delivery.recent(owner,conversation,turns),
       workReplies:(owner,conversation,turns)=>this.assistantWork.replies(owner,conversation,turns),
       dependency:(owner,conversation,request)=>this.research.dependency(owner,conversation,request),
       coordinate:(turn,call,tool,args,run)=>actions.execute(turn,"fast",call,tool,args,run),
@@ -333,6 +343,8 @@ export class BusinessModules {
     let nextEmbedding = 0;
     this.personal?.tick();
     this.timer = setInterval(() => {
+      void this.recovery.drain()?.catch(()=>{ /* Receipt check precedes every retry. */ });
+      void this.delivery.drain()?.catch(()=>{ /* The durable event remains pending. */ });
       this.personal?.tick();
       if (now().getTime() >= nextEmbedding) {
         nextEmbedding = now().getTime() + 10_000;
