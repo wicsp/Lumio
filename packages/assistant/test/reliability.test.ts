@@ -402,3 +402,21 @@ test("the host publishes a denial once without fabricating a write", async () =>
   expect(f.store.calls(result.turn.id)).toHaveLength(0);
   expect(result.messages.at(-1)?.content).toContain("没有导入工具");
 });
+
+test("a wrapped catalog lookup stays read-only and does not spend the write retry budget", async () => {
+  let writes = 0;
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({ async complete(input) {
+    inputs.push(input);
+    if (inputs.length === 1) return call("tools__invoke", { name: "tools__list", args: { domain: "work_admin" } });
+    if (inputs.length === 2) return call("tools__invoke", { name: "work__task__create", args: { title: "fixture" } });
+    return reply("Created");
+  } }, [...extraTools(), tool("work__task__create", "write", async () => { writes++; return {}; })]);
+  const result = await f.chat("Create");
+  expect(JSON.parse(inputs[1]!.messages.at(-1)!.content).tools).toMatchObject([{ name: "work__task__create" }]);
+  expect(f.store.calls(result.turn.id)).toMatchObject([
+    { name: "tools__list", status: "succeeded" },
+    { name: "work__task__create", status: "succeeded" },
+  ]);
+  expect(writes).toBe(1);
+});

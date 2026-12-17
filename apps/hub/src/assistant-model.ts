@@ -131,6 +131,10 @@ export class ChatCompletionsModel implements AssistantModel {
           return this.json(JSON.parse(text), allowedCalls, options.token, officialDeepSeek, nativeSearch);
         }
         let buffer = "", data: string[] = [], content = "", finish: string | undefined, done = false;
+        // Protocol fragments are never tools or display text. Hold a possible
+        // delimiter across SSE chunks, without delaying ordinary Markdown.
+        const marker = "<｜｜DSML｜｜";
+        let held = "";
         let annotations: unknown, serverToolCalls: unknown;
         const calls = new Map<number, Call>();
         const continuation:NonNullable<AssistantModelResponse["continuation"]>={};
@@ -164,7 +168,14 @@ export class ChatCompletionsModel implements AssistantModel {
           }
           if (delta.content !== undefined && delta.content !== null) {
             if (typeof delta.content !== "string") throw invalid();
-            content += delta.content; options.token(delta.content);
+            content += delta.content;
+            held += delta.content;
+            if (held.includes(marker)) throw invalid();
+            let keep = Math.min(marker.length - 1, held.length);
+            while (keep && !held.endsWith(marker.slice(0, keep))) keep--;
+            const visible = held.slice(0, held.length - keep);
+            if (visible) options.token(visible);
+            held = held.slice(held.length - keep);
           }
           if (delta.tool_calls !== undefined) {
             if (!Array.isArray(delta.tool_calls)) throw invalid();
@@ -201,6 +212,7 @@ export class ChatCompletionsModel implements AssistantModel {
         if (nativeSearch && deepSeekSearchFailed(serverToolCalls)) throw deepSeekResponseProblem("search");
         const sources = content.trim() ? deepSeekCitationLinks(annotations) : "";
         const result = this.result(content + sources, [...calls.entries()].sort(([a], [b]) => a - b).map(([, value]) => value), finish, allowedCalls);
+        if (held) options.token(held);
         if (sources) options.token(sources);
         return { ...result, ...(Object.keys(continuation).length ? { continuation } : {}) };
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
@@ -219,7 +231,7 @@ export class ChatCompletionsModel implements AssistantModel {
     if (nativeSearch && deepSeekSearchFailed(message.server_tool_calls)) throw deepSeekResponseProblem("search");
     if (message.role !== "assistant" || message.refusal) throw invalid();
     const content = message.content ?? "";
-    if (typeof content !== "string") throw invalid();
+    if (typeof content !== "string" || content.includes("<｜｜DSML｜｜")) throw invalid();
     const rawCalls = message.tool_calls ?? [];
     if (!Array.isArray(rawCalls)) throw invalid();
     const sources = nativeSearch && content.trim() ? deepSeekCitationLinks(message.annotations) : "";

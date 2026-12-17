@@ -550,3 +550,16 @@ test("DeepSeek stable desk protocol sends the same schema and unchanged system p
     expect(req.messages[0]!.content).toBe("fixed");
   }
 });
+
+test("protocol markup split across stream chunks cannot become a public answer or an action", async () => {
+  const tokens: string[] = [];
+  const content = "<｜｜DSML｜｜ calls>";
+  for (const send of [
+    () => streamed(chunk({ content: "<｜" }) + chunk({ content: "｜DSML｜｜ calls>" }, "stop") + "data: [DONE]\n\n"),
+    () => Response.json({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] }),
+  ]) {
+    const model = new ChatCompletionsModel(config(), fake(send));
+    await expect(model.complete(input, { token: d => tokens.push(d) })).rejects.toBeInstanceOf(Error);
+  }
+  expect(tokens).toEqual([]);
+});

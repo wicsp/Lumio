@@ -815,7 +815,9 @@ export class AssistantService {
         // uncertain write handling must follow the actual tool, including in a batch.
         const lookup = (name: string) => name === "tools__invoke" ? undefined : activeTools.find(tool => tool.spec.name === name);
         const calls = response.tool_calls.map(({ name, args }) => {
-          if (name === "tools__invoke" && deferredDomains.length && rawActiveTools.some(tool => tool.spec.name === args.name)
+          if (name === "tools__invoke" && deferredDomains.length
+              && (rawActiveTools.some(tool => tool.spec.name === args.name) ||
+                  (args.name === "tools__list" && lookup("tools__list")?.effect === "read"))
               && Object.keys(args).every(key => key === "name" || key === "args")
               && (args.args === undefined || (args.args !== null && typeof args.args === "object" && !Array.isArray(args.args)))) {
             name = String(args.name);

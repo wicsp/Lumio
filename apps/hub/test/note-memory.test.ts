@@ -1041,3 +1041,32 @@ test("maintenance honors a locked human page and a revoked agent", async () => {
     await f.close();
   }
 });
+
+test("an empty model selection can only append to a blank ordinary page", async () => {
+  const f = await fixture();
+  try {
+    await f.edit(id, "");
+    await speakOnPage(f, "The cabinet receipt survives a power loss.");
+    f.draft({ edits: [{ index: 0, replace: "", text: "Durable receipts." }] });
+    await f.drain();
+    expect((await f.doc(id)).document.body).toContain("Durable receipts.");
+    await speakOnPage(f, "Another detail.");
+    await expect(f.drain()).rejects.toBeInstanceOf(Error);
+    expect((await f.doc(id)).document.body.split("Durable receipts.")).toHaveLength(2);
+  } finally { await f.close(); }
+});
+
+test("recover abandoned unplanned events once and avoid replay after recovery", async () => {
+  const f = await fixture();
+  try {
+    await speakOnPage(f, "Keep an interrupted requirement.");
+    const db = f.hub.store.db;
+    db.query("UPDATE note_maintenance_events SET batch=event").run();
+    f.draft({ edits: [{ index: 0, text: "Recovered requirement." }] });
+    await f.drain();
+    expect(db.query("SELECT state FROM note_maintenance_events WHERE event NOT LIKE 'review:%'").get()).toEqual({ state: "applied" });
+    f.draft(null);
+    await f.drain();
+    expect((await f.doc(id)).document.body.split("Recovered requirement.")).toHaveLength(2);
+  } finally { await f.close(); }
+});

@@ -1,9 +1,10 @@
+import { useResource } from "./resources.ts";
 import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import {Discussion} from "./discussion.tsx";
 import {pendingReplies,pendingSpeech,speechKey,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { TopicCard, TopicDialog } from "./topic-panel.tsx";
-import type { DeskState, DeskTopic, TopicAction, Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
+import type { DeskState, DeskTopic, TopicAction, Notice, ResourceRef } from "@lumio/schema";
 import { Settings } from "lucide-react";
 import type { Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
@@ -58,10 +59,17 @@ export function PaperDeskApp({
   const theme = useSyncExternalStore(cb => onTheme(() => cb()), resolvedTheme, () => "light" as const);
   const live = useMemo(() => new LiveData(session.client, session.hub), [session]);
   const [snapshot, setSnapshot] = useState<LiveSnapshot>();
-  const [projects, setProjects] = useState<WorkProject[]>([]);
-  const [jobs, setJobs] = useState<Job[]>([]);
   const [recentNotes, setRecentNotes] = useState<PaperRef[]>([]);
   const [revision, setRevision] = useState(0);
+  const projectList = useResource("pd:projects", revision, async () => {
+    const list = await session.client.workProjects();
+    return list.filter(p => session.client.supportsTopics() || p.status !== "done");
+  });
+  const projects = projectList.data ?? [];
+  const jobs = useResource("pd:active-jobs", revision, async () => {
+    const [running, queued] = await Promise.all([session.client.jobs("running"), session.client.jobs("queued")]);
+    return [...new Map([...queued, ...running].map(job => [job.spec.id, job])).values()];
+  }).data ?? [];
   const [chatOpen,setChatOpen]=useState(false);
   const [screen,setScreen]=useState(()=>window.innerWidth);
   const [preferred,setPreferred]=useState(()=>drafts().read<number>("discussion.width")??410);
@@ -136,7 +144,6 @@ export function PaperDeskApp({
   const spineDragRef = useRef<{ deskId: string; paperKey: string; startX: number; moved: boolean } | null>(null);
   const name = humans[0] ?? t("Me");
 
-  const projectRead = useRef(0);
   const blockArrival = useRef(false);
   const openedProject = useRef(false);
   blockArrival.current = topicDialog || overviewOpen || cmdOpen || trayOpen || settingsOpen;
@@ -162,13 +169,6 @@ export function PaperDeskApp({
       void read.snapshot.then(value => {
         if (!session.signal.aborted && live.isCurrent(read)) setSnapshot(value);
       });
-      const generation = ++projectRead.current;
-      void session.client.workProjects().then(list => {
-        if (!session.signal.aborted && generation === projectRead.current) setProjects(list.filter(p => session.client.supportsTopics() || p.status !== "done"));
-      }).catch(() => {});
-      void session.client.jobs().then(list => {
-        if (!session.signal.aborted) setJobs(list);
-      }).catch(() => {});
       void session.client.deskState().then(remote => {
         if (session.signal.aborted) return;
         const firstSync = !hubHydratedRef.current;
@@ -1083,6 +1083,7 @@ export function PaperDeskApp({
         decisions={decisions}
         notices={notices}
         jobs={jobs}
+        revision={revision}
         onOpenDecision={decision => {
           const afterId = activePrimaryKey ?? "summary";
           openRightSheet(activeDesk.id, afterId, { kind: "approval", decision, afterPrimaryId: afterId });
@@ -1173,8 +1174,7 @@ export function PaperDeskApp({
         onProjectCreated={project => {
           if (dirty.size || blockArrival.current || session.signal.aborted) return false;
           openedProject.current = true;
-          ++projectRead.current;
-          setProjects(prev => [...prev.filter(p => p.id !== project.id), project]);
+          projectList.replace([...projects.filter(p => p.id !== project.id), project]);
           setActiveDeskId(project.id);
           requestAnimationFrame(() => scrollDeskToIndex(project.id, ["summary", "primary"], 1, false));
           return true;
