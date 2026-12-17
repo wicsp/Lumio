@@ -407,16 +407,17 @@
 
 /* The conversation belongs to the workspace. Horizontal paper slots never host it. */
 .pd-root[data-discussion=dock] .pd-viewport { right:var(--discussion-inset); }
-.pd-root[data-discussion=dock] :is(.pd-top-center,.pd-whisper-wrap) { left:calc((100% - var(--discussion-inset)) / 2); }
-.pd-root[data-discussion=dock] .pd-whisper-wrap { width:min(600px,calc(100% - var(--discussion-inset) - 56px)); }
+.pd-root[data-discussion=dock] .pd-top-center { left:calc((100% - var(--discussion-inset)) / 2); }
 .pd-discussion {
   position:fixed; inset:0 0 0 auto; width:var(--discussion-width); max-width:100%; z-index:42;
   display:flex; flex-direction:column; background:var(--pd-chat); color:var(--pd-ink);
   border-left:1px solid var(--pd-edge); box-shadow:-5px 0 20px #182b4107;
   font:14px/1.55 var(--pd-sans); text-align:left;
+  /* The composer stays on the viewport centerline in both discussion modes. */
+  padding-bottom: var(--pd-chat-foot, 100px);
 }
-.pd-root[data-discussion=overlay] .pd-discussion {padding-bottom: min(55dvh,var(--pd-chat-foot,100px));border:0}
-.pd-disc-handle {position:absolute; top:0; bottom:0; left:-5px; width:10px; touch-action:none; cursor:col-resize; z-index:1}
+.pd-root[data-discussion=overlay] .pd-discussion {border:0}
+.pd-disc-handle {position:absolute; top:0; bottom:var(--pd-chat-foot, 100px); left:-5px; width:10px; touch-action:none; cursor:col-resize; z-index:1}
 .pd-disc-handle:is(:hover,:focus-visible,:active)::before {content:"";position:absolute;inset:0 4px;background:var(--pd-accent)}
 .pd-discussion > header {padding:calc(15px + env(safe-area-inset-top)) 20px 0;border-bottom:1px solid var(--pd-edge)}
 .pd-disc-title,.pd-disc-footer,.pd-disc-target,.pd-disc-meta {display:flex;align-items:center;gap:10px}
@@ -664,7 +665,22 @@
   gap: 7px;
   pointer-events: none;
 }
-.pd-whisper-wrap > * { pointer-events: auto; }
+.pd-whisper-wrap > *, .pd-whisper-context > * { pointer-events: auto; }
+.pd-whisper-context { display: contents; }
+/* Scroll tall attachments and receipts separately, keeping the form in reach. */
+.pd-root[data-discussion] .pd-whisper-context:not(:empty) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: inherit;
+  width: 100%;
+  max-height: min(40dvh, max(48px, 100dvh - 280px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: none;
+}
+.pd-whisper-context > * { flex-shrink: 0; }
+.pd-root[data-discussion] .pd-whisper-context .pd-reading-history { position: static; }
 [data-keyboard-open] .pd-float-ws { display: none; }
 
 @media (max-width: 820px) {
