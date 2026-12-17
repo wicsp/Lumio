@@ -31,6 +31,10 @@ export class MainInputs {
       PRIMARY KEY(owner, request), UNIQUE(conversation,seq))`);
   }
 
+  highWater(conversation: string) {
+    return this.db.query<{seq:number},[string]>("SELECT coalesce(max(seq),0) AS seq FROM assistant_inputs WHERE conversation=?").get(conversation)!.seq;
+  }
+
   private find(owner: string, id: string) {
     return this.db
       .query<Row, [string, string]>(

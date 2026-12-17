@@ -1,3 +1,4 @@
+import { ParallelPicker } from "./research.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { AIConfiguration, ForegroundBinding } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
@@ -49,11 +50,11 @@ export function ForegroundPicker({ session }: { session: Session }) {
   const active = profiles.find(p => p.id === binding.effective);
   const host = (id: string) => config.connections.find(c => c.id === id)?.host ?? "—";
   const status = { default: "沿用默认", ready: "就绪", offline: "离线", unavailable: "需要重新检查", unknown: "结果待核实", running: "运行中" };
-  const save = async (id: string) => {
+  const save = async (id: string, parallel?: import('@lumio/schema').ForegroundUpdate['parallel']) => {
     setPending(true);
     setError("");
     try {
-      const next = await client.setForeground({ request_id: newRequestId("foreground"), profile: id || null, expected_revision: binding.revision });
+      const next = await client.setForeground({ request_id: newRequestId("foreground"), parallel, profile: id || null, expected_revision: binding.revision });
       setData({ config, binding: next });
     } catch (cause) {
       setError(errorText(cause));
@@ -62,7 +63,7 @@ export function ForegroundPicker({ session }: { session: Session }) {
     } finally { setPending(false); }
   };
   return <div className="space-y-1.5 text-xs">
-    <label className="block">{label}
+    <label className="block">{binding.parallel ? (zh?"快助手（更换将关闭并行）":"Fast assistant (changing disables parallel)") : label}
       <select aria-label={label} value={binding.profile ?? ""} disabled={pending}
         onChange={e => void save(e.target.value)}
         className="mt-1.5 w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2 py-1.5">
@@ -77,6 +78,7 @@ export function ForegroundPicker({ session }: { session: Session }) {
     <p className="text-[11px] text-[var(--pd-ink-3)]">{zh
       ? "仅影响主对话。选择 Codex 后，聊天和相关资料会经所选设备发送给 OpenAI。"
       : "Main chat only. Codex sends chat and relevant context to OpenAI via the selected device."}</p>
+    <ParallelPicker key={binding.revision} config={config} binding={binding} save={save} pending={pending}/>
     {binding.session && binding.state === "unknown" && <ForegroundReview session={session} id={binding.session}
       refresh={() => { void client.foreground().then(binding => setData({ config, binding })).catch(cause => setError(errorText(cause))); }} />}
     {binding.profile && binding.state !== "unknown" && active?.engine === "codex" && <button type="button" disabled={pending}

@@ -15,6 +15,7 @@ import { needsYouCount, pendingNotices, visibleDecisions } from "../workbench-da
 import { ContextInspectorModal } from "./context-inspector-modal.tsx";
 import { HomeSheet } from "./home-sheet.tsx";
 import type { SnappedSelection, ViewportExcerpt } from "./fuzzy-selection.ts";
+import { studying, useResearch } from "./research.tsx";
 import { NoteSheet } from "./note-sheet.tsx";
 import { BringToDeskModal, CornerTrayPopover, DeskOverview, DeskQuickSettings } from "./overlays.tsx";
 import { RightSheetBody } from "./right-sheet.tsx";
@@ -96,6 +97,7 @@ export function PaperDeskApp({
   const [conversationId, setConversationId] = useState<string>();
   const [liveChat, setLiveChat] = useState<LiveAnswer>();
   const [chatVersion, setChatVersion] = useState(0);
+  const research=useResearch(session,conversationId,chatVersion,liveChat?.input.request_id,arrived);
   const [scrubbingWs, setScrubbingWs] = useState(false);
   const [scrubY, setScrubY] = useState<number>();
   const [draggingSpineKey, setDraggingSpineKey] = useState<string>();
@@ -1091,7 +1093,7 @@ export function PaperDeskApp({
       />
 
       {/* Bottom Floating Whisper Bar (unified input for fuzzy selection, viewport context & whole desk) */}
-      {chatOpen&&<Discussion session={session} conversation={conversationId} version={chatVersion} live={liveChat}
+      {chatOpen&&<Discussion session={session} conversation={conversationId} version={chatVersion+research.revision} research={research.updates} live={liveChat}
         desk={activeDesk} desks={desks} reference={reference} jobs={jobs} decisions={decisions} view={view} setView={setView}
         width={rail.width} docked={!!rail.inset} resize={value=>{
           const width=discussionWidth(screen,value).width;
@@ -1125,7 +1127,7 @@ export function PaperDeskApp({
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
         onClearSelection={() => setSelection(undefined)}
         cue={cue}
-        chatOpen={chatOpen} unread={unread.size} onArrival={arrived} deskName={activeDesk.name}
+        chatOpen={chatOpen} researching={research.updates.filter(studying).length} unread={unread.size} onArrival={arrived} deskName={activeDesk.name}
         replyTarget={target} clearReply={()=>setTarget(undefined)}
         jobTarget={jobTarget} clearJob={()=>setJobTarget(undefined)}
         autoExpand={(!right || right.kind==="ref") && !blockArrival.current && !dirty.size}

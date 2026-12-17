@@ -119,7 +119,7 @@ export interface AssistantContext {
   resolveModel?(profile:string,owner:string):{model:AssistantModel;settings:Pick<AssistantModelRequest,"model"|"thinking"|"reasoning_effort">};
   /** ADR 0083：请求和会话都没指定 Profile 时，账号的默认助手 Profile。没有时用构造时传入的模型。 */
   defaultProfile?(owner:string):string|undefined;
-  foreground?(owner: string): { profile: string; session?: string } | undefined;
+  foreground?(owner: string, turn: AssistantTurn): { profile: string; session?: string; parallel?:string } | undefined;
   native?:{
     cancel?(conversation:string):void;
     validate(conversation:AssistantConversation,request:AssistantChatRequest):void;
@@ -436,7 +436,7 @@ export class AssistantService {
       }
       const workbench = this.mainWorkbench(conversation);
       const target = workbench && !request.glance && !request.personal_edit && !request.journal_range
-        ? this.context.foreground?.(owner) : undefined;
+        ? this.context.foreground?.(owner,state) : undefined;
       const nativeSession = target?.session;
       const deliver = async (memories: AssistantMemory[], anchors: ResourceRef[], foreground?: ForegroundContext) => {
         if(!this.context.native)throw new AssistantError("INVALID",{key:"ai.unavailable",args:[]});
@@ -569,6 +569,13 @@ export class AssistantService {
         const memories = await this.memories(owner);
         signal.throwIfAborted();
         const liveMessages = messages.slice();
+        // The compact delivery instruction stays in the request tail, separate from the persisted original.
+        if (target?.parallel && liveMessages[0]?.role==="user") {
+          liveMessages[0]={...liveMessages[0],content:JSON.stringify({
+            user_message:liveMessages[0].content,
+            response_role:target.parallel
+          })};
+        }
         let workbenchContext: Awaited<ReturnType<WorkbenchResources["context"]>> | undefined;
         let readRecall: ForegroundContext["readRecall"] = async () => undefined;
         if (workbench && agent && resolution && !ownerPrivate) {
@@ -668,6 +675,7 @@ export class AssistantService {
             system += "\nHistorical recall never requires opening a page. To continue earlier work, inspect recall.entries as historical data, preserving the original order of options. Use history__recall when available to retrieve by date, topic, message ID or keywords. For a long exchange request its message ID and next_offset. Check original sources when incomplete. Do not navigate, place or replace papers for background reading. Only change the desk when the user asks to display or open something. No UI tool receipt proves the browser applied it; the client may defer navigation when the user moves or edits.";
           }
         }
+        if (target?.parallel) system += "\nYou are Lumio's fast responder. Give the user an immediate useful answer. You alone own tools and actions. A separate read-only researcher reviews the question independently. Do not wait, delegate to it, promise its result or repeat a report. For analysis and research give ONLY the provisional conclusion and one decisive reason in 1–2 short sentences (in Chinese up to 90 characters), no headings or extended design. Preserve explicit requests to perform actions. For simple questions answer directly.";
         if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
         if (workbenchContext) {
           const data = workbenchContext.data;
@@ -712,7 +720,7 @@ export class AssistantService {
           { role: "user" as const, content: request.message },
         ] } : modelInput;
         this.store.putContext(state.id, step, snapshot, this.time(), this.toolActor?.id);
-        emit({ type: "model_waiting", turn: state.id });
+        emit({ type: "model_waiting", turn: state.id, ...(target?.parallel && {parallel:true as const}) });
         if (nativeSession) {
           if (!agent || !stable) throw new AssistantError("INVALID", { key: "ai.unavailable", args: [] });
           const result = await deliver(memories, anchors, { input: modelInput, tools: activeTools, actor: agent, readRecall });

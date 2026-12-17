@@ -7,6 +7,8 @@ export type Lang = "en" | "zh";
 const KEY = "lumio.web.lang";
 
 export const ZH: Record<string, string> = {
+  "Full reply": "查看全文",
+  "Studying": "研究中",
   "All discussions": "全部",
   "Current desk": "当前桌",
   "No ongoing work": "暂无进行中的工作",

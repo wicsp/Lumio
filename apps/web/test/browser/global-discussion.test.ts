@@ -1,12 +1,18 @@
 import { expect, test } from "bun:test";
 import { DiscussionItem, DiscussionQuery, MainInput } from "@lumio/schema";
-import { belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
+import { quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
 import { computePaneWidths } from "../../src/client/desk/state.ts";
 
 const desk = "desk_00000000000000000000000001";
 const sent = "2026-12-17T09:00:00Z";
 const conversation = "conv_00000000000000000000000001";
 const paper = "idea_00000000000000000000000001";
+test("parallel previews bound streamed text while preserving short replies and Unicode",()=>{
+  expect(quickPreview("**42**")).toBe("**42**");
+  expect(quickPreview("🧪".repeat(200))).toBe("🧪".repeat(144)+"…");
+  expect(quickPreview("a\nb\nc\nd\ne")).toBe("a\nb\nc…");
+});
+
 test("docking uses remaining width, mobile overlays and preserves the original strip", () => {
   expect(discussionWidth(640, 410)).toEqual({ width: 640, inset: 0 });
   expect(discussionWidth(1440, 410)).toEqual({ width: 410, inset: 410 });

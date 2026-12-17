@@ -177,7 +177,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       modules.assistant.ownedConversation(parsed.data.conversation,owner);
       if (!modules.assistantMain.isMain(owner,parsed.data.conversation))
         throw new HubError("NOT_FOUND",{key:"index.conversation_not_found",args:[]});
-      return Response.json(modules.assistantStore.discussion(owner,parsed.data),{headers:{"Cache-Control":"no-store"}});
+      return Response.json(modules.research.page(owner,parsed.data),{headers:{"Cache-Control":"no-store"}});
     }
     if (route.path === "/v2/assistant/inputs") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});

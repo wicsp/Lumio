@@ -1,3 +1,4 @@
+import { ResearchLine, studying } from "./research.tsx";
 import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { X, ArrowDown, CornerDownLeft, ChevronRight, Clock3 } from "lucide-react";
 import type { DiscussionItem, DiscussionPage, Job, MainInputReceipt, ResourceRef } from "@lumio/schema";
@@ -8,6 +9,7 @@ import type { DeskDecision, DeskModel, PaperRef } from "./state.ts";
 import { pendingInputs } from "../main-outbox.ts";
 import { useResource } from "./resources.ts";
 import {
+  quickPreview,
   belongs,
   combinePages,
   type DiscussionMemory,
@@ -25,6 +27,7 @@ interface Props {
   desks: DeskModel[];
   reference?: PaperRef;
   jobs: Job[];
+  research: import("@lumio/schema").ResearchStatus[];
   decisions: DeskDecision[];
   view: DiscussionView;
   setView(v: DiscussionView): void;
@@ -54,10 +57,12 @@ function Heading({ primary, right, name }: { primary?: ResourceRef; right?: Reso
 }
 
 function Activity({ p, items }: { p: Props; items: MainInputReceipt[] }) {
-  const jobs = p.jobs.filter((job) => job.status === "running" || job.status === "queued");
+  const pending=p.research.filter(studying);
+  const jobs = p.jobs.filter(job=>!p.research.some(r=>r.job===job.spec.id) && (job.status==="running" || job.status==="queued"));
   return (
     <div className="pd-disc-body pd-activity">
-      {items.length + jobs.length + p.decisions.length === 0 && <p>{t("No ongoing work")}</p>}
+      {pending.map(r=><article key={r.job}><small>#{r.seq}</small><p>{r.preview}</p><ResearchLine result={r} session={p.session}/></article>)}
+      {pending.length + items.length + jobs.length + p.decisions.length === 0 && <p>{t("No ongoing work")}</p>}
       {items.map((row) => (
         <article key={row.request_id}>
           <small>
@@ -262,6 +267,8 @@ function Timeline({
   const rows = page.items.filter((row) => row.request_id !== live?.input.request_id);
   function exchange(row: DiscussionItem) {
     const { request_id, question, answer, reply_to } = row;
+    const shorter = answer && row.research?.mode==="answer" &&
+      (row.research.state==="done" || studying(row.research)) && quickPreview(answer.content);
     const parent = reply_to && page.items.find((m) => m.request_id === reply_to.request_id);
     return (
       <article key={request_id} data-request={request_id} ref={request_id === request ? latest : undefined}>
@@ -291,7 +298,11 @@ function Timeline({
         </div>
         <MessageNotes session={session} message={question.id} onPullRef={p.openRef} />
         <div className="pd-disc-answer" data-read={request_id}>
-          {answer && <Markdown text={answer.content} />}
+          {answer && (shorter && shorter!==answer.content ?
+            <details className="pd-fast-reply">
+              <summary><span>{shorter}</span> {t("Full reply")}</summary>
+              <Markdown text={answer.content}/>
+            </details> : <Markdown text={answer.content}/> )}
           {row.presentation && (
             <small className="pd-disc-receipt">
               {row.presentation === "stale"
@@ -311,6 +322,7 @@ function Timeline({
             </small>
           )}
         </div>
+        {row.research && <ResearchLine key={row.research.job} result={row.research} session={session}/>}
         <button
           className="pd-disc-reply"
           onClick={() =>
@@ -459,7 +471,7 @@ export function Discussion(p: Props) {
             <button key={tab} onClick={() => p.setView(tab)} aria-pressed={view === tab}>
               {tab === "all" ? t("All discussions") : tab === "desk" ? t("Current desk") : t("In progress")}
               {tab === "all" && p.unread.size > 0 && <b>{p.unread.size}</b>}
-              {tab === "active" && activeJobs + Number(!!p.live) > 0 && <Clock3 size={13} />}
+              {tab === "active" && activeJobs + Number(!!p.live) + Number(p.research.some(studying)) > 0 && <Clock3 size={13} />}
             </button>
           ))}
         </div>

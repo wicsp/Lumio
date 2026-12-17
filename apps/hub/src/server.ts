@@ -240,6 +240,9 @@ async function startHubInstance(config: HubConfig, options: {
             const response=await modules!.native.usage.human(request,identity!);
             store.audit(identity!,"assistant.config","allow",undefined,"applied");status=response.status;return response;
           }
+          // Native account preflight waits up to 22s for the Runtime, including on cold starts.
+          if (url.pathname === "/v2/ai/foreground" || (url.pathname.startsWith("/v2/ai/connections/") && url.pathname.endsWith("/auth")))
+            server.timeout(request, 60);
           if((url.pathname.startsWith("/v2/ai/") && url.pathname !== "/v2/ai/knowledge-bindings")||url.pathname.startsWith("/v2/assistant/native-sessions")){const response=await modules!.native.handle(request,identity!);store.audit(identity!,"assistant.config","allow",undefined,"applied");status=response.status;return response;}
           if (!route) throw new HubError("NOT_FOUND", { key: "server.endpoint_not_found", args: [] });
           const knowledgeRoute = !v2 && KNOWLEDGE_ROUTES.find(item => item.operation === route.operation);

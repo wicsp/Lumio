@@ -1,3 +1,4 @@
+import type { ParallelResearch } from "./parallel-research.ts";
 import { articleReport, mergeRequest, passages, workerPrompt } from "./reading-evidence.ts";
 import { ReadingDelivery } from "./reading-delivery.ts";
 import { destinations, type Destination } from "./reading-targets.ts";
@@ -36,6 +37,7 @@ import { HubError } from "./errors.ts";
 import { denied, publicInput } from "./revisions.ts";
 
 interface ReadingServices {
+  research: ParallelResearch;
   assistantStore: SqliteAssistantStore;
   assistantMain: AssistantMainConversations;
   ai: AIConfigurationService;
@@ -123,9 +125,9 @@ export class Readings {
         job TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES assistant_readings(job) ON DELETE CASCADE,
         slot INTEGER NOT NULL, account TEXT, started INTEGER NOT NULL DEFAULT 0, report TEXT, UNIQUE(parent,slot));`);
     this.delivery = new ReadingDelivery(hub, m.signal, now);
-    hub.readingDelivered = (id) => !!(this.part(id)?.report ?? this.row(id)?.report);
+    hub.readingDelivered = (id) => !!(this.m.research.row(id)?.output ?? this.part(id)?.report ?? this.row(id)?.report);
     hub.readingReady = (job) => this.ready(job);
-    hub.readingAccount = (id) =>
+    hub.readingAccount = (id) => this.m.research.row(id)?.account ??
       hub.db.query<{ account: string | null }, [string]>("SELECT account FROM reading_parts WHERE job=?").get(id)
         ?.account ?? undefined;
   }
@@ -168,6 +170,7 @@ export class Readings {
   }
 
   changed(job: string) {
+    if(this.m.research.row(job)) return this.m.research.finish(job);
     const row = this.row(this.part(job)?.parent ?? job);
     if (row) this.delivery.changed(row.owner);
   }
@@ -202,7 +205,7 @@ export class Readings {
 
   private ready(job: Job) {
     if (job.spec.run.kind !== "reading" || !job.spec.run.step) return true;
-    if (job.spec.run.step === "worker") return !!this.part(job.spec.id);
+    if (job.spec.run.step === "worker") return !!this.part(job.spec.id) || !!this.m.research.row(job.spec.id);
     const parts = this.parts(job.spec.id);
     return parts.length > 0 && parts.every((p) => !!p.report && this.jobs.get(p.job).status === "done");
   }
@@ -309,6 +312,7 @@ export class Readings {
   }
 
   expireQueued() {
+    this.m.research.expire();
     this.reconcileGroups();
     const cutoff = new Date(this.now().getTime() - queueLimit).toISOString();
     const rows = this.hub.db
@@ -475,6 +479,7 @@ export class Readings {
     const input = ReadingInvocation.safeParse(raw);
     if (!input.success) throw invalid();
     const { job, lease } = input.data;
+    if(this.m.research.row(job)) return this.m.research.invoke(identity,input.data);
     const part = this.part(job);
     if (part) return this.worker(identity, part, input.data, disconnected);
     if (input.data.output) throw invalid();

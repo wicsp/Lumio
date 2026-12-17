@@ -57,12 +57,15 @@ export const AssistantDefaultBindingUpdate = z.strictObject({
   expected_revision: Revision.optional(),
 });
 /** ADR 0120: independent from assistant.default, including after clearing. */
+const ParallelRole = z.strictObject({ profile: idOf("aip"), mode: z.enum(["observe","answer"]) });
 export const ForegroundBinding = z.strictObject({
+    parallel: ParallelRole.extend({ runtime: z.string(), model: z.string() }).optional(),
     profile: idOf("aip").nullable(), revision: z.number().int().nonnegative(),
     effective: idOf("aip").optional(), session: idOf("ais").optional(),
     state: z.enum(["default", "ready", "offline", "unavailable", "unknown", "running"]),
 });
 export const ForegroundUpdate = z.strictObject({
+    parallel: ParallelRole.optional(),
     request_id: RequestId, profile: idOf("aip").nullable(), expected_revision: z.number().int().nonnegative(),
 });
 export type ForegroundBinding = z.infer<typeof ForegroundBinding>;

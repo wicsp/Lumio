@@ -1,3 +1,5 @@
+import { Jobs } from "../apps/hub/src/jobs.ts";
+import { ReadingWork } from "../packages/schema/src/index.ts";
 import { homedir,tmpdir } from "node:os";
 import { test, expect, spyOn } from "bun:test";
 import { mkdtemp, rm, mkdir, readFile, copyFile, chmod, stat,realpath } from "node:fs/promises";
@@ -31,7 +33,7 @@ async function fixture(options: {
     const actor = hub.store.createActor("synthetic-runtime", "runtime"), runtimeToken = hub.store.createToken("synthetic-runtime", actor.name);
     const url = `http://127.0.0.1:${hub.server.port}`, client = createClient({ url, token });
     const codexVersion = options.codexVersion ?? "0.166.0";
-    const registration = await fetch(`${url}/v1/runtime/register`, { method: "POST", headers: { Authorization: `Bearer ${runtimeToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ protocol_version: 2, name: "synthetic-runtime", engines: [{ name: "codex", version: codexVersion, sandbox: "os" }], tags: [], max_concurrent: 2 }) });
+    const registration = await fetch(`${url}/v1/runtime/register`, { method: "POST", headers: { Authorization: `Bearer ${runtimeToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ protocol_version: 2, name: "synthetic-runtime", engines: [{ name: "codex", version: codexVersion, sandbox: "os" }], tags: [], features: ["reading","reading_codex","reading_split"], max_concurrent: 2 }) });
     expect(registration.ok).toBe(true);
     const store = new NativeLocalStore(local);
     let channel: string | undefined, abort: AbortController | undefined, reading: Promise<void> | undefined, flushing = false, pendingFlush = false;
@@ -109,8 +111,103 @@ async function fixture(options: {
     const connection = await client.saveAIConnection({ name: "Synthetic Codex", kind: "codex-account", host: "synthetic-runtime" }), profile = await client.saveAIProfile({ name: "Synthetic profile", connection: connection.id, engine: "codex", model: "default", thinking: "default" });
     const create = async () => { const s = NativeSession.parse(await client.createNativeSession({ request_id: `synthetic-create-${crypto.randomUUID()}`, profile: profile.id }).catch(e => { throw e; })); return until(() => client.nativeSession(s.id), v => v.view.state === "ready"); };
     const close = async () => { await manager.stop(); await accounts?.stop(); channel = undefined; abort?.abort(); await reading; await hub.stop(); store.close(); await rm(root, { recursive: true, force: true }); };
-    return { root, local, hub, client, profile, connection, create, close, store, manager, accounts, url, owner, connect };
+    return { actor, runtimeToken, root, local, hub, client, profile, connection, create, close, store, manager, accounts, url, owner, connect };
 }
+test("parallel foreground independently reviews accepted text and keeps tools with the fast role", async () => {
+  const f = await fixture({ connectionAuth:true, codexVersion:"0.177.1" });
+  try {
+    const {client,hub,owner}=f;
+    const {ai}=hub.modules;
+    await client.nativeConnectionAction(f.connection.id,{request_id:crypto.randomUUID(),action:"login"});
+    await until(()=>client.nativeConnection(f.connection.id),v=>v.state==="ready");
+    const connection=ai.connection(owner.id,{name:"Fast",kind:"openai-compatible",host:"hub",base_url:"https://fixture.example/v1"});
+    const fast=ai.profile(owner.id,{name:"Fast",connection:connection.id,engine:"lumio",model:"fast"});
+    const selected=ai.model(owner.id,fast.id);
+    spyOn(ai,"model").mockReturnValue(selected);
+    let calls=0;
+    spyOn(selected.model,"complete").mockImplementation(async input => {
+      if (calls===1) expect(input.messages.at(-1)?.content).toContain("response_role");
+      if (calls===0) expect(input.messages.at(-1)?.content).not.toContain("response_role");
+      calls++;
+      return {content:"fast-only response",tool_calls:[]};
+    });
+    const {conversation}=await client.assistantMain(crypto.randomUUID());
+    const bind=async(mode?:"observe"|"answer")=>client.setForeground({request_id:crypto.randomUUID(),
+      expected_revision:(await client.foreground()).revision,profile:fast.id,
+      ...(mode && {parallel:{profile:f.profile.id,mode}})});
+    const accept=async(message:string,desk="free")=>{
+      const data={request_id:crypto.randomUUID(),message,conversation,focus:{selected:[],scene:{desk,displayed:[],
+        captured_at:new Date().toISOString(),revision:0,timezone:"UTC"}}};
+      await client.mainInputs({...data,action:"accept",attachments:0,sent:new Date().toISOString()});
+      return {...data,keep_running:true as const,workbench_receipts:true as const};
+    };
+    const updates=async()=> (await client.discussion({conversation,research_only:true})).updates!;
+    const jobs=new Jobs(hub.store);
+    const post=(path:string,data:object)=>fetch(f.url+path,{method:"POST",headers:{
+      Authorization:"Bearer "+f.runtimeToken,"Content-Type":"application/json"},body:JSON.stringify(data)});
+    async function claim(job:string) {
+      expect(hub.store.readingReady!(jobs.get(job))).toBe(true);
+      jobs.ack(f.actor.id,[job],new Date());
+      const lease=jobs.get(job).spec.lease;
+      const send=(output?:string)=>post("/v2/runtime/reading",{job,lease,output});
+      const packet=ReadingWork.parse(await (await send()).json());
+      expect((await send()).ok).toBe(false);
+      return {packet,send,finish:()=>post("/v1/runtime/results",{job,lease,status:"done",finished:new Date().toISOString()})};
+    }
+    const old=await accept("before consent");
+    const binding=await bind("observe");
+    expect(binding.parallel?.mode).toBe("observe");
+    await client.assistantChat(old);
+    expect(await updates()).toHaveLength(0);
+    const a=await accept("find a counterexample");
+    await client.assistantChat(a);
+    await client.assistantChat(a);
+    const first=(await updates())[0]!;
+    const worker=await claim(first.job);
+    expect(worker.packet.route.method).toBe("codex");
+    expect(worker.packet.input).toContain(a.message);
+    expect((await updates())[0]?.preview).toBe(a.message);
+    expect(worker.packet.input).not.toContain(old.message);
+    expect(worker.packet.input).not.toContain("fast-only response");
+    const b=await accept("what is running","desk_00000000000000000000000001");
+    expect((await client.assistantChat(b)).turn.status).toBe("done");
+    expect(calls).toBe(3);
+    expect((await updates())[1]!.state).toBe("running");
+    const answer={answer:"new evidence",basis:"from the question",citations:[first.seq]};
+    expect((await worker.send("not-json")).status).toBe(409);
+    expect((await worker.send(JSON.stringify({...answer,citations:[99]}))).ok).toBe(false);
+    expect((await worker.send(JSON.stringify({...answer,tool_calls:[{name:"topic__manage"}]}))).ok).toBe(false);
+    expect((await worker.send(JSON.stringify(answer))).ok).toBe(true);
+    expect((await worker.finish()).ok).toBe(true);
+    const page=await client.discussion({conversation});
+    expect(page.items[1]?.research?.output).toEqual(answer);
+    expect(page.items[1]?.answer?.content).toBe("fast-only response");
+    const second=await claim((await updates())[0]!.job);
+    expect(second.packet.input).not.toContain(a.message);
+    await bind("answer");
+    expect((await second.send(JSON.stringify(answer))).ok).toBe(false);
+    const c=await accept("third");
+    await client.assistantChat(c);
+    const third=(await updates())[0]!;
+    expect(third.mode).toBe("answer");
+    const silent=await claim(third.job);
+    expect((await silent.send(JSON.stringify({answer:"",basis:"",citations:[]}))).ok).toBe(true);
+    expect((await silent.finish()).ok).toBe(true);
+    expect((await updates())[0]?.state).toBe("silent");
+    const follow=await accept("follow-up");
+    await client.assistantChat(follow);
+    const last=await claim((await updates())[0]!.job);
+    expect(last.packet.input).toContain(c.message);
+    expect(last.packet.input).not.toContain(a.message);
+    await client.cancelJob(last.packet.job);
+    expect((await last.send(JSON.stringify(answer))).ok).toBe(false);
+    expect((await updates())[0]?.state).toBe("cancelled");
+    await bind();
+    await client.assistantChat(await accept("single"));
+    expect(await updates()).toHaveLength(4);
+  } finally { await f.close(); }
+});
+
 test("foreground: full Hub and Runtime channel delivers dynamic context twice and switches back without losing messages", async () => {
     const f = await fixture({ connectionAuth: true, codexVersion: "0.177.1" });
     try {

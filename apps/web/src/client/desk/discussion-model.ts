@@ -12,6 +12,14 @@ export interface DiscussionMemory {
   reading: boolean;
 }
 
+/** Present a bounded first look without changing or summarizing the original. */
+export function quickPreview(text:string) {
+  const chars=Array.from(text.slice(0,400));
+  if(chars.length<=160 && text.split("\n").length<=4) return text;
+  const first=chars.slice(0,144).join("").split("\n").slice(0,3).join("\n").trimEnd();
+  return first+"…";
+}
+
 export function discussionWidth(viewport: number, preferred: number) {
   if (viewport < 1060) return { width: viewport, inset: 0 };
   const width = Math.max(336, Math.min(Math.round(preferred), Math.min(660, viewport - 660)));

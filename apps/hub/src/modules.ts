@@ -1,3 +1,4 @@
+import { ParallelResearch } from "./parallel-research.ts";
 import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
@@ -94,6 +95,7 @@ export class BusinessModules {
   readonly jobActivity: JobActivity;
   readonly notices: Notices;
   readonly readings: Readings;
+  readonly research: ParallelResearch;
   readonly explorations: Explorations;
   private readonly watchdog: Watchdog;
   readonly workStore: SqliteWorkStore;
@@ -264,6 +266,7 @@ export class BusinessModules {
     this.explorations = new Explorations(store, this,
       () => options.assistantModel ?? (config.assistantModel ? configuredModel(config.assistantModel) : undefined),
       { max_tokens: config.explorationMaxTokens, max_ms: config.explorationMaxMs }, now, this.signal);
+    this.research = new ParallelResearch(store,this,now);
     this.readings = new Readings(store, this, config.localRuntime, now, config.readingEndpoints);
     this.watchdog = new Watchdog(store, this.notices, () => this.workStore.tasks(), config.watchdogIntervalMinutes * 60_000, now);
     this.funAsr = new FunAsr(options.funAsr, this.signal);
@@ -291,7 +294,7 @@ export class BusinessModules {
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
-      foreground: owner => this.native.target(owner),
+      foreground: (owner,turn) => this.native.target(owner,turn),
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
         run: this.native.run,
