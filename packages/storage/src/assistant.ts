@@ -1,3 +1,4 @@
+import { MainInputs } from "./main-inputs.ts";
 import { encodeContext } from "./context-snapshots.ts";
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -30,6 +31,7 @@ function fragmentFromRow(row: FragmentRow): AssistantFragment {
 
 /** Typed Assistant persistence; indexed ownership and lifecycle fields are committed with validated records. */
 export class SqliteAssistantStore implements AssistantStore {
+  readonly inputs: MainInputs;
   constructor(private readonly db: Database) {
     db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000");
     db.transaction(() => db.exec(`
@@ -93,6 +95,7 @@ export class SqliteAssistantStore implements AssistantStore {
       INSERT OR IGNORE INTO platform_migrations(name,applied) VALUES('assistant-2',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
       INSERT OR IGNORE INTO platform_migrations(name,applied) VALUES('assistant-1',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
     `))();
+    this.inputs = new MainInputs(db);
   }
   transaction<T>(action: () => T): T { return this.db.transaction(action)(); }
   putModelState(message:string,state:NonNullable<import("@lumio/schema").AssistantModelResponse["continuation"]>):void {this.db.query("INSERT INTO assistant_model_states VALUES(?,?)").run(message,JSON.stringify(state));}
@@ -130,6 +133,7 @@ export class SqliteAssistantStore implements AssistantStore {
     // Retain only the owner and IDs needed to distinguish broken anchors from inaccessible ones.
     this.db.query(`INSERT OR IGNORE INTO assistant_purged_anchors
       SELECT anchors.id, conversation.owner FROM assistant_conversations AS conversation JOIN (${conversationAnchors}) AS anchors WHERE conversation.id=$id`).run({ id });
+    this.db.query("INSERT OR IGNORE INTO assistant_purged_requests SELECT owner,request FROM assistant_inputs WHERE conversation=?").run(id);
     this.db.query(`INSERT OR IGNORE INTO assistant_purged_requests SELECT owner,request FROM assistant_requests
       WHERE turn IN (SELECT id FROM assistant_turns WHERE conversation=?)`).run(id);
     for (const table of ["assistant_requests", "assistant_calls", "assistant_contexts"]) {
@@ -442,6 +446,7 @@ export class SqliteAssistantStore implements AssistantStore {
     return this.db.query<{ input: string; turn: string }, [string,string]>("SELECT input,turn FROM assistant_requests WHERE owner=? AND request=?").get(owner, request) ?? undefined;
   }
   putReceipt(owner: string, request: string, input: string, turn: string): void {
+    this.inputs.beforeStart(owner,request,input);
     this.db.query("INSERT INTO assistant_requests(owner,request,input,turn) VALUES(?,?,?,?)").run(owner, request, input, turn);
   }
   putContext(turn: string, step: number, input: AssistantModelRequest, created: string, toolActor?: string): void {

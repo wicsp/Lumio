@@ -1,9 +1,9 @@
 import { renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
-import { drafts } from "../drafts.ts";
+import { useMainQueue } from "../use-main-queue.ts";
 import {useMaterials,InputReceipts} from "./input-progress.tsx";
 import { createdProject, projectArrival } from "./project-arrival.ts";
-import { KnowledgeOriginal, type FocusSnapshot, type WorkProject } from "@lumio/schema";
+import { KnowledgeOriginal, type MainInput, type WorkProject } from "@lumio/schema";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
@@ -75,16 +75,7 @@ export function WhisperBar({
   const currentLocation = useRef(locationKey);
   currentLocation.current = locationKey;
   const [input, setInput] = useState("");
-  const materials=useMaterials(session,onCue);
-  type Retry={message:string;request_id:string;focus?:FocusSnapshot;conversation?:string;running?:true};
-  const queueKey = "main-input-queue";
-  const [queue, setQueue] = useState<Retry[]>(() => drafts().read<Retry[]>(queueKey) ?? []);
-  const [paused, pause] = useState(queue.length > 0);
-  useEffect(() => {
-    if (queue.length) drafts().write(queueKey,queue);
-    else drafts().remove(queueKey);
-  }, [queue]);
-  const [failed,setFailed]=useState<Retry>();
+  const materials=useMaterials(onCue);
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<AbortController | null>(null);
   const mainReq = useRef<Promise<string> | undefined>(undefined);
@@ -102,6 +93,8 @@ export function WhisperBar({
     ));
   }, [client, onConversationReady]);
 
+  const queue=useMainQueue(session,ensureMain);
+  const {pause}=queue;
   const recovery = useRef<MainChatRecovery | undefined>(undefined);
   const current = { onChatUpdated, onCue, onLiveChange, onDeskPlace, desk: deskId, primary: focus?.id };
   const callbacks = useRef(current);
@@ -178,24 +171,24 @@ export function WhisperBar({
   }, [cue, isReply, chatOpen, autoExpand, locationKey, onClearCue, onExpandChat]);
 
 
-  useEffect(() => {
-    if (busy || streamRef.current || paused || failed || !queue.length) return;
-    const next = queue[0]!;
-    void send(undefined, next, true);
-  }, [busy, queue, paused, failed]);
+  const saving=useRef(false);
+  const head=queue.head;
+  useEffect(()=>{
+    if(busy || streamRef.current || queue.paused || !head) return;
+    if(head.status==="running"){recovery.current?.resume();return}
+    if(head.status==="waiting" && head.uploaded.length===head.attachments) void run(head.input);
+  },[busy,head,queue.paused]);
 
-  async function send(event?: FormEvent,retry?:Retry, queued=false) {
-    event?.preventDefault();
-    const message = retry?.message ?? (input.trim() || (materials.files.length?t("Attachments submitted"):""));
-    if (!message || retry && (busy || streamRef.current)) return;
-    const enqueue = !retry && (busy || !!streamRef.current || queue.length > 0);
-    if (enqueue && (materials.files.length || queue.length >= 10)) {
-      onCue(materials.files.length ? "附件请等当前回复结束再发送" : "最多排队 10 条消息");
+  async function send(event:FormEvent) {
+    event.preventDefault();
+    const message=input.trim()?input:(materials.files.length?t("Attachments submitted"):"");
+    if(!message || saving.current) return;
+    if(message.length>50000){onCue(t("Keep this message under 50,001 characters."));return}
+    if(materials.files.some(file=>!file.size||file.size>8388608)){
+      onCue(t("Choose a nonempty file up to 8 MB."));
       return;
     }
-    if(!retry)setInput("");
-    const controller = new AbortController();
-    const request_id = retry?.request_id??newRequestId("chat");
+    const request_id=newRequestId("chat");
     const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
     const supportsScene = session.client.supportsDeskScene?.();
     const selectionText = selection
@@ -212,16 +205,26 @@ export function WhisperBar({
           selection: selectionText,
         })
       : undefined;
-    const scoped = retry?retry.focus:supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
+    const scoped=supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
+    saving.current=true;
+    try {
+      await queue.enqueue({request_id,message,focus:scoped,sent:new Date().toISOString(),files:materials.files});
+      setInput(current=>current===input?"":current);
+      materials.clear();
+    } catch {
+      onCue(t("Could not save locally. Your message is still in the input."));
+    } finally {saving.current=false}
+  }
 
-    if (enqueue) {
-      setQueue(items => [...items, { request_id, message, focus: scoped }]);
-      if (busy && !queue.length && !failed) pause(false);
-      return;
-    }
+  async function run(record:MainInput) {
+    const {message,request_id,conversation,focus:scoped}=record;
+    const sourceDesk=scoped?.scene?.desk??deskId;
+    const sourceLocation=JSON.stringify([sourceDesk,scoped?.primary?.id]);
+    const controller=new AbortController();
+    queue.start(request_id);
     streamRef.current = controller;
     setBusy(true);
-    origin.current = locationKey;
+    origin.current = sourceLocation;
     dismissed.current = chatOpen;
     onCue(preview("正在思考…"));
     onLiveChange({ question: message, text: "" });
@@ -233,13 +236,7 @@ export function WhisperBar({
     let placed: string | undefined;
     let searched = false;
     let original = false;
-    const record:Retry=retry??{request_id,message,focus:scoped};
-    const firstSend = !retry || (queued && !retry.conversation);
-
     try {
-      if(!retry)await materials.submit(request_id);
-      const conversation = record.conversation??await ensureMain();
-      if(!record.conversation){record.conversation=conversation;record.running=recovery.current?true:undefined}
       if (session.signal.aborted || controller.signal.aborted) return;
       recovery.current?.begin(request_id, controller);
       for await (const ev of client.assistantEvents(
@@ -249,7 +246,7 @@ export function WhisperBar({
           message,
           ...(scoped && { focus: scoped }),
           workbench_receipts: true,
-          ...(record.running && { keep_running: true as const }),
+          keep_running: true,
         },
         controller.signal,
         true,
@@ -266,8 +263,8 @@ export function WhisperBar({
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
           if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
-          if (firstSend && ev.turn === ev.tool.turn && ev.tool.name === "topic__manage") topicChanged = true;
-          if (firstSend && ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
+          if (ev.turn === ev.tool.turn && ev.tool.name === "topic__manage") topicChanged = true;
+          if (ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
         } else if (ev.type === "token") {
           acc += ev.delta;
           onLiveChange({ question: message, text: acc });
@@ -284,7 +281,7 @@ export function WhisperBar({
               tool: ev.tool, turn: ev.turn, client: newRequestId("display"), outcome,
             }).catch(() => {});
           if (project && action.action === "navigate" && action.target?.id === project.id) {
-            const choice = projectArrival(currentLocation.current !== locationKey,
+            const choice = projectArrival(currentLocation.current !== sourceLocation,
               document.visibilityState !== "visible" || !document.hasFocus() ||
               !!document.activeElement?.closest(".pd-editor-host, .pd-title-input, [contenteditable=true], [role=dialog]"));
             if (choice !== "open") void receipt(choice);
@@ -294,8 +291,8 @@ export function WhisperBar({
             continue;
           }
           const stale = action.action === "desk_place"
-            ? !placementIsCurrent(deskId, focus?.id, placed, callbacks.current, action.desk)
-            : currentLocation.current !== locationKey;
+            ? !placementIsCurrent(sourceDesk, scoped?.primary?.id, placed, callbacks.current, action.desk)
+            : currentLocation.current !== sourceLocation;
           if (stale) {
             void receipt("stale");
             continue;
@@ -334,16 +331,14 @@ export function WhisperBar({
         onCue(errorText(cause));
       }
     } finally {
-      if (!succeeded) pause(true);
-      if ((queued || retry) && terminal) setQueue(items => items.filter(q => q.request_id !== request_id));
-      if(!terminal&&!controller.signal.aborted&&!session.signal.aborted)setFailed(record);
-      else if(retry)setFailed(undefined);
+      if (!succeeded && !controller.signal.aborted) pause(true);
+      queue.finish(request_id);
       materials.update();
       recovery.current?.finish(controller, terminal);
       onLiveChange(undefined);
       setBusy(false);
       streamRef.current = null;
-      if (topicChanged) onTopicUpdated(currentLocation.current === locationKey && document.visibilityState === "visible");
+      if (topicChanged) onTopicUpdated(currentLocation.current === sourceLocation && document.visibilityState === "visible");
       onChatUpdated();
     }
   }
@@ -415,19 +410,33 @@ export function WhisperBar({
       ) : null}
 
       <ReadingShelf session={session} desk={deskId} compact revision={busy} follow={job => setInput(text => "对后台精读 " + job + " 补充问题，请另做一次关联精读。" + text)} open={id=>onPullRef({kind:"note",id},"后台精读")}/>
-      {!!queue.length && <div className="max-w-full bg-[var(--pd-paper)] rounded-lg text-xs px-3 py-1 flex gap-2">
-        <span className="truncate">排队 {queue.length} · {queue[0]!.message}</span>
-        {paused && !busy && <button type="button" className="shrink-0" onClick={()=>{setFailed(undefined);pause(false)}}>继续发送</button>}
-        {(!busy || queue[0]?.request_id !== recovery.current?.requestId || queue.length > 1) && <button type="button" className="shrink-0" onClick={()=>setQueue(q=>q.slice(0,-1))}>撤回末条</button>}
-      </div>}
+      {!!queue.legacy.length && <button type="button" onClick={()=>void queue.restore()}>{t("Resume previous drafts")} · {queue.legacy.length}</button>}
+      {!!(queue.queued.length || queue.unsent.length || queue.issue || (queue.paused && head)) && (
+        <div role="status" className="max-w-full bg-[var(--pd-paper)] rounded-lg text-xs px-3 py-1 flex items-center gap-2">
+          {!!queue.unsent.length && <span>{t("On device")} · {queue.unsent.length}</span>}
+          {!!queue.queued.length && <details className="min-w-0 flex-1">
+            <summary className="truncate cursor-pointer">{t("Saved, awaiting reply")} · {queue.queued.length} · {queue.queued[0]!.input.message}</summary>
+            <ol className="max-h-44 overflow-y-auto">
+              {queue.queued.map(item=><li key={item.request_id} className="flex gap-2 py-1">
+                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">#{item.seq} · {item.input.message}</span>
+                {!!item.attachments && <span>{item.uploaded.length}/{item.attachments}</span>}
+                <button type="button" onClick={()=>void queue.withdraw(item)}>{t("Withdraw")}</button>
+              </li>)}
+            </ol>
+          </details>}
+          {head && head.uploaded.length<head.attachments && <span>{t("Attachments")} {head.uploaded.length}/{head.attachments}</span>}
+          {queue.issue && <span className="truncate" title={queue.issue}>{queue.issue}</span>}
+          {(queue.issue || queue.paused) && <button type="button" className="shrink-0" onClick={queue.retry}>{t("Resume sending")}</button>}
+          {queue.queued.length>0 && <button type="button" className="shrink-0" onClick={()=>void queue.withdraw(queue.queued.at(-1)!)}>{t("Withdraw last")}</button>}
+        </div>
+      )}
       <InputReceipts session={session} revision={materials.revision} busy={busy} open={id=>onPullRef({kind:id.startsWith("task_")?"task":"note",id},t("Recent inputs"))} chat={onExpandChat} notify={onCue}/>
       {materials.chips}
       {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("Text files enter shared knowledge. PDF and image files are stored privately.")}</span>}
-      {failed&&!busy&&<button type="button" className="text-xs rounded-md bg-[var(--pd-paper)] p-1" onClick={e=>void send(e,failed)}>{t("Retry this message")} · {failed.message.slice(0,38)}</button>}
       <form onSubmit={e => void send(e)} className="pd-whisper-pill"
-        onDragOver={e=>e.preventDefault()} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();if(!busy&&client.supportsSharedInput?.())materials.attach(e.dataTransfer.files)}}}
-        onPaste={e=>{if(!busy&&client.supportsSharedInput?.()&&e.clipboardData.files.length)materials.attach(e.clipboardData.files)}}>
-        {!busy&&client.supportsSharedInput?.()&&materials.button}
+        onDragOver={e=>e.preventDefault()} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();if(client.supportsSharedInput?.())materials.attach(e.dataTransfer.files)}}}
+        onPaste={e=>{if(client.supportsSharedInput?.()&&e.clipboardData.files.length)materials.attach(e.clipboardData.files)}}>
+        {client.supportsSharedInput?.()&&materials.button}
         <input
           value={input}
           onChange={e => setInput(e.target.value)}
@@ -450,7 +459,7 @@ export function WhisperBar({
         >
           长讨论 ↗
         </button>
-        {busy && !!input.trim() && <button type="submit" className="text-xs shrink-0">排队</button>}
+        {busy && (!!input.trim() || !!materials.files.length) && <button type="submit" className="text-xs shrink-0">排队</button>}
         {busy ? (
           <button
             type="button"

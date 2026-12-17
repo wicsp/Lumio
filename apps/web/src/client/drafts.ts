@@ -1,3 +1,4 @@
+import { clearInputs } from "./main-outbox.ts";
 import { DraftStore } from "./draft-store.ts";
 export { DraftStore } from "./draft-store.ts";
 let current = new DraftStore("signed-out");
@@ -7,7 +8,7 @@ export async function prepareDrafts(token: string): Promise<DraftStore> {
   const scope = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   let storage: Storage | undefined;
   try { storage = localStorage; } catch { /* Storage is disabled in this browser. */ }
-  return new DraftStore(scope, storage);
+  return new DraftStore(scope, storage, ()=>clearInputs(scope));
 }
 export function useDrafts(store?: DraftStore): void { current = store ?? new DraftStore("signed-out"); }
 export function drafts(): DraftStore { return current; }

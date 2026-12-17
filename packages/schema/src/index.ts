@@ -54,7 +54,7 @@ import {
   TrashRestoreRequest, TrashRestoreResult, TrashResult,
 } from "./trash.ts";
 import {
-  AssistantChatRequest, AssistantChatStopRequest, AssistantChatResult, AssistantConversation, AssistantConversationDetail, AssistantEvaluation, TurnDiagnostics, ContextTimeline, AssistantEvent,
+  MainInputCommand, MainInputPage, AssistantChatRequest, AssistantChatStopRequest, AssistantChatResult, AssistantConversation, AssistantConversationDetail, AssistantEvaluation, TurnDiagnostics, ContextTimeline, AssistantEvent,
   AssistantMemoryCommandRequest, AssistantMemoryCommandResult, AssistantMessagePage, AssistantMessagePageQuery,
   AssistantMemory, AssistantMessage, AssistantModelRequest, AssistantModelResponse, AssistantToolCall, AssistantTurn,
   AssistantConfigUpdate, AssistantConfigView,
@@ -252,6 +252,8 @@ export const CONTRACTS = {
   "assistant-turn": AssistantTurn,
   "assistant-tool-call": AssistantToolCall,
   "assistant-memory": AssistantMemory,
+  "main-input-command": MainInputCommand,
+  "main-input-page": MainInputPage,
   "assistant-chat-request": AssistantChatRequest,
   "assistant-chat-stop-request": AssistantChatStopRequest,
   "assistant-conversation-detail": AssistantConversationDetail,

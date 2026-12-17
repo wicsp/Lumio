@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { AssistantModel } from "@lumio/assistant";
 import { parseFrontmatter } from "@lumio/knowledge";
 import {
-  AI_NOTE_CAPABILITY_NAMES, AssistantEvaluation, AiNote, ApiError, AssistantChatResult, AssistantConversationDetail, AssistantEvent,
+  MainInputPage, MainInputCommand, AI_NOTE_CAPABILITY_NAMES, AssistantEvaluation, AiNote, ApiError, AssistantChatResult, AssistantConversationDetail, AssistantEvent,
   AssistantMain, AssistantMessagePage, AssistantModelRequest, KnowledgeAiNoteResult, ResourceRef, WorkCommandRequest, WorkCommandResult,
   WorkTaskDetail, toolName, type WorkCommand,
 } from "@lumio/schema";
@@ -386,4 +386,82 @@ test("only the owner can explicitly stop the matching background request; stale 
     expect((await stop(second.input)).status).toBe(200);
     while (!(await second.reader.read()).done) { /* terminal frame */ }
   } finally { await f.close(); }
+});
+
+test("main inputs survive restart, preserve 20 separate scenes, and claim only the ready head once",async()=>{
+  let calls=0;
+  const f=await fixture({async complete(){calls++;return reply}});
+  try {
+    const {conversation}=AssistantMain.parse(await (await f.ensure()).json());
+    const path="/v2/assistant/inputs";
+    const post=(body:unknown,token?:string)=>f.api(path,"POST",body,token);
+    const list={action:"list",conversation,pending:true};
+    const read=async(body:unknown)=>MainInputPage.parse(await (await post(body)).json()).items;
+    const entries=Array.from({length:20},(_,i)=>MainInputCommand.parse({
+      action:"accept",conversation,request_id:randomUUID(), message:"  Synthetic burst "+i+"  ",sent:new Date().toISOString(),
+      attachments:i===1?1:0,focus:{scene:{desk:i%2?"desk_00000000000000000000000002":"free",revision:i+1,captured_at:new Date().toISOString(),timezone:"UTC",displayed:[]}}
+    }));
+    const first=entries[0]!,second=entries[1]!;
+    for(const [i,item] of entries.entries()) expect((await read(item))[0]).toMatchObject({seq:i+1,status:"waiting"});
+    expect(calls).toBe(0);
+    expect((await read(first))[0]?.seq).toBe(1);
+    expect((await post({...first,message:"collision"})).status).toBe(409);
+    expect((await post(list,f.credential("another").token)).status).toBe(404);
+    expect((await post(list,f.credential("robot","agent").token)).status).toBe(403);
+    await f.restart();
+    expect(JSON.stringify(await read(list))).not.toContain("Synthetic");
+    const pending=await read({...list,text:true});
+    expect(pending).toHaveLength(20);
+    const run=(i:number)=>{
+      const {request_id,message,focus}=pending[i]!.input!;
+      return {request_id,conversation,message,focus,keep_running:true,workbench_receipts:true};
+    };
+    expect(pending[0]?.input?.focus?.scene?.desk).toBe("free");
+    expect(pending[1]?.input?.focus?.scene?.desk).toBe("desk_00000000000000000000000002");
+    expect((await f.chat(run(2))).status).toBe(409);
+    expect((await f.chat({...run(0),message:"different"})).status).toBe(409);
+    expect((await f.chat(run(0))).status).toBe(200);
+    expect((await f.chat(run(0))).status).toBe(200);
+    expect(calls).toBe(1);
+    expect((await read(first))[0]?.status).toBe("done");
+    expect((await f.chat(run(1))).status).toBe(409);
+    const upload={name:"sample.pdf",data:Buffer.from("%PDF-synthetic").toString("base64"),index:0,request_id:second.request_id};
+    expect((await f.api("/v2/desk/material","POST",upload)).status).toBe(200);
+    expect((await read(second))[0]?.uploaded).toEqual([0]);
+    expect((await f.chat(run(1))).status).toBe(200);
+    const withdraw={action:"withdraw",conversation,request_id:entries[2]!.request_id};
+    expect((await read(withdraw))[0]?.status).toBe("withdrawn");
+    expect((await f.chat(run(2))).status).toBe(409);
+    expect((await post({...withdraw,request_id:first.request_id})).status).toBe(409);
+    expect(await read(list)).toHaveLength(17);
+    expect(calls).toBe(2);
+  } finally {await f.close()}
+});
+
+test("a running stream does not block acceptance or let a late stop affect its successor",async()=>{
+  const f=await fixture({async complete(_,opts){
+    opts.token("waiting");
+    await new Promise<void>(resolve=>opts.signal!.addEventListener("abort",()=>resolve(),{once:true}));
+    return reply;
+  }});
+  try {
+    const {conversation}=AssistantMain.parse(await (await f.ensure()).json());
+    const post=async(args:object)=>MainInputPage.parse(await (await f.api("/v2/assistant/inputs","POST",{conversation,...args})).json()).items;
+    const accept=async(message:string)=>{
+      const input={request_id:randomUUID(),conversation,message};
+      await post({...input,action:"accept",attachments:0,sent:new Date().toISOString()});
+      return input;
+    };
+    const one=await accept("first");
+    const response=await f.chat({...one,keep_running:true,workbench_receipts:true},"application/x-ndjson");
+    const reader=response.body!.getReader();
+    await reader.read();
+    const two=await accept("second");
+    expect((await post({action:"list",pending:true})).map(x=>x.status)).toEqual(["running","waiting"]);
+    const stop={conversation,request_id:one.request_id};
+    expect((await f.api("/v2/assistant/chat/stop","POST",stop)).status).toBe(200);
+    while(!(await reader.read()).done) { /* wait for committed terminal state */ }
+    expect((await post({action:"list",pending:true})).map(x=>x.request_id)).toEqual([two.request_id]);
+    expect((await post({action:"list",request_id:one.request_id}))[0]?.turn).toBeDefined();
+  } finally {await f.close()}
 });

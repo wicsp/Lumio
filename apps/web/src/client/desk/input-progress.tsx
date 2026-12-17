@@ -7,10 +7,8 @@ import { errorText, type Session } from "../api.ts";
 import { t } from "../i18n.ts";
 import { newRequestId } from "../commands.ts";
 
-type Upload = { file: File; index: number; request_id: string };
-export function useMaterials({ client }: Session, onCue: (text: string) => void) {
+export function useMaterials(onCue: (text: string) => void) {
   const [files, setFiles] = useState<File[]>([]);
-  const [failed, setFailed] = useState<Upload[]>([]);
   const [revision, refresh] = useState(0);
   const update = () => refresh((v) => v + 1);
   function attach(list: FileList) {
@@ -20,29 +18,6 @@ export function useMaterials({ client }: Session, onCue: (text: string) => void)
       return;
     }
     setFiles([...files, ...added]);
-  }
-  async function upload(item: Upload) {
-    const { file, index, request_id } = item;
-    try {
-      if (file.size > 8388608 || !file.size) throw new Error(t("Choose a nonempty file up to 8 MB."));
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1]!);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
-      await client.submitMaterial({ name: file.name, data, index, request_id });
-      setFailed((list) => list.filter((f) => f !== item));
-    } catch (e) {
-      setFailed((list) => (list.includes(item) ? list : [...list, item]));
-      onCue(file.name + " · " + errorText(e));
-    } finally {
-      update();
-    }
-  }
-  async function submit(request_id: string) {
-    setFiles([]);
-    await Promise.all(files.map((file, index) => upload({ file, index, request_id })));
   }
   const button = (
     <button
@@ -64,7 +39,7 @@ export function useMaterials({ client }: Session, onCue: (text: string) => void)
       <Paperclip size={16} />
     </button>
   );
-  const chips = (files.length > 0 || failed.length > 0) && (
+  const chips = files.length > 0 && (
     <div className="flex gap-2 flex-wrap max-w-full text-xs rounded-lg bg-[var(--pd-paper)] shadow-sm p-2">
       {files.map((file, i) => (
         <button
@@ -76,19 +51,9 @@ export function useMaterials({ client }: Session, onCue: (text: string) => void)
           {file.name} ×
         </button>
       ))}
-      {failed.map((item) => (
-        <span key={item.request_id + item.index} className="flex gap-1 max-w-full text-[var(--pd-crimson)]">
-          <button type="button" className="truncate" onClick={() => void upload(item)}>
-            {item.file.name} · {t("Retry upload")}
-          </button>
-          <button type="button" aria-label={t("Dismiss")} onClick={() => setFailed((list) => list.filter((f) => f !== item))}>
-            <X size={14} />
-          </button>
-        </span>
-      ))}
     </div>
   );
-  return { files, attach, button, chips, submit, revision, update };
+  return { files, attach, button, chips, clear: () => setFiles(list=>list.filter(f=>!files.includes(f))), revision, update };
 }
 function label(item: InputItem) {
   const kind =
