@@ -17,6 +17,7 @@ import { modelConfiguration } from "../src/assistant-model.ts";
 
 let temp: string, hub: Awaited<ReturnType<typeof startHub>>, human: string, agent: string, runtime: string, logs: string[];
 let model: AssistantModel;
+let config: ReturnType<typeof readConfig>;
 let sequence = 0;
 const requestId = () => `synthetic-r3-request-${++sequence}`;
 const url = () => `http://127.0.0.1:${hub.server.port}`;
@@ -66,7 +67,8 @@ beforeEach(async () => {
   store.registerRuntime(actor.id, { protocol_version: 2, name: "server", engines: [{ name: "pi", version: "synthetic", sandbox: "none" }], tags: [], max_concurrent: 1 }, new Date());
   store.close();
   model = { async complete() { return { content: "Synthetic reply", tool_calls: [] }; } };
-  hub = await startHub({ ...readConfig({ HOME: temp, LUMIO_STATE_DIR: join(temp, "state"), LUMIO_VAULT: vault }), localRuntime: "server", port: 0 }, {
+  config = { ...readConfig({ HOME: temp, LUMIO_STATE_DIR: join(temp, "state"), LUMIO_VAULT: vault }), localRuntime: "server", port: 0 };
+  hub = await startHub(config, {
     log: line => logs.push(line), assistantModel: { complete: (input, options) => model.complete(input, options) },
   });
 });
@@ -454,6 +456,56 @@ test("a model attempting unavailable approval and acknowledge tools receives exp
   expect(result.turn.status).toBe("done"); expect((await client().assistantTools(result.conversation.id)).every(call => call.status === "failed")).toBe(true);
 });
 
+
+async function enableOwnerWork() {
+  const owner = hub.store.authenticate(`Bearer ${human}`)!.actor.id;
+  await hub.stop();
+  hub = await startHub({ ...config, assistantWorkOwner: readConfig({ LUMIO_ASSISTANT_WORK_OWNER: owner }).assistantWorkOwner },
+    { log: line => logs.push(line), assistantModel: { complete: (input, options) => model.complete(input, options) } });
+  return owner;
+}
+
+test("owner work resumes a reviewed task once, preserves the comment and never shares the job lease", async () => {
+  const owner = await enableOwnerWork();
+  const initial = await task();
+  await finish(await dispatch(initial.id), "done");
+  const { task: reviewed } = await client().workTask(initial.id);
+  const args = { task: reviewed.id, to: "pi@server", expected_revision: reviewed.revision, comment: "Implement the diagnosis" };
+  const tool = hub.modules.capabilities.tools().find(t => t.spec.name === "work__task__dispatch")!;
+  const context = { owner, actor: hub.store.assistantActor().id, request: requestId(), signal: new AbortController().signal };
+  const result = WorkCommandResult.parse(await tool.execute(args, context));
+  if (result.kind !== "job") throw Error(JSON.stringify(result.kind));
+  const job = await client().job(result.job.spec.id);
+  expect(JSON.stringify(result)).not.toContain(job.spec.lease);
+  expect(await tool.execute(args, context)).toEqual(result);
+  const detail = await client().workTask(reviewed.id);
+  expect(detail.executions).toHaveLength(2);
+  expect(detail.comments.filter(c => c.body === args.comment)).toHaveLength(1);
+  expect(detail.task.updated_by).toBe(context.actor);
+  expect(hub.store.proposals("pending")).toHaveLength(0);
+  await expect(tool.execute(args, { ...context, request: requestId() })).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(tool.execute({ task: reviewed.id }, { ...context, request: requestId() })).rejects.toMatchObject({ code: "INVALID" });
+});
+
+test("the owner opt-in cannot be borrowed by another owner, external agent or privileged plan", async () => {
+  const owner = await enableOwnerWork();
+  const other = hub.store.createActor("other", "human");
+  const initial = await task();
+  const args = { task: initial.id, to: "pi@server", expected_revision: initial.revision };
+  const tools = hub.modules.capabilities.tools();
+  const invoke = (name: string, args: Record<string,unknown>, id = owner) =>
+    tools.find(t => t.spec.name === toolName(name))!.execute(args, {
+      owner: id, actor: hub.store.assistantActor().id, request: requestId(), signal: new AbortController().signal });
+  const external = await api("/v2/work/commands", { request_id: requestId(), operation: { op: "work.task.dispatch", args } }, agent);
+  expect(external.status).toBe(202);
+  expect(WorkCommandResult.parse(await external.json()).kind).toBe("proposal");
+  expect(await invoke("work.task.dispatch", args, other.id)).toMatchObject({ kind: "proposal" });
+  const plan = (extra: object) => invoke("work.task.plan.set", { task: initial.id, expected_revision: initial.revision,
+    plan: { stages: [{ kind:"agent", id:"test", agent:"pi@server", instruction:"Test", ...extra }] } });
+  expect(await plan({ access: "full" })).toMatchObject({ kind: "proposal" });
+  expect(await plan({})).toMatchObject({ kind: "task" });
+  expect((await client().workTask(initial.id)).executions).toHaveLength(0);
+});
 
 test("assistant task tools create proposals that take effect only after human approval", async () => {
   const delegation = await task({ title: "Synthetic delegation" });

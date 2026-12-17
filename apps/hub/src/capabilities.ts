@@ -49,14 +49,17 @@ export function assistantToolDescription(def: (typeof CAPABILITIES)[number]): st
   if (def.name === "knowledge.note.show" || def.name === ORIGINAL_CAPABILITY_NAME)
     return def.summary.en + " Use a verified note ID from search or links, not a guessed title. If unavailable, do not retry variants of the title.";
   if (isTaskProposalCapability(def.name)) {
-    return `${def.summary.en} First read the task with ${toolName("work.task.show")} and pass its revision as expected_revision. Use ${toolName("execution.target.list")} to check delegation targets.`;
+    const action = def.name === "work.task.dispatch"
+      ? "Delegate or continue work. For follow-ups (including implementation after diagnosis) resume the existing task with comment containing the new scope, even if the title describes the old round. A job means dispatched, not completed."
+      : "Set, replace or clear a handoff plan. Saving does not start it.";
+    return `${action} Owner-authorized operations may execute directly. Only a proposal receipt means approval is pending. First read the task with ${toolName("work.task.show")} and pass its revision as expected_revision. Use ${toolName("execution.target.list")} to check delegation targets.`;
   }
   if (def.name === "work.task.create") {
-    return `${def.summary.en}
+    return `${def.summary.en} First check related tasks. For a continuation use work__task__dispatch with comment on the existing task. Create only for a distinct deliverable.
 When the user explicitly asks to delegate article research to Codex, make a saved AI Note the deliverable unless the user specifies another destination. Include the research question, the article's public knowledge ID (in references) or its public URL, and these acceptance criteria in the task description:
 1. Write a complete Markdown report with findings and sources. Use the round's Lumio connection to publish one AI Note via lumio ai-note create <title> --file <report.md> --sources <JSON array of the task ID and article ID or URL> --request-id <stable ID for this save> --json. The Hub records the Job automatically.
 2. Use lumio show <returned note ID> --json to confirm the report is readable. Return a summary in one to three sentences and a Markdown link [Research report](lumio:<returned note ID>). If publishing or read-back fails, report the error and distinguish it from a saved result.
-Use the requested online Codex target and submit the dispatch proposal with the returned task ID and revision.`;
+Use the requested online Codex target and dispatch with the returned task ID and revision.`;
   }
   if (def.name !== "work.task.update") return def.summary.en;
   return `${def.summary.en} To add, remove, or reorder prerequisites, first read the task with ${toolName("work.task.show")} and use its revision as expected_revision. Set patch.dependencies to the complete list of prerequisite task IDs, preserving any dependencies the user did not ask to change. Use [] to clear all prerequisites. To make A wait for B, put B's ID in A's dependencies. The Hub checks for cycles and stale revisions.`;
@@ -136,7 +139,17 @@ export class Capabilities {
       if (!input.success) throw new HubError("INVALID", { key: "capability.envelope", args: [] });
       if (taskProposal) {
         try {
-          return { result: def.result.parse(this.modules.workCommands.execute(input.data, identity)) };
+          // Only tools() supplies a verified human owner. HTTP capabilities cannot opt in.
+          const owner = modelCall && semanticOwner === this.config.assistantWorkOwner ? semanticOwner : undefined;
+          const receipt = this.modules.workCommands.execute(input.data, identity, owner);
+          if (modelCall && receipt.kind === "job") {
+            // A model needs the job ID and status, never the live Runtime lease.
+            const job = receipt.job;
+            const lease = "redacted-job-lease";
+            return { result: def.result.parse({ ...receipt, job: { ...job, spec: { ...job.spec, lease },
+              ...(job.result && { result: { ...job.result, lease } }) } }) };
+          }
+          return { result: def.result.parse(receipt) };
         } catch (cause) {
           if (cause instanceof WorkError) {
             const reason = cause.params.key === "index.task_changed_reload_before_dispatching" ? "revision_conflict" : cause.reason;

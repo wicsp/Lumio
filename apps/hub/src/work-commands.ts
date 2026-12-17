@@ -281,7 +281,18 @@ export class WorkCommands {
       .run(value.job.spec.id, origin.root, origin.parent_job, origin.task, minutes, minutes * (value.job.spec.gpus?.length ?? 0), grant?.revision ?? null, grant?.project ?? null, grant?.scope ?? null);
   }
 
-  execute(input: WorkCommandRequest, identity: Identity): WorkCommandResult {
+  private ownerWork(identity: Identity, operation: WorkCommandRequest["operation"], owner?: string) {
+    if (!owner || identity.job || identity.actor.id !== this.store.assistantActor().id) return false;
+    if (operation.op === "work.task.dispatch") {
+      if (operation.args.expected_revision === undefined)
+        throw new HubError("INVALID", { key: "capability.invalid_args", args: [] }, { reason: "expected_revision_required" });
+      return true;
+    }
+    return operation.op === "work.task.plan.set" && !operation.args.plan?.stages.some(stage =>
+      stage.kind === "agent" && (stage.access === "full" || stage.secrets?.length || stage.hooks));
+  }
+
+  execute(input: WorkCommandRequest, identity: Identity, authorizedOwner?: string): WorkCommandResult {
     const request = WorkCommandRequest.parse(input), { operation } = request;
     if ((operation.op === "work.task.delete" || operation.op === "work.project.delete") && identity.actor.role !== "human") {
       throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: "agent-cannot-delete-or-archive" });
@@ -313,7 +324,8 @@ export class WorkCommands {
         }
       }
       const helper = this.delegation(identity, operation);
-      if (decision.result === "needs_approval" && !helper?.limits) {
+      const direct = this.ownerWork(identity, operation, authorizedOwner);
+      if (decision.result === "needs_approval" && !helper?.limits && !direct) {
         if (operation.op !== "work.task.dispatch" && operation.op !== "work.task.plan.set" && operation.op !== "work.plan_template.save") throw new HubError("INVALID", { key: "capability.invalid", args: [] });
         const { request: frozenRequest, source } = this.work.proposalRequest(request);
         const frozen = WorkCommandProposal.parse({ op: "work.command", args: frozenRequest });
@@ -358,7 +370,7 @@ export class WorkCommands {
       if (helper) this.recordHelper(helper.origin, value, helper.grant);
       if (operation.op === "work.project.update" || operation.op === "work.project.delete" || operation.op === "work.task.finish"
         || operation.op === "work.task.delete" || operation.op === "work.task.update") this.reconcileHelpers();
-      this.store.audit(identity, operation.op === "work.task.grant" ? JSON.stringify({ ...operation, job: permissionJob }) : operation.op, "allow", undefined, "applied");
+      this.store.audit(direct ? { ...identity, label: "assistant-work:" + authorizedOwner } : identity, operation.op === "work.task.grant" ? JSON.stringify({ ...operation, job: permissionJob }) : operation.op, "allow", undefined, "applied");
       return value;
     })();
   }

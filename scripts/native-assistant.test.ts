@@ -223,6 +223,9 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     await actions.execute(turn,"fast","other",dispatch,{task:"sample"},async()=>++writes);
     expect(writes).toBe(2);
     expect(actions.receipts(turn).slice(-2).map(a=>a.state)).toEqual(["unknown","shared"]);
+    // A second role using a different task ID must not launch another job.
+    await actions.execute(turn,"fast","duplicate",dispatch,{task:"other-id"},async()=>++writes);
+    expect(writes).toBe(2);
     expect(worker.packet.route.method).toBe("codex");
     expect(worker.packet.input).toContain(a.message);
     expect((await updates())[0]?.preview).toBe(a.message);
@@ -232,12 +235,19 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     expect((await client.assistantChat(b)).turn.status).toBe("done");
     expect(calls).toBe(3);
     const otherTurn=hub.modules.research.row((await updates())[0]!.job)!.turn;
+    const create={...tool,spec:{...tool.spec,name:"work__task__create"}};
+    let work=0;
+    await actions.execute(otherTurn,"research","new-task",create,{title:"work"},async()=>++work);
+    await actions.execute(otherTurn,"fast","resume",dispatch,{task:"prior"},async()=>++work);
+    await actions.execute(otherTurn,"research","start",dispatch,{task:"created"},async()=>++work);
+    expect(work).toBe(2);
+    expect(actions.receipts(otherTurn).slice(-3).map(a=>a.state)).toEqual(["done","shared","done"]);
     const saveDiscussion={...tool,spec:{...tool.spec,name:"knowledge__idea__save_discussion"}};
     let notes=0;
     await actions.execute(otherTurn,"research","new",tool,{title:"different request"},async()=>++notes);
     await actions.execute(otherTurn,"fast","legacy",saveDiscussion,{},async()=>++notes);
     expect(notes).toBe(1);
-    expect(actions.receipts(otherTurn).map(a=>a.state)).toEqual(["done","shared"]);
+    expect(actions.receipts(otherTurn).map(a=>a.state)).toEqual(["done","shared","done","done","shared"]);
     expect((await updates())[1]!.state).toBe("running");
     const answer={answer:"new evidence",basis:"from the question",citations:[first.seq]};
     expect((await worker.send("not-json")).status).toBe(409);
