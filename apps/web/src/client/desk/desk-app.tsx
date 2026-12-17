@@ -1,3 +1,4 @@
+import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import {Discussion} from "./discussion.tsx";
 import {pendingReplies,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -582,7 +583,11 @@ export function PaperDeskApp({
     <div
       className="pd-root h-full w-full overflow-hidden"
       data-discussion={chatOpen?(inset?"dock":"overlay"):undefined}
-      style={{"--discussion-inset":inset+"px","--discussion-width":rail.width+"px"} as React.CSSProperties}
+      style={{
+        "--discussion-inset": inset + "px",
+        "--discussion-width": rail.width + "px",
+        "--current-desk-color": deskColor(activeDesk.id),
+      } as React.CSSProperties}
       onClick={e => {
         if (!selection || e.detail > 1) return;
         const el = e.target as HTMLElement | null;
@@ -623,6 +628,7 @@ export function PaperDeskApp({
             type="button"
             data-label={`${String(idx + 1).padStart(2, "0")} · ${desk.name}`}
             aria-label={desk.name}
+            aria-current={idx === activeDeskIdx ? "true" : undefined}
             onClick={() => {
               setOverviewOpen(false);
               setActiveDeskId(desk.id);
@@ -643,67 +649,70 @@ export function PaperDeskApp({
       {topicDialog && <TopicDialog current={activePrimaryPaper} projects={projects} tasks={tasks} session={session}
         change={changeTopic} dismiss={() => setTopicDialog(false)} legacy={id => { setTopicDialog(false); setActiveDeskId(id); }} />}
       <div className="pd-top-center">
-        {modern && <button type="button" className="pd-hud-pill" onClick={() => setTopicDialog(true)}>＋ 主题</button>}
-        <button
-          type="button"
-          onClick={() => { setCmdOpen(true); setTrayOpen(false); setSettingsOpen(false); }}
-          className="pd-hud-pill"
-        >
-          ⌘K 拿上桌
-        </button>
-        <span className="pd-hud-sep" />
-        <button
-          type="button"
-          onClick={() => { setOverviewOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
-          className="pd-hud-pill"
-        >
-          {overviewOpen ? "返回桌面 (Esc)" : "鸟瞰 (Esc)"}
-        </button>
-        <span className="pd-hud-sep" />
-        <button
-          type="button"
-          onClick={() => { setTrayOpen(v => !v); setSettingsOpen(false); }}
-          className="pd-hud-pill"
-        >
-          {(cornerCount > 0 || runningJobCount > 0) && (
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${runningJobCount > 0 && decisions.length === 0 ? "animate-pulse" : ""}`}
-              style={{
-                background:
-                  decisions.length > 0
-                    ? "var(--pd-crimson)"
-                    : runningJobCount > 0
-                      ? "var(--pd-sage)"
-                      : "var(--pd-ochre)",
-                boxShadow:
-                  decisions.length > 0
-                    ? "0 0 0 3px var(--pd-crimson-soft)"
-                    : runningJobCount > 0
-                      ? "0 0 0 3px var(--pd-sage-soft)"
-                      : "0 0 0 3px var(--pd-ochre-soft)",
-              }}
-            />
-          )}
-          <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span>
-        </button>
-        <span className="pd-hud-sep" />
-        <button
-          type="button"
-          onClick={() => { setInspectorOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
-          className="pd-hud-pill"
-          title="查看每轮 AI 上下文来源、Token 构成与前缀缓存命中率"
-        >
-          上下文
-        </button>
-        <span className="pd-hud-sep" />
-        <button
-          type="button"
-          aria-label={t("Settings")}
-          onClick={() => { setSettingsOpen(v => !v); setTrayOpen(false); }}
-          className="pd-hud-pill"
-        >
-          <Settings className="h-3.5 w-3.5" />
-        </button>
+        <CurrentDesk desk={activeDesk} />
+        <div className="pd-hud-actions">
+          {modern && <button type="button" className="pd-hud-pill" onClick={() => setTopicDialog(true)}>＋ 主题</button>}
+          <button
+            type="button"
+            onClick={() => { setCmdOpen(true); setTrayOpen(false); setSettingsOpen(false); }}
+            className="pd-hud-pill"
+          >
+            <span className="pd-hud-key">⌘K</span>拿上桌
+          </button>
+          <span className="pd-hud-sep" />
+          <button
+            type="button"
+            onClick={() => { setOverviewOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
+            className="pd-hud-pill"
+          >
+            {overviewOpen ? "返回桌面" : "鸟瞰"}<span className="pd-hud-key">(Esc)</span>
+          </button>
+          <span className="pd-hud-sep" />
+          <button
+            type="button"
+            onClick={() => { setTrayOpen(v => !v); setSettingsOpen(false); }}
+            className="pd-hud-pill"
+          >
+            {(cornerCount > 0 || runningJobCount > 0) && (
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${runningJobCount > 0 && decisions.length === 0 ? "animate-pulse" : ""}`}
+                style={{
+                  background:
+                    decisions.length > 0
+                      ? "var(--pd-crimson)"
+                      : runningJobCount > 0
+                        ? "var(--pd-sage)"
+                        : "var(--pd-ochre)",
+                  boxShadow:
+                    decisions.length > 0
+                      ? "0 0 0 3px var(--pd-crimson-soft)"
+                      : runningJobCount > 0
+                        ? "0 0 0 3px var(--pd-sage-soft)"
+                        : "0 0 0 3px var(--pd-ochre-soft)",
+                }}
+              />
+            )}
+            <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span>
+          </button>
+          <span className="pd-hud-sep" />
+          <button
+            type="button"
+            onClick={() => { setInspectorOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
+            className="pd-hud-pill"
+            title="查看每轮 AI 上下文来源、Token 构成与前缀缓存命中率"
+          >
+            上下文
+          </button>
+          <span className="pd-hud-sep" />
+          <button
+            type="button"
+            aria-label={t("Settings")}
+            onClick={() => { setSettingsOpen(v => !v); setTrayOpen(false); }}
+            className="pd-hud-pill"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Physical Vertical Desk Stack */}

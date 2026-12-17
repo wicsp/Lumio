@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { DeskState, DeskStateUpdate, WorkbenchAction } from "@lumio/schema";
 import { buildAssets } from "../../src/build.ts";
 import { webInterface } from "../../src/client/browser-preferences.ts";
+import { deskColor } from "../../src/client/desk/current-desk.tsx";
 import { snapSelection } from "../../src/client/desk/fuzzy-selection.ts";
 import {
   addPrimaryPaper,
@@ -14,6 +15,14 @@ import {
 
 test("webInterface supports classic and desk options (old react interface removed)", () => {
   expect(webInterface.options.map(o => o.value)).toEqual(["classic", "desk"]);
+});
+
+test("desk colors distinguish adjacent topic IDs and stay stable on return", () => {
+  const first = "desk_00000000000000000000000001";
+  const color = deskColor(first);
+  expect(deskColor("desk_00000000000000000000000002")).not.toBe(color);
+  expect(deskColor("free")).not.toBe(color);
+  expect(deskColor(first)).toBe(color);
 });
 
 test("invariant two-page width keeps primary paper width stable when a reference opens or closes", () => {
