@@ -1,3 +1,4 @@
+import { useResource } from "./resources.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Capture, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
 import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sparkles, Sun } from "lucide-react";
@@ -252,6 +253,7 @@ export function CornerTrayPopover({
   decisions,
   notices,
   jobs,
+  revision,
   onOpenDecision,
   onOpenNotice,
   onOpenJob,
@@ -267,6 +269,7 @@ export function CornerTrayPopover({
   decisions: readonly DeskDecision[];
   notices: readonly Notice[];
   jobs: readonly Job[];
+  revision: number;
   onOpenDecision(decision: DeskDecision): void;
   onOpenNotice(notice: Notice): void;
   onOpenJob(jobId: string, title?: string): void;
@@ -276,6 +279,8 @@ export function CornerTrayPopover({
   onSpeak(text: string): void;
 }) {
   const [tab, setTab] = useState<"attention" | "inbox" | "runs">("attention");
+  const recent = useResource("pd:recent-jobs", revision, () => session.client.executionJobs({ limit: 15 }), open && tab === "runs");
+  const history = recent.data ?? jobs;
   const [captures, setCaptures] = useState<Capture[]>([]);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [dropText, setDropText] = useState("");
@@ -575,10 +580,10 @@ export function CornerTrayPopover({
 
         {tab === "runs" && (
           <>
-            {jobs.length === 0 ? (
+            {history.length === 0 ? (
               <p className="py-4 text-center text-xs text-[var(--pd-ink-3)]">最近没有 Agent 执行记录。</p>
             ) : (
-              jobs.slice(0, 15).map(job => {
+              history.slice(0, 15).map(job => {
                 const isLive = job.status === "running" || job.status === "queued";
                 const engine = job.spec.run.kind === "agent" ? job.spec.run.engine : "Command";
                 return (

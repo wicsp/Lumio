@@ -7,30 +7,56 @@ export interface Resource<T> {
   replace(value: T): void;
 }
 
+/** A refresh is a request for freshness, not a reason to discard the only usable response. */
+export function pollingRead<T>(read: () => Promise<T>, accept: (value: T) => void, fail: (error: unknown) => void) {
+  let running = false, queued = false, closed = false, version = 0;
+  async function refresh() {
+    if (closed) return;
+    if (running) {
+      queued = true;
+      return;
+    }
+    running = true;
+    const request = version;
+    try {
+      const value = await read();
+      if (version === request) accept(value);
+    } catch (error) {
+      if (version === request) fail(error);
+    } finally {
+      running = false;
+      if (queued) {
+        queued = false;
+        void refresh();
+      }
+    }
+  }
+  function invalidate() { version++; queued = false; }
+  return { refresh, invalidate, close() { closed = true; invalidate(); } };
+}
+
 /** Keep the last successful value during refresh and hide it immediately when the scope changes. */
 export function useResource<T>(key: string | undefined, revision: number, load: () => Promise<T>, active = true): Resource<T> {
   const read = useRef(load);
   read.current = load;
-  const generation = useRef(0);
+  const reader = useRef<ReturnType<typeof pollingRead<T>> | undefined>(undefined);
   const [result, setResult] = useState<{ key: string; value?: T; error?: unknown }>();
 
   useEffect(() => {
     if (!active || key === undefined) return;
-    const request = ++generation.current;
-    const fetchValue = read.current;
-    Promise.resolve().then(fetchValue).then(
-      value => { if (generation.current === request) setResult({ key, value }); },
-      error => {
-        if (generation.current !== request) return;
-        setResult(previous => ({ key, error, ...(previous?.key === key ? { value: previous.value } : {}) }));
-      },
+    const current = pollingRead(() => read.current(),
+      value => setResult({ key, value }),
+      error => setResult(previous => ({ key, error, ...(previous?.key === key ? { value: previous.value } : {}) })),
     );
-    return () => { generation.current++; };
-  }, [active, key, revision]);
+    reader.current = current;
+    return () => { current.close(); reader.current = undefined; };
+  }, [active, key]);
+
+  useEffect(() => { void reader.current?.refresh(); }, [active, key, revision]);
 
   const replace = useCallback((value: T) => {
     if (key === undefined) return;
-    generation.current++;
+    reader.current?.invalidate();
     setResult({ key, value });
   }, [key]);
 
