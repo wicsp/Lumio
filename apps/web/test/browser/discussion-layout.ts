@@ -4,15 +4,23 @@ import { mountWorkbench } from "../../src/client/desk/frontend.tsx";
 import { DraftStore, useDrafts } from "../../src/client/drafts.ts";
 
 const app = document.getElementById("app")!;
-const widths = [390, 820, 821, 1059, 1060, 1280, 1440, 1920];
+const longTitle = "跨语言检索实验 · 第二轮样本筛选与误差分析、复核计划和后续安排";
+const widths = [320, 390, 820, 821, 1059, 1060, 1280, 1440, 1920];
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 
 function mount(topic: boolean) {
   const session = createSession(undefined, () => {});
   const id = "desk_00000000000000000000000001";
+  const other = "desk_00000000000000000000000002";
+  const note = { id: "idea_00000000000000000000000001", type: "idea", path: "ideas/example.md", title: "观察记录" };
+  const paper = { kind: "note", id: note.id, title: note.title };
+  let doc = { document: { note, frontmatter: {}, body: "第一组样本已经完成初步标注。" }, revision: "test" };
   const desk = {
-    revision: 1, active_desk: topic ? id : "free", desks: { free: [], [id]: [] },
-    topics: [{ id, title: "布局测试", scope: "", watching: [], excluded: [] }],
+    revision: 1, active_desk: topic ? id : "free", desks: { free: [], [id]: [paper], [other]: [paper] },
+    topics: [
+      { id, title: "布局测试", scope: "", watching: [], excluded: [] },
+      { id: other, title: longTitle, scope: "", watching: [], excluded: [] },
+    ],
   };
   const empty = async () => [];
   session.hub.attention = empty;
@@ -23,6 +31,13 @@ function mount(topic: boolean) {
     mainInputs: async () => ({ items: [] }), jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: empty,
     search: async () => ({ hits: [] }), notices: async () => ({ notices: [] }),
     readingFeed: undefined, readings: empty,
+    show: async () => doc.document, knowledgeDocument: async () => doc,
+    updateNote: async (_id: string, { title, body }: { title: string; body: string }) => {
+      doc = { document: { ...doc.document, note: { ...note, title }, body }, revision: doc.revision + "1" };
+      return doc;
+    },
+    links: async () => ({ incoming: [] }), deskAnnotations: async () => ({ annotations: [] }),
+    sharedReading: undefined, imageHostingSettings: async () => ({}),
     assistantMain: async () => ({ conversation: "conv_00000000000000000000000001" }),
     conversationMessages: async () => ({ messages: [] }),
     discussion: async () => ({ items: [1, 2, 3].map(turn => ({
@@ -63,12 +78,26 @@ async function verify() {
     const hit = view.contentDocument!.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     assert(!!hit && get(selector).contains(hit), "covered " + selector);
   }
+  function checkDesk(name: string) {
+    const selector = get(".pd-root").dataset.discussion === "overlay"
+      ? ".pd-disc-title .pd-current-desk" : ".pd-top-center .pd-current-desk";
+    const label = get(selector);
+    assert(label.title === name && get(selector + " bdi").textContent === name, "wrong desk label");
+    assert(get(".pd-ws-hit[aria-current=true]").getAttribute("aria-label") === name, "switcher out of sync");
+    const rect = box(selector + " bdi");
+    assert(rect.width > 24 && rect.left >= 0 && rect.right <= view.clientWidth && rect.top >= 0, "clipped label");
+    reachable(selector + " bdi");
+  }
   async function verifyOpen(width: number, preferred: number) {
     await settle();
+    checkDesk(get(".pd-front h1").textContent!);
     const rail = box(".pd-discussion");
     const docked = width >= 1060;
     const expected = docked ? Math.min(width - 660, preferred) : width;
     assert(Math.abs(rail.width - expected) < 1, "rail width " + rail.width + " expected " + expected);
+    // Note viewport hints can arrive after the initial layout. Let ResizeObserver
+    // reserve the new composer height before checking the footer.
+    for (let i = 0; i < 5 && box(".pd-disc-footer").bottom > box(".pd-whisper-wrap").top; i++) await frame();
     const top = box(".pd-whisper-wrap").top;
     assert(box(".pd-disc-body").height > 0 && box(".pd-disc-footer").bottom <= top, "covered timeline");
     reachable(".pd-disc-footer button:last-child");
@@ -100,6 +129,7 @@ async function verify() {
         for (let i = 0; i < 120 && view.contentDocument!.querySelector(".pd-front h1")?.textContent !== title; i++) await frame();
         assert(get(".pd-front h1").textContent === title, "wrong desk");
         await settle();
+        checkDesk(title);
         get(".pd-whisper-input + button").click();
       }
       await load();
@@ -114,6 +144,22 @@ async function verify() {
           requestAnimationFrame(observe);
         };
         return observe();
+      }
+      if (page === "topic") {
+        const switchDesk = async (key: string, name: string) => {
+          view.contentWindow!.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true }));
+          await settle();
+          checkDesk(name);
+        };
+        const color = () => get(".pd-root").style.getPropertyValue("--current-desk-color");
+        const initial = color();
+        await switchDesk("ArrowDown", longTitle);
+        assert(initial !== color(), "desk mark did not change");
+        get(".pd-whisper-input").focus();
+        await settle();
+        checkDesk(longTitle);
+        await switchDesk("ArrowUp", "布局测试");
+        assert(initial === color(), "desk mark not restored");
       }
       if (width >= 1060) {
         const handle = get(".pd-disc-handle");
@@ -152,6 +198,13 @@ async function verify() {
       get(".pd-disc-title button").click();
       await settle();
       assert(!view.contentDocument!.querySelector(".pd-discussion"), "did not close");
+      if (page === "topic") {
+        view.height = "600";
+        get("[data-reading]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        await settle();
+        get(".pd-editor-host [contenteditable=true]").focus();
+        checkDesk("布局测试");
+      }
     }
   }
   status.textContent = "PASS · " + checks + " samples · max center error " + maxError + "px";

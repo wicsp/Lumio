@@ -5,6 +5,7 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
+  --pd-mark-lightness: 53%;
   --pd-desk: #e9e6de;
   --pd-paper: #fdfcf9;
   --pd-spine: #f6f4ee;
@@ -42,6 +43,7 @@
 }
 
 :root[data-theme="dark"] {
+  --pd-mark-lightness: 76%;
   --pd-desk: #141311;
   --pd-paper: #1b1a18;
   --pd-spine: #21201d;
@@ -416,7 +418,8 @@
   /* The composer stays on the viewport centerline in both discussion modes. */
   padding-bottom: var(--pd-chat-foot, 100px);
 }
-.pd-root[data-discussion=overlay] .pd-discussion {border:0}
+.pd-root[data-discussion=overlay] .pd-discussion {border:0;top:var(--viewport-top, 0px)}
+.pd-root[data-discussion=overlay] .pd-top-center {display:none}
 .pd-disc-handle {position:absolute; top:0; bottom:var(--pd-chat-foot, 100px); left:-5px; width:10px; touch-action:none; cursor:col-resize; z-index:1}
 .pd-disc-handle:is(:hover,:focus-visible,:active)::before {content:"";position:absolute;inset:0 4px;background:var(--pd-accent)}
 .pd-discussion > header {padding:calc(15px + env(safe-area-inset-top)) 20px 0;border-bottom:1px solid var(--pd-edge)}
@@ -582,8 +585,8 @@
   height: 9px;
 }
 .pd-ws-hit:hover .pd-ws-dot { background: var(--pd-ink-2); }
-.pd-ws-hit.active .pd-ws-dot { height: 22px; background: var(--pd-ink); }
-.pd-float-ws.scrubbing .pd-ws-hit.active .pd-ws-dot { height: 26px; background: var(--pd-accent); }
+.pd-ws-hit.active .pd-ws-dot { height: 22px; background: var(--current-desk-color); }
+.pd-float-ws.scrubbing .pd-ws-hit.active .pd-ws-dot { height: 26px; }
 /* Desktop hover tooltip only when NOT scrubbing */
 .pd-ws-hit::after {
   content: attr(data-label);
@@ -624,20 +627,56 @@
 
 .pd-top-center {
   position: fixed;
-  top: max(12px, env(safe-area-inset-top));
+  top: calc(var(--viewport-top, 0px) + max(12px, env(safe-area-inset-top)));
+  width: max-content;
+  max-width: calc(100% - var(--discussion-inset) - 24px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px 4px;
+  gap: 4px;
+  padding: 4px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--pd-paper) 86%, transparent);
   backdrop-filter: blur(14px);
   border: 1px solid var(--pd-edge);
   box-shadow: 0 4px 18px rgba(30, 28, 25, 0.08);
 }
+.pd-current-desk {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-inline: 12px;
+  font: 500 14px/20px var(--pd-sans);
+  letter-spacing: normal;
+  color: var(--pd-ink);
+}
+.pd-current-desk::before {
+  content: "";
+  flex: 0 0 4px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--current-desk-color);
+}
+.pd-current-desk bdi {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pd-top-center .pd-current-desk {
+  flex-shrink: 0;
+  max-width: min(288px, (100vw - var(--discussion-inset)) * 0.32);
+}
+.pd-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pd-hud-actions > * { flex-shrink: 0; }
 .pd-hud-pill {
   padding: 4px 11px;
   border-radius: 999px;
@@ -648,6 +687,13 @@
   gap: 6px;
   white-space: nowrap;
   transition: all 0.16s;
+}
+@media (max-width: 660px) {
+  .pd-top-center .pd-current-desk { flex-shrink: 1; padding-inline: 8px 4px; }
+  /* Keep at least 92px for the name before the actions start scrolling. */
+  .pd-hud-actions { flex-shrink: 0; max-width: calc(100% - 96px); }
+  .pd-top-center .pd-hud-pill { padding-inline: 4px; gap: 4px; }
+  .pd-hud-key, .pd-hud-sep { display: none; }
 }
 .pd-hud-pill:hover { background: color-mix(in srgb, var(--pd-ink) 7%, transparent); color: var(--pd-ink); }
 .pd-hud-sep { width: 1px; height: 12px; background: var(--pd-edge); }

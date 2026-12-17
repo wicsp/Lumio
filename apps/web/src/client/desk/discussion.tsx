@@ -1,3 +1,4 @@
+import { CurrentDesk } from "./current-desk.tsx";
 import { ResearchLine, studying } from "./research.tsx";
 import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { X, ArrowDown, CornerDownLeft, ChevronRight, Clock3 } from "lucide-react";
@@ -496,6 +497,7 @@ export function Discussion(p: Props) {
       <header>
         <div className="pd-disc-title">
           <strong>Lumio</strong>
+          {!p.docked && <CurrentDesk desk={desk} />}
           <button aria-label={t("Collapse discussion")} title={t("Collapse discussion")} onClick={p.close}>
             <X size={17} />
           </button>
@@ -509,7 +511,7 @@ export function Discussion(p: Props) {
             </button>
           ))}
         </div>
-        {scoped && <div className="pd-disc-scope">{desk.name}</div>}
+        {scoped && p.docked && <div className="pd-disc-scope">{desk.name}</div>}
       </header>
       {view === "active" ? (
         <>
