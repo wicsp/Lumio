@@ -34,7 +34,7 @@ const cards = {
     names: ["topic__manage", projects, "work__project__show", projectCreate, "ui__navigate","ui__desk_place"],
   },
   dispatch: {
-    guide: background + "Research tasks stand alone. Cite actual inputs via references, never bind to a topic ID or automatically to its home. Inspect work__task__show, execution__target__list and relevant capability notes on each handoff. Verify data versions, authorized paths, availability, engine and demand. A path on one machine is not a copy on another. Select an explicit to (engine@runtime) per task dispatch. Respect a requested target even when offline. Transfer only authorized versioned inputs or artifact references. Report missing access. Check receipts before retrying. A dispatch proposal requires human approval.",
+    guide: background + "Research tasks stand alone. Cite actual inputs via references, never bind to a topic ID or automatically to its home. Inspect work__task__show, execution__target__list and relevant capability notes on each handoff. Verify data versions, authorized paths, availability, engine and demand. A path on one machine is not a copy on another. Select an explicit to (engine@runtime) per task dispatch. Respect a requested target even when offline. Transfer only authorized versioned inputs or artifact references. Report missing access. Check receipts before retrying. Report a job receipt as dispatched; only a proposal is pending approval. Use tools__list directly for definitions, never through tools__invoke.",
     names: ["reading__start","reading__status","execution__target__list","execution__job__list","execution__job__show","work__task__list","work__task__show","work__task__create","work__task__dispatch"],
   },
   read: {
@@ -96,9 +96,13 @@ export function onDemandPlan(specs: readonly AssistantToolSpec[]) {
     const name = skill === "desk" && names.includes("topic__manage") ? "topic__manage" : skill === "desk" && names.includes(projectCreate) ? projectCreate :
       skill === "read" && names.includes(importLink) ? importLink : names.find(n => skillExamples[n]);
     const args = name === importLink ? { url: "<authorized paper URL>" } : name && skillExamples[name];
+    const dispatch = skill === "dispatch" ? [
+      { name: "work__task__create", args: { title: "<title>", description: "<self-contained instructions>" } },
+      { name: "work__task__dispatch", args: { task: "<returned task ID>", to: "<engine@runtime>", expected_revision: 1 } },
+    ].filter(item => available.has(item.name)) : undefined;
     const resume = skill === "desk" ? resumeDesk.filter(item => available.has(item.name)) : undefined;
     return { skill, names: resume ? [...new Set([...names, ...resume.map(item => item.name)])] : names,
-      guide: card.guide, ...(args && { example: { name, args } }), ...(resume?.length && { resume }) };
+      guide: card.guide, ...(dispatch?.length && { dispatch, usage: "Separate tools__invoke calls in order. Reuse an existing matching task if present. Copy the actual revision from its receipt." }), ...(args && { example: { name, args } }), ...(resume?.length && { resume }) };
   }
   return { catalog, lookup, selected: [], instructions: "",
     direct: new Set(["web__search", recall, "skill__load"]) };
