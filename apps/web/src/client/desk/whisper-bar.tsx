@@ -382,6 +382,7 @@ export function WhisperBar({
 
   return (
     <div ref={wrap} className="pd-whisper-wrap">
+      <div className="pd-whisper-context">
       {cue && !(chatOpen && isReply) && (
         <div
           role="status"
@@ -479,6 +480,7 @@ export function WhisperBar({
         <span>{t("Send with")} · {pin.label}</span>
         <button type="button" onClick={()=>setPin(currentPin())}>{t("Use current page")}</button>
       </div>}
+      </div>
       <form onSubmit={e => void send(e)} className="pd-whisper-pill"
         onDragOver={e=>e.preventDefault()} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();if(client.supportsSharedInput?.())materials.attach(e.dataTransfer.files)}}}
         onPaste={e=>{if(client.supportsSharedInput?.()&&e.clipboardData.files.length)materials.attach(e.clipboardData.files)}}>
