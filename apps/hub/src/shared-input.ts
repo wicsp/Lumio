@@ -195,6 +195,7 @@ export class SharedInput {
     }
     if (this.decide(identity.actor, { operation: "assistant.main" }).result !== "allow") denied();
     const conversation = this.m.assistantMain.ensure(owner, this.now()).conversation;
+    this.m.assistantStore.inputs.checkSlot(owner,conversation,request,index);
     const prior = this.m.assistantStore.receipt(owner, request);
     if (prior && this.m.assistantStore.turn(prior.turn)?.conversation !== conversation) conflict();
     const db = this.hub.db;
@@ -216,11 +217,15 @@ export class SharedInput {
       >("SELECT name,digest,capture,conversation FROM desk_files WHERE owner=? AND request=? AND slot=?")
       .get(owner, request, index);
     if (!row || row.digest !== digest || row.name !== name || row.conversation !== conversation) conflict();
-    if (!captureInput) return { kind: "file", name, file: index, state: "stored" };
+    if (!captureInput) {
+      this.m.assistantStore.inputs.uploaded(owner,request,index);
+      return { kind: "file", name, file: index, state: "stored" };
+    }
     const cap = row.capture
       ? this.m.inbox.collectionCapture(row.capture, owner)
       : await this.m.inbox.submitMaterial(owner, captureInput);
     db.query("UPDATE desk_files SET capture=? WHERE owner=? AND request=? AND slot=?").run(cap.id, owner, request, index);
+    this.m.assistantStore.inputs.uploaded(owner,request,index);
     return { ...captured(cap), name, file: index, kind: "file" };
   }
   private async progress(identity: Identity) {

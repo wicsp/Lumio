@@ -261,6 +261,29 @@ export const AssistantChatRequest = z.strictObject({
     message: "语音想法需要主对话、所见和不超过 5 万字符的转录", path: ["record_idea"],
   });
 
+/** ADR 0125. Acceptance precedes execution, even when a previous turn is running. */
+export const MainInput = z.strictObject({
+  request_id: RequestId, conversation: idOf("conv"), message: z.string().min(1).max(50000),
+  focus: FocusSnapshot.optional(), sent: Timestamp, attachments: z.number().int().min(0).max(8),
+});
+export type MainInput = z.infer<typeof MainInput>;
+export const MainInputCommand = z.discriminatedUnion("action", [
+  MainInput.extend({ action: z.literal("accept") }),
+  z.strictObject({ action: z.literal("withdraw"), conversation: idOf("conv"), request_id: RequestId }),
+  z.strictObject({ action: z.literal("list"), conversation: idOf("conv"), request_id: RequestId.optional(),
+    after: z.number().int().nonnegative().optional(), pending: z.boolean().optional(), text: z.boolean().optional() }),
+]);
+export type MainInputCommand = z.infer<typeof MainInputCommand>;
+export const MainInputReceipt = z.strictObject({
+  seq: z.number().int().positive(), request_id: RequestId, accepted: Timestamp, attachments: MainInput.shape.attachments,
+  uploaded: z.array(z.number().int().min(0).max(7)).max(8),
+  status: z.union([TurnStatus,z.enum(["waiting","withdrawn"])]), turn: idOf("turn").optional(),
+  input: MainInput.optional(),
+});
+export type MainInputReceipt = z.infer<typeof MainInputReceipt>;
+export const MainInputPage = z.strictObject({ items: z.array(MainInputReceipt).max(40), more: z.boolean() });
+export type MainInputPage = z.infer<typeof MainInputPage>;
+
 /** 完整对话：对话对象、消息、轮次。 */
 export const AssistantConversationDetail = z.strictObject({
   conversation: AssistantConversation,
