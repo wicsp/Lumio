@@ -6,11 +6,9 @@
 
 - **AI 只推荐，不写链接**（ADR 0018）：AI 可以查询、新建想法和论文笔记、重写 AI 区块；它检索已有笔记，在对话里告诉人
   "哪篇的哪一段和这里相似"并给出原文，由人决定是否、怎样写进正文。AI 不能写任何链接，不能改人写的正文。
-- **定位**（ADR 0029）：Lumio 是记录与决策的地方，agent 是可替换的手。内置助手、用户自己的 Codex/pi/Claude Code、派出的 agent、
-  以后作者自己的 agent 都通过同一份**能力目录**（`packages/schema`）和同一张权限表接入；人做决定的事放在 Lumio 页面上。
-- **AI 的入口是 CLI + skill**：`lumio … --json`，配合 `skills/lumio/SKILL.md`（命令表由能力目录生成，英文；`lumio skill install` 安装）；
-  Claude Code、Codex、pi 共用一份。内置助手直接把能力目录注册为工具。原生 Assistant 使用从同一目录生成的 MCP 薄适配层（ADR 0042）。
-- **agent 的权限**（ADR 0029、0031、0032）：读允许；新建任务与项目、改字段、评论、交给人或外部（附说明）可直接执行并记录执行者；委派与设置计划生成提议，人批准后以原作者、原 request_id 执行，任务 revision 已变则 CONFLICT。
+- **入口**：CLI + skill、助手工具及原生 MCP 共用 `packages/schema` 能力目录与 Hub 授权（ADR 0029、0042）。
+- **所有者预授权**（ADR 0129）：`LUMIO_ASSISTANT_WORK_OWNER` 指定一个 human ID，允许其对话助手直接按版本委派、续派和设置普通计划，审计保留助手与所有者。full、密钥或钩子计划仍需批准。默认关闭，移除后重启撤销。外部 agent 权限不变。
+- **agent 的权限**（ADR 0029、0031、0032）：读允许；新建任务与项目、改字段、评论、交给人或外部（附说明）可直接执行并记录执行者；未预授权的委派与设置计划生成提议，人批准后以原作者、原 request_id 执行，任务 revision 已变则 CONFLICT。
   知识方面，agent 只能新建和带版本更新 AI 笔记（`knowledge.ainote.create/update`，可直接执行并记录执行者；`derived_from` 指向其不可见的资源时拒绝），不能写其他类型的知识或删除 AI 笔记（ADR 0051）。agent 可读资料原文（`knowledge.original.show`）与混合检索；捕获、重试、重新抽取、移除只对 human 开放（ADR 0057、0065）。
   主 Agent 可在活跃轮次按版本验收本主任务下已成功交回的帮手，Hub 校验委派记录。完成其他任务、取消、重新打开、交给无人、处理检查点、管理计划模板、修改 Routine、决定提议、高权限命令、删除归档拒绝（包括 ADR 0038 的删除、恢复与彻底删除，不生成提议，也不进入 agent 能力目录）。
   [ADR 0100](../adr/0100-same-device-helper-takeover.md) 允许活跃的主 Agent 完成已在当前权限下接手的直接帮手任务。Hub 要求帮手已经交回失败或空报告、两轮绑定同一个 Runtime 与工作目录、两轮都未使用任务 worktree。
@@ -18,10 +16,8 @@
 - **身份与令牌分开**（ADR 0016）：人和每个 AI agent 各是一个身份（`act_<ULID>`），角色是 `human` 或 `agent`；
   令牌只是身份的凭证，一个身份可以有多个，可单独吊销。提议、审计、日志里记身份 ID，不记令牌名称。
   令牌只显示一次，Hub 只存哈希；所有请求都要令牌，内网也不例外（ADR 0007）。
-- **每次修改都是一个操作，只有一个入口**（ADR 0016）：程序对 vault 的修改表示为 `{ op, args }`（现有 `task.dispatch`、`routine.followup`、`exec.privileged`；`link.add` 已删除，ADR 0018），
-  Hub 先 `authorize(身份, 操作)` 再执行。以后的完整权限系统只替换 `authorize`。
-- **授权结果三种**：允许 → 立即执行；拒绝 → 403；**需要批准 → 生成提议**，提议里存完整的操作，人接受后 Hub 执行它。
-  现行规则：`human` 可查询、委派与决定提议（高权限申请由 runtime 发起）；`agent` 查询允许（私密除外），数据库委派和计划需要批准；决定提议与访问私密实体拒绝；`runtime` 只能用执行器接口及提交 `exec.privileged`；不能查看提议列表或决定提议。
+- Hub 按身份和操作授权，允许就执行，拒绝返回 403，需要批准时冻结操作生成提议（ADR 0016）。
+  现行规则：`human` 可查询、委派与决定提议（高权限申请由 runtime 发起）；`agent` 查询允许（私密除外），未授权的委派和计划需要批准；决定提议与访问私密实体拒绝；`runtime` 只能用执行器接口及提交 `exec.privileged`；不能查看提议列表或决定提议。
   `exec.privileged` 一律需要人批准；只有 runtime 可以申请，而且必须属于它正在执行、未取消的一轮（ADR 0020）。
 - **错误带决策信息**：错误响应统一为 `ApiError`（代码、说明、被拒绝的操作、原因、提议 ID），AI 据此向人解释。
 - **审计**：每次授权与执行都记入 `hub.sqlite`；Hub 执行的操作立即单独提交，提交信息带 `Lumio-Actor`，

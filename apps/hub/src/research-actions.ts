@@ -8,6 +8,7 @@ import { canonicalPaper } from "./research-import.ts";
 type Row = { turn: string; owner: string; conversation: string; request: string; job: string };
 type Factory = (row: Row, previous: (offset?: number) => Promise<string | undefined>) => AssistantTool[];
 type Role = ActionReceipt["role"];
+const workActions = new Set(["work__task__create", "work__task__plan__set", "work__task__dispatch"]);
 const permitted = new Set([
   "knowledge__note__search",
   "knowledge__note__show",
@@ -44,7 +45,9 @@ function family(name: string, args: Record<string, unknown>) {
   if (otherNoteWrites.has(name)) return "writing__save";
   if (name === "capture__import_link" && typeof args.url === "string")
     return name + ":" + (canonicalPaper(args.url) ?? digest(args.url));
-  if (name === "work__task__dispatch") return name + ":" + String(args.task ?? args.id);
+  // Both assistants can act on the same instruction via different task IDs.
+  // Keep the whole create/plan/dispatch sequence with its first writer.
+  if (workActions.has(name)) return "work-handoff";
   return name;
 }
 const conflict = () => new HubError("CONFLICT", { key: "ai.conflict", args: [] });
@@ -88,7 +91,7 @@ export class ResearchActions {
     if (
       role === "fast" &&
       (tool.effect === "read" ||
-        (!permitted.has(tool.spec.name) && !otherNoteWrites.has(tool.spec.name)) ||
+        (!permitted.has(tool.spec.name) && !workActions.has(tool.spec.name) && !otherNoteWrites.has(tool.spec.name)) ||
         !this.store.db.query("SELECT 1 FROM parallel_research WHERE turn=?").get(turn))
     )
       return run();

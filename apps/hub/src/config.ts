@@ -73,6 +73,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     glanceRetentionDays, captureCardInputTokens, captureSummaryLanguage, decisionGateTimeoutMs, decisionGateMinConfidence,
     bilibiliTranscription,
     contextWindow, watchdogIntervalMinutes, explorationMaxTokens, explorationMaxMs: explorationMaxMinutes * 60_000,
+    assistantWorkOwner: env.LUMIO_ASSISTANT_WORK_OWNER?.trim() || undefined,
     approvalSummaryProfile: env.LUMIO_APPROVAL_SUMMARY_PROFILE?.trim() || undefined,
     assistantModel: env.LUMIO_ASSISTANT_MANAGED === "1" ? undefined : modelConfiguration(env),
     personal: personalConfig(env),

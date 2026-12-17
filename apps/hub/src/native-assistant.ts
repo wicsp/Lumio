@@ -1207,7 +1207,9 @@ export class NativeAssistant {
           actor: foreground.actor, owner: s.owner, request: callId, signal: active.signal,
           record: metadata => { call = { ...call, ...metadata }; this.modules.assistantStore.putCall(call); },
         };
-        const result = await tool.execute(args as Record<string, unknown>, context);
+        const values = args as Record<string, unknown>;
+        const result = await this.modules.research.actions.execute(active.turn, "fast", callId, tool, values,
+          () => tool.execute(values, context));
         if (call.private_read) throw problem("native.forbidden", "FORBIDDEN");
         return { result: (await foreground.readRecall(callId)) ?? result, change: call.change };
       };
