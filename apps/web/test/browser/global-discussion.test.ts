@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DiscussionItem, DiscussionQuery, MainInput } from "@lumio/schema";
-import { quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
+import { pendingReplies, workLabel, quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
 import { computePaneWidths } from "../../src/client/desk/state.ts";
 
 const desk = "desk_00000000000000000000000001";
@@ -52,4 +52,15 @@ test("overlap replaces the running answer while equal words and earlier pages su
   expect(refreshed.items.map((v) => v.status)).toEqual(["running", "done", "running"]);
   expect(refreshed.before).toBeUndefined();
   expect(combinePages({ ...state, items: [b, c] }, { items: [a] }, true).items).toEqual([a, b, c]);
+});
+
+test("background reports stay independent from the live answer and dismiss once per job",()=>{
+  const report = {job:"first",task:"t",title:"Work",request_id:"a",status:"done" as const,round:1,finished:sent};
+  const more = { ...report, job:"second", status:"waiting_for_human" as const,finished:"2026-12-17T09:10:00Z" };
+  const rows = [report,more,{...report,job:"live",finished:undefined,status:"running" as const}];
+  expect(pendingReplies(rows,[]).map(r=>r.job)).toEqual(["second","first"]);
+  expect(pendingReplies(rows,["second"])).toEqual([report]);
+  expect(pendingReplies(rows,["first","second"])).toEqual([]);
+  expect(workLabel(more,true)).toContain("需要补充");
+  expect(workLabel({...report,status:"failed"},false)).toContain("Failed");
 });

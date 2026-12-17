@@ -279,8 +279,15 @@ export const DiscussionQuery = z.strictObject({
   materials:z.array(z.string().min(1).max(256)).max(32).optional(),
 });
 export type DiscussionQuery = z.infer<typeof DiscussionQuery>;
+import { JobStatus } from "./job.ts";
+export const WorkReply = z.strictObject({
+  job: idOf("job"), task: idOf("task"), request_id: RequestId, round: z.number().int().positive(),
+  title: z.string().max(160), status: JobStatus, finished: Timestamp.optional(), summary: z.string().max(480).optional(),
+});
+export type WorkReply = z.infer<typeof WorkReply>;
 const DiscussionText=z.strictObject({id:idOf("amsg"),content:z.string(),created:Timestamp});
 export const DiscussionItem=z.strictObject({
+  work:z.array(WorkReply).max(40).optional(),
   research: ResearchResult.optional(), deliveries:z.array(InputDelivery).optional(), actions:z.array(ActionReceipt).optional(),
   turn:idOf("turn"), request_id:RequestId, status:TurnStatus, question:DiscussionText,
   answer:DiscussionText.optional(), desk:DiscussionQuery.shape.desk, primary:ResourceRef.optional(),
@@ -288,7 +295,7 @@ export const DiscussionItem=z.strictObject({
   linked_desk:DiscussionQuery.shape.desk, presentation:z.enum(["stale","deferred"]).optional(),
 });
 export type DiscussionItem=z.infer<typeof DiscussionItem>;
-export const DiscussionPage=z.strictObject({updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
+export const DiscussionPage=z.strictObject({work:z.array(WorkReply).max(40).optional(),updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
 export type DiscussionPage=z.infer<typeof DiscussionPage>;
 
 export const AssistantChatRequest = z.strictObject({

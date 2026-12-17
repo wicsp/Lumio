@@ -7,6 +7,7 @@
 - **AI 只推荐，不写链接**（ADR 0018）：AI 可以查询、新建想法和论文笔记、重写 AI 区块；它检索已有笔记，在对话里告诉人
   "哪篇的哪一段和这里相似"并给出原文，由人决定是否、怎样写进正文。AI 不能写任何链接，不能改人写的正文。
 - **入口**：CLI + skill、助手工具及原生 MCP 共用 `packages/schema` 能力目录与 Hub 授权（ADR 0029、0042）。
+- **Mac 预授权**（ADR 0130）：在所有者预授权下，`LUMIO_ASSISTANT_WORK_RUNTIME` 固定设备 actor ID，`LUMIO_ASSISTANT_WORK_ENGINE` 默认 codex。直接委派的普通非交互轮可用 full 与 Git 写入，移除设备配置并重启撤销。工作阶段、托管 Git、帮手和已有权限限制除外。
 - **所有者预授权**（ADR 0129）：`LUMIO_ASSISTANT_WORK_OWNER` 指定一个 human ID，允许其对话助手直接按版本委派、续派和设置普通计划，审计保留助手与所有者。full、密钥或钩子计划仍需批准。默认关闭，移除后重启撤销。外部 agent 权限不变。
 - **agent 的权限**（ADR 0029、0031、0032）：读允许；新建任务与项目、改字段、评论、交给人或外部（附说明）可直接执行并记录执行者；未预授权的委派与设置计划生成提议，人批准后以原作者、原 request_id 执行，任务 revision 已变则 CONFLICT。
   知识方面，agent 只能新建和带版本更新 AI 笔记（`knowledge.ainote.create/update`，可直接执行并记录执行者；`derived_from` 指向其不可见的资源时拒绝），不能写其他类型的知识或删除 AI 笔记（ADR 0051）。agent 可读资料原文（`knowledge.original.show`）与混合检索；捕获、重试、重新抽取、移除只对 human 开放（ADR 0057、0065）。

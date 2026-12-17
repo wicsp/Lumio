@@ -1,5 +1,5 @@
 import {Discussion} from "./discussion.tsx";
-import {discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
+import {pendingReplies,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { TopicCard, TopicDialog } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, TopicAction, Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
@@ -97,7 +97,25 @@ export function PaperDeskApp({
   const [conversationId, setConversationId] = useState<string>();
   const [liveChat, setLiveChat] = useState<LiveAnswer>();
   const [chatVersion, setChatVersion] = useState(0);
-  const research=useResearch(session,conversationId,chatVersion,liveChat?.input.request_id,arrived);
+  const workVersion = JSON.stringify([chatVersion, jobs.filter(j=>j.spec.source?.task).map(j=>[j.spec.id,j.status])]);
+  const research=useResearch(session,conversationId,workVersion,liveChat?.input.request_id,arrived);
+  const seenKey = "discussion.work." + conversationId;
+  const [seenJobs, setSeenJobs] = useState<string[]>([]);
+  useEffect(() => { setSeenJobs(drafts().read<string[]>(seenKey) ?? []); }, [seenKey]);
+  const pending = pendingReplies(research.work, seenJobs);
+  const dismissJob = useCallback((job:string) => {
+    const prior = drafts().read<string[]>(seenKey) ?? [];
+    if (prior.includes(job)) return;
+    const next = [job, ...prior].slice(0,80);
+    drafts().write(seenKey,next);
+    setSeenJobs(next);
+  }, [seenKey]);
+  function showJob(jobId:string,title:string) {
+    dismissJob(jobId);
+    const afterId=activePrimaryKey??"summary";
+    if(!rail.inset)closeDiscussion();
+    openRightSheet(activeDesk.id,afterId,{kind:"job",jobId,title,afterPrimaryId:afterId});
+  }
   const [scrubbingWs, setScrubbingWs] = useState(false);
   const [scrubY, setScrubY] = useState<number>();
   const [draggingSpineKey, setDraggingSpineKey] = useState<string>();
@@ -1098,7 +1116,7 @@ export function PaperDeskApp({
         width={rail.width} docked={!!rail.inset} resize={value=>{
           const width=discussionWidth(screen,value).width;
           setPreferred(width);drafts().write("discussion.width",width);
-        }} close={closeDiscussion} unread={unread} read={read}
+        }} close={closeDiscussion} unread={unread} read={read} readJob={dismissJob}
         reply={choice=>{setTarget(choice);document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus()}}
         followJob={id=>{setJobTarget(id);document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus()}}
         openDecision={decision=>{
@@ -1106,11 +1124,7 @@ export function PaperDeskApp({
           if(!rail.inset)closeDiscussion();
           openRightSheet(activeDesk.id,afterId,{kind:"approval",decision,afterPrimaryId:afterId});
         }}
-        openJob={(jobId,title)=>{
-          const afterId=activePrimaryKey??"summary";
-          if(!rail.inset)closeDiscussion();
-          openRightSheet(activeDesk.id,afterId,{kind:"job",jobId,title,afterPrimaryId:afterId});
-        }}
+        openJob={showJob}
         openRef={(paper,sourceTitle)=>{
           const afterId=activePrimaryKey??"summary";
           if(!rail.inset)closeDiscussion();
@@ -1126,6 +1140,7 @@ export function PaperDeskApp({
         viewport={viewportExcerpt?.docId === assistantFocus?.id ? viewportExcerpt : undefined}
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
         onClearSelection={() => setSelection(undefined)}
+        workReply={pending[0]} onWorkOpen={showJob} onWorkDismiss={dismissJob}
         cue={cue}
         chatOpen={chatOpen} researching={research.updates.filter(studying).length} unread={unread.size} onArrival={arrived} deskName={activeDesk.name}
         replyTarget={target} clearReply={()=>setTarget(undefined)}

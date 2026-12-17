@@ -1,5 +1,22 @@
 import type { DiscussionItem, DiscussionTarget, MainInput, DiscussionPage } from "@lumio/schema";
 
+import type { WorkReply } from "@lumio/schema";
+
+export function workLabel(row: WorkReply, zh: boolean) {
+  const labels = {
+    done: ["已完成", "Complete"], failed: ["执行失败", "Failed"],
+    waiting_for_human: ["需要补充", "Input needed"], unknown: ["结果待核实", "Outcome unknown"],
+    cancelled: ["已取消", "Cancelled"], queued: ["排队中", "Queued"],
+    assigned: ["已派发", "Assigned"], running: ["执行中", "Running"],
+  };
+  return (zh ? `第 ${row.round} 轮` : `Round ${row.round}`) + " · " + labels[row.status][zh ? 0 : 1];
+}
+
+export function pendingReplies(rows: WorkReply[], seen: string[]) {
+  return rows.filter(r => r.finished && !seen.includes(r.job))
+    .sort((a,b) => Date.parse(b.finished!) - Date.parse(a.finished!));
+}
+
 export type DiscussionView = "all" | "desk" | "active";
 export type LiveAnswer = { input: MainInput; text: string };
 export type ReplyChoice = { target: DiscussionTarget; label: string; route?:import("@lumio/schema").InputRoute };

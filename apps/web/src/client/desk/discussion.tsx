@@ -9,7 +9,7 @@ import type { DeskDecision, DeskModel, PaperRef } from "./state.ts";
 import { pendingInputs } from "../main-outbox.ts";
 import { useResource } from "./resources.ts";
 import {
-  quickPreview,
+  quickPreview, workLabel,
   belongs,
   combinePages,
   type DiscussionMemory,
@@ -33,6 +33,7 @@ interface Props {
   setView(v: DiscussionView): void;
   unread: ReadonlySet<string>;
   read(id: string): void;
+  readJob?(id: string): void;
   width: number;
   resize(n: number): void;
   docked: boolean;
@@ -255,6 +256,10 @@ function Timeline({
     const mark = () => {
       if (document.visibilityState !== "visible") return;
       const rect = box.getBoundingClientRect();
+      box.querySelectorAll<HTMLElement>("[data-read-job]").forEach(el => {
+        const r = el.getBoundingClientRect();
+        if (r.top >= rect.top && r.top < rect.bottom) p.readJob?.(el.dataset.readJob!);
+      });
       box.querySelectorAll<HTMLElement>("[data-read]").forEach((el) => {
         const r = el.getBoundingClientRect();
         const id = el.dataset.read!;
@@ -268,7 +273,7 @@ function Timeline({
       box.removeEventListener("scroll", mark);
       document.removeEventListener("visibilitychange", mark);
     };
-  }, [page, unread, read]);
+  }, [page, unread, read, p.readJob]);
   useLayoutEffect(() => {
     const box = pane.current;
     if (!box || live) return;
@@ -341,6 +346,15 @@ function Timeline({
         {row.status==="running"&&steer(p,request_id,question.content)}
         <Receipts row={row}/>
         {row.research && <ResearchLine reply={p.reply} key={row.research.job} result={row.research} session={session}/>}
+        {row.work?.map(report => (
+          <section key={report.job} data-read-job={report.finished ? report.job : undefined} className="pd-disc-answer" aria-live="polite">
+            <small>{workLabel(report,lang()==="zh")} · {report.title}</small>
+            {report.summary && <Markdown text={report.summary}/>}
+            <button className="pd-disc-reply" onClick={()=>p.openJob(report.job,report.title)}>
+              {lang()==="zh"?"查看执行记录":"View run"}
+            </button>
+          </section>
+        ))}
         <button
           className="pd-disc-reply"
           onClick={() =>

@@ -75,7 +75,7 @@ export class Capabilities {
   async execute(name: string, raw: unknown, identity: Identity, requestId?: string, options: CapabilityOptions = {}): Promise<CapabilityResult> {
     return this.invoke(name, raw, identity, requestId, options.includePrivate, false, options.chronologicalJobs, options.conversation);
   }
-  tools(): AssistantTool[] {
+  tools(researchTurn?: string): AssistantTool[] {
     return CAPABILITIES.map(def => ({
       spec: { name: toolName(def.name), description: assistantToolDescription(def), input_schema: def.args.toJSONSchema() },
       capability: def.name, effect: def.kind,
@@ -91,14 +91,14 @@ export class Capabilities {
           if (!conversation) throw new HubError("FORBIDDEN", { key: "knowledge.ai_note_source_unavailable", args: [] });
         }
         const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner && !context.sharedOnly, false, conversation, humanOwner ? context.owner : undefined,
-          humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true);
+          humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true, researchTurn);
         context.record?.({ capability: def.name, change: outcome.change, private_read: outcome.private_read });
         return outcome.result;
       },
     }));
   }
   private async invoke(name: string, raw: unknown, identity: Identity, requestId?: string, includePrivate = false, humanConversation = false, chronologicalJobs = false, conversation?: ConversationSource, semanticOwner?: string,
-    assistantWrite?: { owner: string; signal?: AbortSignal }, modelCall = false): Promise<CapabilityResult> {
+    assistantWrite?: { owner: string; signal?: AbortSignal }, modelCall = false, researchTurn?: string): Promise<CapabilityResult> {
     const def = capability(name);
     if (!def) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
     const parsed = def.args.safeParse(raw);
@@ -141,7 +141,9 @@ export class Capabilities {
         try {
           // Only tools() supplies a verified human owner. HTTP capabilities cannot opt in.
           const owner = modelCall && semanticOwner === this.config.assistantWorkOwner ? semanticOwner : undefined;
-          const receipt = this.modules.workCommands.execute(input.data, identity, owner);
+          const turn = researchTurn ?? (modelCall && requestId ? this.modules.assistantStore.call(requestId)?.turn : undefined);
+          const receipt = this.modules.workCommands.execute(input.data, identity, owner,
+            semanticOwner && turn ? { owner: semanticOwner, turn } : undefined);
           if (modelCall && receipt.kind === "job") {
             // A model needs the job ID and status, never the live Runtime lease.
             const job = receipt.job;

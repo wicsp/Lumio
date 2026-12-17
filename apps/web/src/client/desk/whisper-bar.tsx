@@ -1,5 +1,5 @@
 import {drafts} from "../drafts.ts";
-import {quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
+import {workLabel,quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
@@ -12,7 +12,7 @@ import type { ResourceRef } from "@lumio/schema";
 import { X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
-import { t } from "../i18n.ts";
+import { lang, t } from "../i18n.ts";
 import { buildFocus } from "../workbench-assist.ts";
 import {
   activeSelectionText,
@@ -33,7 +33,7 @@ export function WhisperBar({
   viewport,
   onChangeGranularity,
   onClearSelection,
-  cue,
+  cue, workReply, onWorkOpen, onWorkDismiss,
   chatOpen, researching, unread, onArrival, deskName, replyTarget, clearReply, jobTarget, clearJob,
   autoExpand,
   onCue,
@@ -58,6 +58,9 @@ export function WhisperBar({
   onChangeGranularity?(g: SelectionGranularity): void;
   onClearSelection?(): void;
   cue: string;
+  workReply?: import("@lumio/schema").WorkReply;
+  onWorkOpen?(id:string, title:string):void;
+  onWorkDismiss?(id:string):void;
   chatOpen: boolean;
   researching?:number;unread:number;onArrival(id:string):void;deskName:string;
   replyTarget?:ReplyChoice;clearReply():void;jobTarget?:string;clearJob():void;
@@ -383,6 +386,15 @@ export function WhisperBar({
   return (
     <div ref={wrap} className="pd-whisper-wrap">
       <div className="pd-whisper-context">
+      {workReply && !busy && (
+        <div role="status" className="flex w-full items-start gap-2 rounded-xl bg-[var(--pd-back)] px-3 py-2 text-[13px] shadow-[var(--pd-shadow-float)]">
+          <button className="min-w-0 flex-1 text-left" onClick={()=>onWorkOpen?.(workReply.job,workReply.title)}>
+            <span className="block truncate font-medium">{workLabel(workReply,lang()==="zh")} · {workReply.title}</span>
+            <span className="line-clamp-3 break-words">{quickPreview(workReply.summary ?? "")}</span>
+          </button>
+          <button aria-label={lang()==="zh"?"收起任务回报":"Dismiss report"} onClick={()=>onWorkDismiss?.(workReply.job)}><X size={15}/></button>
+        </div>
+      )}
       {cue && !(chatOpen && isReply) && (
         <div
           role="status"
