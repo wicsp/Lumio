@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   ResearchStatus,
+  WorkReply,
   ResearchResult,
   ForegroundBinding,
   ForegroundUpdate,
@@ -119,15 +120,19 @@ export function ParallelPicker({
 export function useResearch(
   session: Session,
   conversation: string | undefined,
-  version: number,
+  version: string,
   live: string | undefined,
   arrived: (id: string) => void,
 ) {
   const [updates, set] = useState<ResearchStatus[]>([]);
   const [revision, refresh] = useState(0);
   const previous = useRef<ResearchStatus[]>([]);
+  const priorWork = useRef<WorkReply[]>([]);
+  const [work, setWork] = useState<WorkReply[]>([]);
   useEffect(() => {
     previous.current = [];
+    priorWork.current = [];
+    setWork([]);
     set([]);
   }, [session, conversation]);
   useEffect(() => {
@@ -137,14 +142,15 @@ export function useResearch(
     const poll = async () => {
       let delay = 3000;
       try {
-        const next =
-          (
-            await session.client.discussion({
-              conversation,
-              research_only: true,
-            })
-          ).updates ?? [];
+        const page = await session.client.discussion({ conversation, research_only: true });
         if (!active) return;
+        const next = page.updates ?? [];
+        const replies = page.work ?? [];
+        if (JSON.stringify(priorWork.current) !== JSON.stringify(replies)) {
+          priorWork.current = replies;
+          setWork(replies);
+          refresh(v => v + 1);
+        }
         const prior = previous.current;
         for (const result of next) {
           if (result.state === "done" && prior.some((r) => r.job === result.job && studying(r)))
@@ -155,8 +161,8 @@ export function useResearch(
           set(next);
           refresh((v) => v + 1);
         }
-        if (!next.some(studying) && !live) return;
-        delay = 1800;
+        if (!next.some(studying) && !live && !replies.some(r => !r.finished)) return;
+        delay = next.some(studying) || live ? 1800 : 4500;
       } catch {
         delay = 9000;
       }
@@ -168,7 +174,7 @@ export function useResearch(
       window.clearTimeout(timer);
     };
   }, [session, conversation, version, live, arrived]);
-  return { updates, revision };
+  return { updates, revision, work };
 }
 
 type Reply = (choice: import("./discussion-model.ts").ReplyChoice) => void;

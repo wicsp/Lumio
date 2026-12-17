@@ -19,6 +19,7 @@ import type { Resources } from "./resources.ts";
 import type { AssistantMainConversations } from "./assistant-main.ts";
 
 interface ResearchServices {
+  assistantWork: import("./assistant-work.ts").AssistantWork;
   assistantStore: SqliteAssistantStore;
   assistantMain: AssistantMainConversations;
   resources: Resources;
@@ -497,6 +498,7 @@ export class ParallelResearch {
         .all(owner, query.conversation);
       return DiscussionPage.parse({
         items: [],
+        work: this.m.assistantWork.replies(owner, query.conversation),
         updates: rows.map((r) => {
           const { output, ...state } = this.result(r);
           const preview = active.has(this.jobs.get(r.job).status)
@@ -514,6 +516,8 @@ export class ParallelResearch {
     }
     const page = this.m.assistantStore.discussion(owner, query);
     for (const item of page.items) {
+      const work = this.m.assistantWork.replies(owner, query.conversation, [item.turn]);
+      if (work.length) item.work = work.reverse();
       const row = this.hub.db
         .query<Row, [string, string]>("SELECT * FROM parallel_research WHERE owner=? AND turn=?")
         .get(owner, item.turn);

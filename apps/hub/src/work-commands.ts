@@ -9,7 +9,7 @@ import type { HubStore, Identity } from "./store.ts";
 
 /** Shared HTTP/tool entry for Work writes. Approval never grants a human identity to the author. */
 export class WorkCommands {
-  constructor(private readonly store: HubStore, private readonly work: WorkService, private readonly records: WorkStore, private readonly decide: typeof authorize, private readonly localRuntime?: string,
+  constructor(private readonly assistantWork: import("./assistant-work.ts").AssistantWork, private readonly store: HubStore, private readonly work: WorkService, private readonly records: WorkStore, private readonly decide: typeof authorize, private readonly localRuntime?: string,
     private readonly now = () => new Date(), private readonly managedGit = (_project: string) => false) {
     store.db.transaction(() => {
       store.db.exec(`CREATE TABLE IF NOT EXISTS work_proposal_requests(actor TEXT NOT NULL, request TEXT NOT NULL,
@@ -162,7 +162,8 @@ export class WorkCommands {
     }
     const needsReview = task && job.status === "done"
       && this.helperTasks(job.spec.id, task).some(child => this.records.task(child.task)?.outcome === "open");
-    const waiting = this.work.applyResult(job, needsReview ? { kind: "coordinator", note: msg("work.helper_waiting") } : undefined);
+    const waiting = this.assistantWork.dispatch(this.assistantWork.follow(job.spec.id), () =>
+      this.work.applyResult(job, needsReview ? { kind: "coordinator", note: msg("work.helper_waiting") } : undefined));
     if (!waiting || !task) return false;
     const current = this.records.task(task);
     this.store.db.query("INSERT OR IGNORE INTO work_helper_waits(job,root,project,approval) VALUES(?,?,?,?)")
@@ -292,7 +293,7 @@ export class WorkCommands {
       stage.kind === "agent" && (stage.access === "full" || stage.secrets?.length || stage.hooks));
   }
 
-  execute(input: WorkCommandRequest, identity: Identity, authorizedOwner?: string): WorkCommandResult {
+  execute(input: WorkCommandRequest, identity: Identity, authorizedOwner?: string, source?: { owner: string; turn: string }): WorkCommandResult {
     const request = WorkCommandRequest.parse(input), { operation } = request;
     if ((operation.op === "work.task.delete" || operation.op === "work.project.delete") && identity.actor.role !== "human") {
       throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: "agent-cannot-delete-or-archive" });
@@ -325,6 +326,8 @@ export class WorkCommands {
       }
       const helper = this.delegation(identity, operation);
       const direct = this.ownerWork(identity, operation, authorizedOwner);
+      const route = operation.op === "work.task.dispatch" && identity.actor.id === this.store.assistantActor().id
+        ? this.assistantWork.route(source, operation.args.task, direct) : undefined;
       if (decision.result === "needs_approval" && !helper?.limits && !direct) {
         if (operation.op !== "work.task.dispatch" && operation.op !== "work.task.plan.set" && operation.op !== "work.plan_template.save") throw new HubError("INVALID", { key: "capability.invalid", args: [] });
         const { request: frozenRequest, source } = this.work.proposalRequest(request);
@@ -340,6 +343,7 @@ export class WorkCommands {
           ...(advisory.length ? [msg("target.advisory", advisory.join(", "))] : []),
         ].join("\n").slice(0, 2000);
         const proposal = this.store.createProposal(frozen, reason, identity.actor.id);
+        this.assistantWork.proposed(proposal.id, route);
         for (const previous of this.store.proposals("pending", identity.actor.id)) {
           if (previous.id === proposal.id || previous.operation.op !== "work.command") continue;
           const old = previous.operation.args.operation;
@@ -358,7 +362,11 @@ export class WorkCommands {
       const helperTakeover = operation.op === "work.task.finish" && operation.args.outcome === "done"
         && this.helperCompletion(identity, operation.args.task) === "takeover";
       const permissionJob = operation.op === "work.task.grant" ? this.work.task(operation.args.task).turn.job : undefined;
-      const value = this.work.command(request, identity.actor.id, undefined, { role: identity.actor.role, job: identity.job, helperLimits: helper?.limits });
+      const continuation = identity.actor.role === "human" && (operation.op === "work.task.dispatch" ||
+        operation.op === "work.task.grant" || operation.op === "work.task.checkpoint")
+        ? this.assistantWork.follow(this.work.task(operation.args.task).turn.job, identity.actor.id) : undefined;
+      const value = this.assistantWork.dispatch(route ?? continuation, () =>
+        this.work.command(request, identity.actor.id, undefined, { role: identity.actor.role, job: identity.job, helperLimits: helper?.limits }));
       if (operation.op === "work.task.finish" && operation.args.outcome === "done" && identity.actor.role === "agent" && identity.job) {
         if (helperTakeover) this.work.command({ request_id: `helper-takeover-${identity.job}-${operation.args.task}`,
           operation: { op: "work.task.comment", args: { task: operation.args.task, body: msg("work.helper_taken_over", identity.job) } },
@@ -383,7 +391,10 @@ export class WorkCommands {
     const origin = this.store.db.query<{ root: string; parent_job: string; task: string }, [string]>(
       "SELECT root,parent_job,task FROM work_helper_proposals WHERE proposal=?").get(proposal);
     if (origin && !this.activeRoot(origin.parent_job, origin.root)) throw new HubError("CONFLICT", { key: "work.helper_expired", args: [] });
-    const value = this.work.command(operation.args, author.actor.id, { by: approvedBy, proposal, targetSource }, { role: author.actor.role });
+    const op = operation.args.operation;
+    const route = op.op === "work.task.dispatch" ? this.assistantWork.approved(proposal, op.args.task, approvedBy) : undefined;
+    const value = this.assistantWork.dispatch(route, () =>
+      this.work.command(operation.args, author.actor.id, { by: approvedBy, proposal, targetSource }, { role: author.actor.role }));
     if (origin) this.recordHelper(origin, value);
     this.store.audit(author, JSON.stringify({ ...operation, approved_by: approvedBy }), "allow", proposal, "applied");
     return value;

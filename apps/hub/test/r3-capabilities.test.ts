@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
+import { DiscussionPage, AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
@@ -457,10 +457,10 @@ test("a model attempting unavailable approval and acknowledge tools receives exp
 });
 
 
-async function enableOwnerWork() {
+async function enableOwnerWork(overrides: Partial<typeof config> = {}) {
   const owner = hub.store.authenticate(`Bearer ${human}`)!.actor.id;
   await hub.stop();
-  hub = await startHub({ ...config, assistantWorkOwner: readConfig({ LUMIO_ASSISTANT_WORK_OWNER: owner }).assistantWorkOwner },
+  hub = await startHub({ ...config, ...overrides, assistantWorkOwner: readConfig({ LUMIO_ASSISTANT_WORK_OWNER: owner }).assistantWorkOwner },
     { log: line => logs.push(line), assistantModel: { complete: (input, options) => model.complete(input, options) } });
   return owner;
 }
@@ -550,6 +550,8 @@ test("assistant task tools create proposals that take effect only after human ap
     expect((await api("/v2/approval/proposals/" + result.proposal + "/accept", {}, agent)).status).toBe(403);
     expect((await api("/v2/approval/proposals/" + result.proposal + "/accept", {})).status).toBe(200);
   }
+  const returned = hub.modules.assistantWork.replies(hub.store.authenticate(`Bearer ${human}`)!.actor.id, chat.conversation.id);
+  expect(returned).toMatchObject([{request_id:chat.turn.request_id,task:delegation.id}]);
   const dispatched = await client().workTask(delegation.id);
   expect(dispatched.executions).toHaveLength(1);
   expect(dispatched.task).toMatchObject({ updated_by: author, turn: { holder: "pi@server", reason: "working" } });
@@ -682,6 +684,67 @@ test("T1 readiness reaches HTTP, agent and assistant capabilities; deletion, res
 const createName = "work__project__create";
 const issueCall = (args: Record<string, unknown>, name = createName) => ({ id: "provider", name, args });
 const openMain = async () => (await checked("/v2/assistant/main", AssistantMain, { request_id: requestId() })).conversation;
+
+test("authorized Mac dispatch comes back to the originating discussion and into scoped evidence", async () => {
+  const device = hub.store.authenticate(`Bearer ${runtime}`)!.actor.id;
+  const owner = await enableOwnerWork({ assistantWorkRuntime: device, assistantWorkEngine: "pi" });
+  hub.store.registerRuntime(device, { protocol_version: 2, name: "server", engines: [{ name: "pi", version: "synthetic", sandbox: "os" }],
+    features: ["stage_permissions"], tags: [], max_concurrent: 1 }, new Date());
+  const initial = await task(), conversation = await openMain(), request_id = requestId();
+  let step = 0, next = "";
+  model = { async complete(input) {
+    if (++step === 1) return { content: "", tool_calls: [issueCall({name:"work__task__dispatch",
+      args:{task:initial.id, expected_revision:initial.revision, to:"pi@server"}}, "tools__invoke")] };
+    next = JSON.stringify(input);
+    return { content: "I started the task.", tool_calls: [] };
+  } };
+  const chat = await client().assistantChat({ conversation, request_id, message:"Run the synthetic task" });
+  const discussion = (only = false) => checked("/v2/assistant/discussion", DiscussionPage,
+    { conversation, ...(only && {research_only:true}) });
+  const first = (await discussion(true)).work?.[0];
+  expect(first).toMatchObject({task:initial.id,request_id,round:1,status:"queued"});
+  const job = await client().job(first!.job);
+  expect(job.spec.run).toMatchObject({permissions:{access:"full",git:true}});
+  expect(hub.modules.assistantWork.replies("wrong",conversation)).toEqual([]);
+  expect(hub.modules.assistantWork.replies(owner,conversation,[])).toEqual([]);
+  await client().assistantChat({conversation,request_id:requestId(),message:"A later question"});
+  await finish(job,"done");
+  const page = await discussion();
+  expect(page.items[0]?.answer?.content).toBe("I started the task.");
+  expect(page.items[0]?.work).toHaveLength(1);
+  expect(page.items[0]?.work?.[0]).toMatchObject({status:"done",job:first!.job, request_id:chat.turn.request_id});
+  expect(page.items[0]?.work?.[0]?.summary).toHaveLength(480);
+  expect(page.items[1]?.work).toBeUndefined();
+  expect((await discussion(true)).work).toEqual(page.items[0]?.work);
+  expect(JSON.stringify(page)).not.toContain(job.spec.lease);
+  await client().assistantChat({conversation,request_id:requestId(),message:"What was the outcome?"});
+  expect(next).toContain("recent_work_results");
+  expect(next).toContain("Synthetic report");
+  await hub.stop();
+  hub = await startHub(config);
+  expect((await discussion()).items[0]?.work).toEqual(page.items[0]?.work);
+  const again = await dispatch(initial.id, {comment:"Human follow-up"});
+  expect(again.spec.run).not.toHaveProperty("permissions");
+  await finish(again,"waiting_for_human");
+  const replies = (await discussion()).items[0]?.work;
+  expect(replies?.map(x=>x.status)).toEqual(["done","waiting_for_human"]);
+  expect(replies?.[1]?.summary).toBe("Which synthetic input?");
+});
+
+test("research routes failures by the server turn, and an unpinned runtime stays restricted", async () => {
+  const owner = await enableOwnerWork({ assistantWorkRuntime: "act_00000000000000000000000001", assistantWorkEngine: "pi" });
+  const conversation = await openMain(), initial = await task();
+  const chat = await client().assistantChat({conversation,request_id:requestId(),message:"Investigate"});
+  const tool = hub.modules.capabilities.tools(chat.turn.id).find(t=>t.spec.name==="work__task__dispatch")!;
+  const result=WorkCommandResult.parse(await tool.execute({task:initial.id,expected_revision:initial.revision,to:"pi@server"},
+    {owner,actor:hub.store.assistantActor().id,request:requestId(),signal:new AbortController().signal}));
+  if(result.kind!=="job") throw Error(result.kind);
+  const job=await client().job(result.job.spec.id);
+  expect(job.spec.run).not.toHaveProperty("permissions");
+  await finish(job,"failed");
+  expect(hub.modules.assistantWork.replies(owner,conversation)).toMatchObject([{status:"failed",request_id:chat.turn.request_id}]);
+  expect((await client().workTask(initial.id)).executions).toHaveLength(1);
+});
 
 test("main desk fixes the real create arguments, rejects repeats and reuses the turn receipt on reconnect", async () => {
   const conversation = await openMain();

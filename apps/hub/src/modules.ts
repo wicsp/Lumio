@@ -1,3 +1,4 @@
+import { AssistantWork } from "./assistant-work.ts";
 import {ResearchActions} from "./research-actions.ts";
 import {webSearchTool} from "./assistant-web-search.ts";
 import {AssistantChatRequest as ResearchInput} from "@lumio/schema";
@@ -104,6 +105,7 @@ export class BusinessModules {
   readonly workStore: SqliteWorkStore;
   readonly work: WorkService;
   readonly workCommands: WorkCommands;
+  readonly assistantWork: AssistantWork;
   readonly projectOperations: ProjectOperations;
   readonly hubGitDelivery: HubGitDelivery;
   readonly githubAccount: GitHubAccount;
@@ -228,7 +230,8 @@ export class BusinessModules {
       installer?.protocol === "https:" && !installer.username && !installer.password ? installer.href : undefined,
       this.instanceGitHub);
     this.hubGitDelivery = new HubGitDelivery(store, this.projectOperations, this.projectDeliverySetup, now, options.githubDeliveryProvider);
-    this.workCommands = new WorkCommands(store, this.work, this.workStore, options.authorize ?? authorize, config.localRuntime, now,
+    this.assistantWork = new AssistantWork(store, config);
+    this.workCommands = new WorkCommands(this.assistantWork, store, this.work, this.workStore, options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));
     store.reconcileHelpers = runtime => this.workCommands.reconcileHelpers(runtime);
     store.requiresHelperAccess = job => !!store.db.query("SELECT 1 FROM work_helper_runs WHERE job=?").get(job);
@@ -274,7 +277,7 @@ export class BusinessModules {
       if(!record || record.turn!==row.turn)return [];
       const input=ResearchInput.parse(JSON.parse(record.input));
       const profile=this.native.foreground(row.owner).effective;
-      return [...this.capabilities.tools(),
+      return [...this.capabilities.tools(row.turn),
         ...writingTools(config,store,this,options.authorize??authorize,now,input,row,previous),
         webSearchTool(()=> {
           if(!profile)return;
@@ -310,6 +313,7 @@ export class BusinessModules {
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+      workReplies:(owner,conversation,turns)=>this.assistantWork.replies(owner,conversation,turns),
       dependency:(owner,conversation,request)=>this.research.dependency(owner,conversation,request),
       coordinate:(turn,call,tool,args,run)=>actions.execute(turn,"fast",call,tool,args,run),
       steer:turn=>this.assistantStore.inputs.deliveries.claim(turn,"fast"),
@@ -377,7 +381,11 @@ export class BusinessModules {
       if (restrictedRound) throw new PlanDispatchUnavailable({ key: "target.stage_engine_missing", args: [agent, device] });
       throw new HubError("INVALID", { key: "modules.selected_agent_is_not_registered_on_runtime", args: [] });
     }
-    const base = agentStage ?? task.grants;
+    const project = task.project ? this.work.project(task.project) : undefined;
+    const managed = project && this.projectOperations.managedGit(project.id);
+    const trusted = !restrictedRound && !task.plan && !coordinator && !managed && !interaction &&
+      this.assistantWork.trusted(task.id, runtime.actor, engine.name);
+    const base = agentStage ?? task.grants ?? (trusted ? { access: "full" as const, git: true } : undefined);
     const permissions = grant ? mergeStageGrant(base, grant) : base;
     const options: Pick<AgentRun, "permissions" | "hooks"> = permissions
       ? stageDispatchOptions({ ...permissions, hooks: agentStage?.hooks }, runtime, engine) : {};
@@ -391,16 +399,14 @@ export class BusinessModules {
       throw new PlanDispatchUnavailable({ key: "jobs.interaction_unavailable", args: [] });
     }
     const scope = mode ? this.store.jobActivity.engines(runtime.actor).find(capability => capability.engine === engine.name)?.sandbox ?? engine.sandbox : engine.sandbox;
-    const roundScope = roundPermissions(scope, options.permissions, restrictedRound);
+    const roundScope = roundPermissions(scope, options.permissions, restrictedRound || !!trusted);
     const requestHint = msg(runtime.registration.features?.includes("permission_request") && runtime.registration.features.includes("stage_permissions")
       ? "modules.round_permission_request" : "modules.round_permission_question");
-    const project = task.project ? this.work.project(task.project) : undefined;
     const workdir = task.workdir ?? project?.workdir ?? "~";
     const jobs = new Jobs(this.store);
     const priorJobs = jobs.list(undefined, task.id);
     const originalWorkspace = priorJobs.find(job => job.spec.worktree);
     let worktree: import("@lumio/schema").JobSpec["worktree"];
-    const managed = project && this.projectOperations.managedGit(project.id);
     if (managed && !project.auto_worktree) throw new PlanDispatchUnavailable({ key: "jobs.worktree_configuration", args: [] });
     if (project?.auto_worktree) {
       if (!project.workdir || task.workdir && task.workdir !== project.workdir) {
@@ -460,6 +466,7 @@ export class BusinessModules {
       run: { kind: "agent", engine: engine.name, ...(mode ? { interaction: mode } : {}), ...(task.model ? { model: task.model } : {}), ...(session ? { session } : {}), ...options,
         prompt: prefix + msg("modules.you_are_completing_round_of_a_user_task_work_only_in_the_working_dir", round, roundScope, input, roundInstructions) },
     }, now);
+    this.assistantWork.bind(job, task.id, task.title, round);
     if (binding) this.store.jobActivity.bindAccount({ ...binding, job: job.spec.id });
     return job;
   }
