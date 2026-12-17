@@ -474,12 +474,12 @@ export class Readings {
     return docs;
   }
 
-  async invoke(identity: Identity, raw: unknown, disconnected: AbortSignal) {
+  async invoke(identity: Identity, raw: unknown, disconnected: AbortSignal, interactive=false) {
     if (identity.actor.role !== "runtime") denied();
     const input = ReadingInvocation.safeParse(raw);
     if (!input.success) throw invalid();
     const { job, lease } = input.data;
-    if(this.m.research.row(job)) return this.m.research.invoke(identity,input.data);
+    if(this.m.research.row(job)) return this.m.research.invoke(identity,input.data,interactive);
     const part = this.part(job);
     if (part) return this.worker(identity, part, input.data, disconnected);
     if (input.data.output) throw invalid();

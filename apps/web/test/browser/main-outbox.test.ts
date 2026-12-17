@@ -25,6 +25,8 @@ const draft = (i: number): DraftInput => ({
 
 test("offline burst and refresh preserve source order, even if acceptance and attachment replies are lost", async () => {
   const local = Array.from({ length: 20 }, (_, i) => draft(i));
+  local[4]!.reply_to={request_id:local[1]!.request_id,role:"user"};
+  local[4]!.route={kind:"research",job:"job_00000000000000000000000001"};
   const box = {
     list: async () => local.slice(),
     remove: async (id: string) => {
@@ -61,6 +63,7 @@ test("offline burst and refresh preserve source order, even if acceptance and at
     },
     async submitMaterial(file) {
       expect(seen.size).toBe(20);
+  expect(seen.get("synthetic-input-4")?.route).toEqual({kind:"research",job:"job_00000000000000000000000001"});
       uploaded.push(file.index);
       if (loseReply) throw Error("lost");
       return { kind: "file", file: file.index, name: file.name, state: "stored" };

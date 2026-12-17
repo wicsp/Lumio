@@ -1,3 +1,4 @@
+import {ResearchChannel,lumioTool,type ResearchLink} from "./research-channel.ts";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -35,6 +36,7 @@ export async function runReader(
   state: string,
   accounts: ConnectionAuth | undefined,
   signal: AbortSignal,
+  link?:ResearchLink,
 ) {
   const route = work.route;
   signal.throwIfAborted();
@@ -66,6 +68,7 @@ export async function runReader(
   const exe = await codexExecutable(env.LUMIO_NATIVE_CODEX);
   const root = await mkdtemp(join(state, "reading-"));
   let rpc: NativeRpc | undefined;
+  let channel:ResearchChannel|undefined;
   try {
     const home = join(root, "codex"),
       cwd = join(root, "workspace");
@@ -87,9 +90,13 @@ export async function runReader(
     const abort = () => result.reject(fail());
     signal.addEventListener("abort", abort, { once: true });
     client.onExit = abort;
-    client.onRequest = (_, id) => client.reject(id);
+    if(work.interactive&&link)channel=new ResearchChannel(client,link,signal);
+    client.onRequest = (method,id,p) => {
+      if(channel&&work.interactive?.tools&&method==="item/tool/call")void channel.tool(id,p);
+      else client.reject(id);
+    };
     client.onEvent = (method, p) => {
-      if (method === "item/started" && !["agentMessage", "reasoning", "userMessage"].includes(p.item?.type)) abort();
+      if (method === "item/started" && !["agentMessage", "reasoning", "userMessage"].includes(p.item?.type) && !(channel&&work.interactive?.tools&&p.item?.type==="dynamicToolCall")) abort();
       if (
         method === "item/completed" &&
         p.item?.type === "agentMessage" &&
@@ -111,6 +118,7 @@ export async function runReader(
       sandbox: "read-only",
       approvalPolicy: "never",
       developerInstructions: work.system,
+      ...(channel&&work.interactive?.tools&&{dynamicTools:[lumioTool]}),
       config: {
         mcp_servers: {},
         web_search: "disabled",
@@ -135,7 +143,7 @@ export async function runReader(
     )
       throw fail();
     signal.throwIfAborted();
-    await client.request("turn/start", {
+    const started=await client.request("turn/start", {
       threadId: thread.thread.id,
       model: work.model,
       approvalPolicy: "never",
@@ -153,8 +161,10 @@ export async function runReader(
       sandboxPolicy: { type: "readOnly", networkAccess: false },
       input: [{ type: "text", text: work.input }],
     });
+    if(started.turn?.id)channel?.start(thread.thread.id,started.turn.id);
     return await result.promise;
   } finally {
+    channel?.stop();
     await rpc?.stop();
     await rm(root, { recursive: true, force: true });
   }

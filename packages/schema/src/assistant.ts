@@ -246,11 +246,28 @@ export const ResearchOutput = z.strictObject({
   basis: z.string().trim().max(2400),
   citations: z.array(z.number().int().positive().safe()).max(8),
 });
+export const DeliveryState = z.enum(["pending","sent","delivered","next","unknown","blocked","cancelled"]);
+export type DeliveryState = z.infer<typeof DeliveryState>;
+export const InputRoute = z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("fast")}),
+  z.strictObject({kind:z.literal("research"),job:idOf("job")}),
+  z.strictObject({kind:z.literal("after"),job:idOf("job")}),
+]);
+export type InputRoute=z.infer<typeof InputRoute>;
+export const InputDelivery=z.strictObject({
+  seq:z.number().int().positive(), request_id:RequestId, route:InputRoute, state:DeliveryState,
+  text:z.string().max(50000),
+});
+export type InputDelivery=z.infer<typeof InputDelivery>;
+export const ActionReceipt=z.strictObject({
+  name:z.string(),role:z.enum(["fast","research"]),state:z.enum(["running","done","unknown","conflict","failed","shared"])
+});
+export type ActionReceipt=z.infer<typeof ActionReceipt>;
 export const ResearchStatus = z.strictObject({
   request_id: RequestId, job: idOf("job"), seq: z.number().int().positive(),
-  mode: z.enum(["observe", "answer"]),
+  mode: z.enum(["observe", "answer"]), interactive:z.boolean().optional(), tools:z.boolean().optional(),
   state: z.enum(["queued","running","done","silent","failed","cancelled","unknown"]),
-  runtime: z.string(), model: z.string(), preview:z.string().max(96).optional(),
+  revision:z.string().optional(),runtime: z.string(), model: z.string(), preview:z.string().max(96).optional(),
 });
 export type ResearchStatus = z.infer<typeof ResearchStatus>;
 export const ResearchResult = ResearchStatus.extend({ output: ResearchOutput.optional() });
@@ -264,7 +281,7 @@ export const DiscussionQuery = z.strictObject({
 export type DiscussionQuery = z.infer<typeof DiscussionQuery>;
 const DiscussionText=z.strictObject({id:idOf("amsg"),content:z.string(),created:Timestamp});
 export const DiscussionItem=z.strictObject({
-  research: ResearchResult.optional(),
+  research: ResearchResult.optional(), deliveries:z.array(InputDelivery).optional(), actions:z.array(ActionReceipt).optional(),
   turn:idOf("turn"), request_id:RequestId, status:TurnStatus, question:DiscussionText,
   answer:DiscussionText.optional(), desk:DiscussionQuery.shape.desk, primary:ResourceRef.optional(),
   right:ResourceRef.optional(), reply_to:DiscussionTarget.optional(), sent:Timestamp.optional(),
@@ -300,6 +317,7 @@ export const AssistantChatRequest = z.strictObject({
 
 /** ADR 0125. Acceptance precedes execution, even when a previous turn is running. */
 export const MainInput = z.strictObject({
+  route:InputRoute.optional(),
   request_id: RequestId, conversation: idOf("conv"), message: z.string().min(1).max(50000),
   reply_to: DiscussionTarget.optional(),
   focus: FocusSnapshot.optional(), sent: Timestamp, attachments: z.number().int().min(0).max(8),
@@ -315,7 +333,7 @@ export type MainInputCommand = z.infer<typeof MainInputCommand>;
 export const MainInputReceipt = z.strictObject({
   seq: z.number().int().positive(), request_id: RequestId, accepted: Timestamp, attachments: MainInput.shape.attachments,
   uploaded: z.array(z.number().int().min(0).max(7)).max(8),
-  status: z.union([TurnStatus,z.enum(["waiting","withdrawn"])]), turn: idOf("turn").optional(),
+  delivery:DeliveryState.optional(), status: z.union([TurnStatus,z.enum(["waiting","withdrawn","held"])]), turn: idOf("turn").optional(),
   input: MainInput.optional(),
 });
 export type MainInputReceipt = z.infer<typeof MainInputReceipt>;

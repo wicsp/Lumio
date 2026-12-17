@@ -219,9 +219,15 @@ async function startHubInstance(config: HubConfig, options: {
             status = response.status;
             return response;
           }
+          if(url.pathname==="/v2/runtime/research"&&request.method==="POST"){
+            server.timeout(request,120);
+            const data=await modules!.research.control(identity!,await request.json().catch(()=>null));
+            status=200;
+            return Response.json(data,{headers:{"Cache-Control":"no-store"}});
+          }
           if (url.pathname === "/v2/runtime/reading" && request.method === "POST") {
             server.timeout(request, 175);
-            const ack = await modules!.readings.invoke(identity!, await request.json().catch(() => null), request.signal);
+            const ack = await modules!.readings.invoke(identity!, await request.json().catch(() => null), request.signal,request.headers.get("X-Lumio-Research")==="1");
             status = 200;
             return Response.json(ack);
           }

@@ -62,7 +62,10 @@ interface Socket {
   close(code?: number, reason?: string): void;
   terminate(): void;
 }
+import { NativeSteering, ResearchControlResult } from "@lumio/schema";
 type Active = {
+  command:string;
+  steering?:string;
   turn: string;
   event: (e: AssistantEvent) => void;
   workbenchEvent?: (e: AssistantEvent) => void;
@@ -272,6 +275,22 @@ export class NativeAssistant {
   async channel(request: Request, identity: Identity): Promise<Response> {
     if (identity.actor.role !== "runtime" || !this.hub.runtimes(new Date()).some((r) => r.actor === identity.actor.id))
       throw problem("native.forbidden", "FORBIDDEN");
+    if (request.method==="POST" && new URL(request.url).pathname==="/v2/runtime/native/steer") {
+      const link=this.sockets.get(identity.actor.id);
+      const parsed=NativeSteering.safeParse(await request.json().catch(()=>null));
+      if(!link?.foreground||link.ws.id!==request.headers.get("x-lumio-native-channel")||!parsed.success)throw problem("native.forbidden","FORBIDDEN");
+      const {session,command,turn,thread,native,ack}=parsed.data;
+      const s=this.ai.session(session),active=this.active.get(session);
+      const key=JSON.stringify([thread,native]);
+      if(!s||s.runtime!==identity.actor.id||s.quarantined||this.selection(s.owner).session!==session||
+         !active?.foreground||active.command!==command||active.turn!==turn||active.stopping||active.signal.aborted||
+         (active.steering!==key&&(!!ack||!!active.steering)))throw problem("native.not_ready","CONFLICT");
+      active.steering=key;
+      const lane=this.modules.assistantStore.inputs.deliveries;
+      if(ack&&!lane.move(turn,"fast",ack.seq,"sent",ack.status==="rejected"?"next":ack.status))throw problem("native.not_ready","CONFLICT");
+      const next=!ack&&lane.claim(turn,"fast");
+      return Response.json(ResearchControlResult.parse({ok:true,...(next&&{input:{seq:next.seq,text:next.text}})}));
+    }
     if (request.method === "POST" && new URL(request.url).pathname === "/v2/runtime/native/events") {
       const link = this.sockets.get(identity.actor.id);
       if (!link || link.ws.id !== request.headers.get("x-lumio-native-channel"))
@@ -328,7 +347,7 @@ export class NativeAssistant {
     });
     return new Response(stream, {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Lumio-Native-Channel": id,
-        "X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
+        "X-Lumio-Steering":"1","X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
     });
   }
   channelOpen(ws: Socket) {
@@ -584,8 +603,8 @@ export class NativeAssistant {
     if (profile.engine === "lumio" && !row.session) {
       let parallel;
       try { parallel=this.modules.research.start(owner,turn,row.revision); }
-      catch { /* The optional read-only worker must never break foreground execution. */ }
-      return {profile: row.profile, parallel: parallel && msg("assistant.parallel.fast")};
+      catch { /* The optional research worker must never break foreground execution. */ }
+      return {profile: row.profile, parallel: parallel && msg(parallel==="shared"?"assistant.parallel.coordinated":"assistant.parallel.fast")};
     }
     if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
     return { profile: row.profile, session: row.session };
@@ -844,7 +863,7 @@ export class NativeAssistant {
       status: "done" | "failed" | "unknown" | "cancelled";
       error?: string;
     }>((resolve) => this.active.set(s.id, {
-      turn: input.turn.id, event: input.event, workbenchEvent, foreground: input.foreground, signal: input.signal, returnedTools: new Map(), resolve,
+      command, turn: input.turn.id, event: input.event, workbenchEvent, foreground: input.foreground, signal: input.signal, returnedTools: new Map(), resolve,
     }));
     const abort = () => {
       void this.interrupt(s.id, !!input.foreground);

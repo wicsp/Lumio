@@ -75,3 +75,7 @@
 - Job/Routine 后续沿用 Connection/Profile/用途绑定；本次不升级 Job 协议或把旧摘要执行改成交互会话。
 - **连接额度上报（ADR 0052、0054）**：Codex 复用连接级认证通道，在双方协商支持后按需查询账户额度。Claude Code 状态栏在本机仅保存规范化读数，Runtime 取得指定给自己的绑定后上报，不需要开启 Codex 原生会话。macOS Runtime 管理者将 `LUMIO_CLAUDE_QUOTA_CONNECTION` 设为允许查询的连接 ID 后，设备可为该连接在外层 Seatbelt 之外调用签名和版本已验证的原版 Claude Code。短时伪终端在专用登录环境用 Claude 的受限模式调用内置 `/usage`，禁用项目扩展，验证订阅身份并按连接和代次回传规范化读数。专用环境由用户用官方 CLI 登录。上报只包含规范化读数、绑定信息和失败类别。
 - **Antigravity 订阅（ADR 0103）**：在 AI 设置中为指定设备新增订阅连接。macOS Runtime 启用 `LUMIO_NATIVE_SESSIONS=1`，并设置 `LUMIO_ANTIGRAVITY_QUOTA_CONNECTION=<连接 ID>` 后，由所有者绑定账号。支持手动刷新和每 15 分钟监控。配额来自 `agy usage --json`；仅在身份可核实、环境隔离且版本受支持时读取积分面板。缺失不计作零，换号后重新绑定。
+
+## 定向补充与操作协调（ADR 0128，连续交流阶段 E）
+
+旧 Runtime 不启用研究工具。新 Runtime 协商研究控制通道，绑定执行者、租约、原生线程和轮。主助手 Codex 使用已认证的原生通道另验会话、命令和当前轮。纠偏使用 turn/steer，确认仅表示原生轮接收。研究进程仅向 Hub 请求获准的动态工具，不能借此操作本地文件或直接执行命令。沿用设备及账号并发限制。

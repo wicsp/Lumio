@@ -183,7 +183,7 @@ export class Executor {
         const invoke = async () => {
           const response = await fetch(this.config.url + "/v2/runtime/reading", {
             method: "POST", signal: controller.signal, redirect: "error",
-            headers: { Authorization: "Bearer " + this.config.token, "Content-Type": "application/json" },
+            headers: { Authorization: "Bearer " + this.config.token, "Content-Type": "application/json", "X-Lumio-Research":"1" },
             body: JSON.stringify(ReadingInvocation.parse({ job: spec.id, lease: spec.lease })),
           });
           if (!response.ok) { uncertain = response.status >= 500; throw new Error("reading"); }
@@ -194,7 +194,7 @@ export class Executor {
         if (run.step === "worker" && !ReadingAck.safeParse(reply).success) {
           const packet = ReadingWork.parse(reply);
           if (packet.job !== spec.id) throw new Error("reading");
-          const output = await runReader(packet, this.env, this.config.stateDir, this.accounts, controller.signal);
+          const output = await runReader(packet, this.env, this.config.stateDir, this.accounts, controller.signal,{url:this.config.url,token:this.config.token,job:spec.id,lease:spec.lease});
           controller.signal.throwIfAborted();
           ReadingInvocation.parse({ job: spec.id, lease: spec.lease, output });
           // Persist the generated output and the result atomically before any upload.

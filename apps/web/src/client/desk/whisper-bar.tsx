@@ -229,6 +229,7 @@ export function WhisperBar({
     event.preventDefault();
     const message=input.trim()?input:(materials.files.length?t("Attachments submitted"):"");
     if(!message || saving.current) return;
+    if(replyTarget?.route&&materials.files.length){onCue(t("Remove files or send as a new question."));return}
     if(message.length>50000){onCue(t("Keep this message under 50,001 characters."));return}
     if(materials.files.some(file=>!file.size||file.size>8388608)){
       onCue(t("Choose a nonempty file up to 8 MB."));
@@ -238,7 +239,7 @@ export function WhisperBar({
     const scoped=pin&&pin.key!==locationKey?pin.focus:snapshot();
     saving.current=true;
     try {
-      await queue.enqueue({request_id,message,focus:scoped,reply_to:replyTarget?.target,sent:new Date().toISOString(),files:materials.files});
+      await queue.enqueue({request_id,message,focus:scoped,route:replyTarget?.route,reply_to:replyTarget?.target,sent:new Date().toISOString(),files:materials.files});
       setInput(current=>current===input?"":current);
       if(replyTarget)clearReply();
       setPin(undefined);
@@ -471,7 +472,7 @@ export function WhisperBar({
       {materials.chips}
       {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("Text files enter shared knowledge. PDF and image files are stored privately.")}</span>}
       {replyTarget&&<div className="pd-disc-target">
-        <span>{t("Replying to")} · {replyTarget.label.slice(0,70)}</span>
+        <span>{replyTarget.route?.kind==="fast"?t("Steer fast reply"):replyTarget.route?.kind==="research"?t("Steer research"):replyTarget.route?t("Wait for result"):t("Replying to")} · {replyTarget.label.slice(0,70)}</span>
         <button type="button" aria-label={t("Clear reply target")} onClick={clearReply}>×</button>
       </div>}
       {pin&&pin.key!==locationKey&&<div className="pd-disc-target">
