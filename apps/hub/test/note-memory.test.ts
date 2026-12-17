@@ -828,3 +828,216 @@ test("a recoverable edit completes one append, interrupted writes reconcile rece
     expect((await f.doc(id)).document.body.split("Draft B")).toHaveLength(2);
   } finally { await f.close(); }
 });
+
+async function speakOnPage(f: Awaited<ReturnType<typeof fixture>>, message: string, selected: string[] = []) {
+  const r = await f.call("assistant/chat", {
+    conversation: f.main,
+    request_id: randomUUID(),
+    message,
+    focus: {
+      section: "knowledge",
+      primary: { module: "knowledge", id },
+      selected: selected.map((id) => ({ id, module: "knowledge" })),
+    },
+  });
+  expect(r.ok).toBe(true);
+}
+
+test("maintenance splits a handwritten home, records all statements, preserves unrelated content and undoes together", async () => {
+  const f = await fixture();
+  try {
+    await f.edit(id, "Keep the intro and {{0}}.\n\nInconsistent alignment.\n");
+    const before = await f.doc(id);
+    await speakOnPage(f, "Keep input centered.");
+    await speakOnPage(f, "Also keep it visible when switching topics.");
+    f.draft({
+      create: { title: "Layout requirements", body: "Keep centered. Preserve visibility. {{0}}" },
+      edits: [{ index: 0, replace: "Inconsistent alignment.", text: "See {{new}}." }],
+    });
+    await f.restart();
+    await f.drain();
+    const home = await f.doc(id);
+    expect(home.document.body).toContain("Keep the intro and {{0}}.");
+    expect(home.document.body).toContain("See [Layout requirements]");
+    const row = (await f.page(id)).versions[0]!;
+    expect(row.writer).toBe("ai");
+    expect(row.evidence.map((e) => e.text)).toEqual([
+      "Keep input centered.",
+      "Also keep it visible when switching topics.",
+    ]);
+    const linked = (await (await f.call("knowledge/versions?message=" + row.evidence[0]!.id)).json()) as {
+      note: string;
+    }[];
+    const other = linked.find((r) => r.note !== id)!.note;
+    expect((await f.doc(other)).document.body).toContain("[Main graph]");
+    expect((await f.page(other)).versions[0]!.group).toBe(row.group);
+    const undo = { op: "undo", group: row.group, request_id: randomUUID() };
+    const receipt = await f.command(undo);
+    expect(receipt.items.map((i) => i.state)).toEqual(["applied", "trashed"]);
+    expect(await f.command(undo)).toEqual(receipt);
+    expect((await f.doc(id)).revision).toBe(before.revision);
+    await f.drain();
+    expect((await f.doc(id)).revision).toBe(before.revision);
+  } finally {
+    await f.close();
+  }
+});
+
+test("20 continuous statements survive a restart and are consumed once, independent of memory pinning", async () => {
+  const f = await fixture();
+  try {
+    for (let i = 1; i <= 20; i++) await f.chat("observation " + i);
+    f.draft(null);
+    await f.restart();
+    await f.drain();
+    await f.drain();
+    await f.drain();
+    const batches = f.requests
+      .filter((r) => r.messages[0]!.content.startsWith("Organize"))
+      .map((r) => JSON.parse(r.messages[1]!.content).exchanges);
+    expect(batches.map((b) => b.length)).toEqual([12, 8]);
+    expect(batches.flat().map((e: { user: string }) => e.user)).toEqual(
+      Array.from({ length: 20 }, (_, i) => "observation " + (i + 1)),
+    );
+    expect((await f.catalog()).rules).toHaveLength(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("maintenance merges overlapping ideas by reference, rejects changes after concurrent human correction", async () => {
+  const f = await fixture();
+  try {
+    const sibling = f.ids[1]!;
+    await f.edit(id, "One constraint.");
+    await f.edit(sibling, "Same constraint, plus a second.");
+    await speakOnPage(f, "Both constraints are valid.", [sibling]);
+    f.draft({
+      edits: [
+        { index: 0, replace: "One constraint.", text: "Both constraints." },
+        { index: 1, replace: "Same constraint, plus a second.", text: "Consolidated into {{0}}." },
+      ],
+    });
+    await f.drain();
+    expect((await f.doc(id)).document.body).toContain("Both constraints.");
+    expect((await f.doc(sibling)).document.body).toContain("Consolidated into [Main graph]");
+    await speakOnPage(f, "Revise this.");
+    f.draft({ edits: [{ index: 0, text: "Stale judgment." }] });
+    f.beforeDraft(async () => {
+      await f.edit(id, "My correction.");
+    });
+    await f.drain().catch((e) => expect(e.code).toBe("CONFLICT"));
+    expect((await f.doc(id)).document.body).toBe("My correction.");
+  } finally {
+    await f.close();
+  }
+});
+
+test("authorized terminal findings trigger ordinary maintenance once, never exposing tool logs or secrets", async () => {
+  const f = await fixture();
+  try {
+    const { Jobs } = await import("../src/jobs.ts");
+    const jobs = new Jobs(f.hub.store);
+    const now = new Date("2026-12-15T12:00:00Z");
+    const runtime = f.hub.store.createActor("device", "runtime").id;
+    await f.edit(id, "An open requirement.");
+    await speakOnPage(f, "The keyboard must remain visible.");
+    f.draft(null);
+    await f.drain();
+    const source = f.hub.modules.assistantStore.messages(f.main).find((m) => m.role === "user")!.id;
+    const memory = f.hub.modules.noteMemory!;
+    const task = jobs.create(
+      { runtime, run: { kind: "command", argv: ["/bin/true"] }, workdir: "~", timeout_seconds: 30 },
+      now,
+    );
+    const read = jobs.create(
+      { runtime, run: { kind: "reading", step: "worker" }, workdir: "~", timeout_seconds: 30 },
+      now,
+    );
+    const blocked = jobs.create(
+      { runtime, run: { kind: "reading", step: "worker" }, workdir: "~", timeout_seconds: 30 },
+      now,
+    );
+    for (const j of [task, read, blocked])
+      f.hub.store.executionStore.save({
+        ...j,
+        status: "done",
+        result: {
+          job: j.spec.id,
+          lease: j.spec.lease,
+          status: "done",
+          finished: now.toISOString(),
+          report: "unfiltered-tool-report",
+        },
+      });
+    for (let i = 0; i < 2; i++) {
+      memory.enqueueFinding(f.actor.id, source, task.spec.id, "Change merged, not deployed.");
+      memory.enqueueFinding(f.actor.id, source, read.spec.id, "Tested in one browser only.");
+      memory.enqueueFinding(f.actor.id, source, blocked.spec.id, "sk-" + "x".repeat(32));
+    }
+    f.draft({ edits: [{ index: 0, replace: "An open requirement.", text: "Merged. Tested in one browser." }] });
+    await f.restart();
+    await f.drain();
+    const sent = f.requests.at(-1)!.messages[1]!.content;
+    expect(JSON.parse(sent).findings.map((v: { job: string }) => v.job)).toEqual([task.spec.id, read.spec.id]);
+    expect(sent).not.toContain("unfiltered-tool-report");
+    expect(sent).not.toContain("x".repeat(32));
+    expect((await f.page(id)).versions[0]!.evidence.map((e) => e.id)).toEqual([source, task.spec.id, read.spec.id]);
+    expect((await f.doc(id)).document.body).toContain("Merged. Tested in one browser.");
+  } finally {
+    await f.close();
+  }
+});
+
+test("a later correction during inference supersedes the pending split before publication", async () => {
+  const f = await fixture();
+  try {
+    await f.edit(id, "Unchanged.");
+    await speakOnPage(f, "Propose two separate requirements.");
+    f.draft({ create: { title: "Wrong", body: "not allowed" }, edits: [{ index: 0, text: "{{new}}" }] });
+    f.beforeDraft(async () => {
+      await speakOnPage(f, "No, leave my notes untouched.");
+    });
+    await f.drain();
+    expect((await f.doc(id)).document.body).toBe("Unchanged.");
+    f.beforeDraft(async () => {});
+    f.draft(null);
+    await f.drain();
+    expect(JSON.parse(f.requests.at(-1)!.messages[1]!.content).exchanges).toHaveLength(2);
+    expect((await f.doc(id)).document.body).toBe("Unchanged.");
+  } finally {
+    await f.close();
+  }
+});
+
+test("maintenance honors a locked human page and a revoked agent", async () => {
+  const f = await fixture();
+  try {
+    await f.edit(id, "Protected content.");
+    const revise = (await f.doc(id)).revision;
+    const response = await f.call("assistant/note-memory", {
+      note: id,
+      revision: revise,
+      mode: "off",
+      locked: true,
+      priority: 10,
+      resources: [],
+      topics: [],
+    });
+    expect(response.ok).toBe(true);
+    await speakOnPage(f, "Review the requirement.");
+    f.draft(null);
+    await f.drain();
+    const request = f.requests.at(-1)!;
+    expect(request.messages[0]!.content).toStartWith("Organize");
+    expect(request.messages[1]!.content).not.toContain("Protected content.");
+    expect((await f.doc(id)).revision).toBe(revise);
+    await speakOnPage(f, "Revise the layout.");
+    f.revoke();
+    const before = f.requests.length;
+    await f.drain();
+    expect(f.requests).toHaveLength(before);
+  } finally {
+    await f.close();
+  }
+});

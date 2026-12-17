@@ -1,4 +1,3 @@
-import { text as msg } from "./messages.ts";
 import { CoreError } from "@lumio/foundation";
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import {
@@ -601,10 +600,7 @@ export class NativeAssistant {
     if (!row.profile) return;
     const { profile } = this.modules.ai.get(owner, row.profile);
     if (profile.engine === "lumio" && !row.session) {
-      let parallel;
-      try { parallel=this.modules.research.start(owner,turn,row.revision); }
-      catch { /* The optional research worker must never break foreground execution. */ }
-      return {profile: row.profile, parallel: parallel && msg(parallel==="shared"?"assistant.parallel.coordinated":"assistant.parallel.fast")};
+      return { profile: row.profile, routing: this.modules.research.coordinator(owner, turn, row.revision) };
     }
     if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
     return { profile: row.profile, session: row.session };

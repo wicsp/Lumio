@@ -1,5 +1,5 @@
 import {drafts} from "../drafts.ts";
-import {workLabel,quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
+import {speechKey,type Utterance,workLabel,quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
@@ -33,7 +33,7 @@ export function WhisperBar({
   viewport,
   onChangeGranularity,
   onClearSelection,
-  cue, workReply, onWorkOpen, onWorkDismiss,
+  cue, unified, speech, workReply, onWorkOpen, onWorkDismiss,
   chatOpen, researching, unread, onArrival, deskName, replyTarget, clearReply, jobTarget, clearJob,
   autoExpand,
   onCue,
@@ -58,6 +58,8 @@ export function WhisperBar({
   onChangeGranularity?(g: SelectionGranularity): void;
   onClearSelection?(): void;
   cue: string;
+  unified?: boolean;
+  speech?: Utterance;
   workReply?: import("@lumio/schema").WorkReply;
   onWorkOpen?(id:string, title:string):void;
   onWorkDismiss?(id:string):void;
@@ -70,7 +72,7 @@ export function WhisperBar({
   onConversationReady(id: string): void;
   onLiveChange(live?: LiveAnswer): void;
   onChatUpdated(): void;
-  onExpandChat(): void;
+  onExpandChat(at?: string): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onTopicUpdated(follow: boolean): void;
   onDeskPlace?(action: { desk?: string; slot: "primary" | "reference"; paper: PaperRef; note?: string }): void;
@@ -199,6 +201,14 @@ export function WhisperBar({
   }, [cue, isReply, chatOpen, autoExpand, locationKey, onClearCue, onExpandChat]);
 
 
+  // A foreground reply stays put while being read. Let the single notification
+  // slot pass to a later Lumio message, never displacing a warning or an edit.
+  useEffect(() => {
+    if (!speech || chatOpen || busy || !isReply) return;
+    const timer = window.setTimeout(onClearCue, 12000);
+    return () => window.clearTimeout(timer);
+  }, [speech?.id, chatOpen, busy, isReply, cue]);
+
   const saving=useRef(false);
   const head=queue.head;
   useEffect(()=>{
@@ -290,7 +300,7 @@ export function WhisperBar({
         true,
       )) {
         if (controller.signal.aborted) break;
-        if(ev.type==="model_waiting" && ev.parallel)paired.current=true;
+        if (!unified && ev.type==="model_waiting" && ev.parallel) paired.current=true;
         if (ev.type === "result") {
           succeeded = true;
           terminal = true;
@@ -299,7 +309,7 @@ export function WhisperBar({
             if(showing.current||dismissed.current||origin.current!==currentLocation.current)onArrival(request_id);
             const hint = searched && !original ? "本轮有检索记录 · " : "";
             preview(hint + last.content);
-          }
+          } else if (!dismissed.current && !showing.current && origin.current===currentLocation.current) onClearCue();
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
           if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
@@ -386,7 +396,19 @@ export function WhisperBar({
   return (
     <div ref={wrap} className="pd-whisper-wrap">
       <div className="pd-whisper-context">
-      {workReply && !busy && (
+      {speech && !chatOpen && !cue && !busy && (
+        <div role="status" data-speech={speech.id} className="flex w-full items-start gap-2 rounded-xl bg-[var(--pd-back)] px-3 py-2 text-[13px] shadow-[var(--pd-shadow-float)]">
+          <div className="relative min-w-0 flex-1 text-left">
+            <span className="block font-medium">Lumio</span>
+            <div inert className="pd-markdown line-clamp-3 break-words"
+              dangerouslySetInnerHTML={{__html:renderMarkdown(quickPreview(speech.content))}} />
+            <button className="absolute inset-0" aria-label={t("New reply") + " · " + quickPreview(speech.content)}
+              onClick={() => onExpandChat(speechKey(speech))} />
+          </div>
+          <button aria-label={lang()==="zh"?"收起新回复":"Dismiss new reply"} onClick={()=>onWorkDismiss?.(speechKey(speech))}><X size={15}/></button>
+        </div>
+      )}
+      {workReply && !busy && !chatOpen && (
         <div role="status" className="flex w-full items-start gap-2 rounded-xl bg-[var(--pd-back)] px-3 py-2 text-[13px] shadow-[var(--pd-shadow-float)]">
           <button className="min-w-0 flex-1 text-left" onClick={()=>onWorkOpen?.(workReply.job,workReply.title)}>
             <span className="block truncate font-medium">{workLabel(workReply,lang()==="zh")} · {workReply.title}</span>
@@ -412,7 +434,7 @@ export function WhisperBar({
             }}
             dangerouslySetInnerHTML={{__html:renderMarkdown(cue)}} />
             : <span className="min-w-0 flex-1 break-words">{cue}</span>}
-          {isReply && more && <button type="button" className="shrink-0 text-xs underline" onClick={onExpandChat}>{t("Full reply")}</button>}
+          {isReply && more && <button type="button" className="shrink-0 text-xs underline" onClick={() => onExpandChat()}>{t("Full reply")}</button>}
           <button
             type="button"
             onClick={() => { if (isReply) dismissed.current = true; onClearCue(); }}

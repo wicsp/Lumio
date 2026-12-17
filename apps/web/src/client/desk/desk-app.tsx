@@ -1,6 +1,6 @@
 import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import {Discussion} from "./discussion.tsx";
-import {pendingReplies,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
+import {pendingReplies,pendingSpeech,speechKey,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { TopicCard, TopicDialog } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, TopicAction, Job, Notice, ResourceRef, WorkProject } from "@lumio/schema";
@@ -74,7 +74,8 @@ export function PaperDeskApp({
   const rail=discussionWidth(screen,Number.isFinite(preferred)?preferred:410);
   const inset=chatOpen?rail.inset:0;
   const vw=screen-inset;
-  const closeDiscussion=()=>{setChatOpen(false);setCue("")};
+  const [openAt,setOpenAt]=useState<string>();
+  const closeDiscussion=()=>{setChatOpen(false);setOpenAt(undefined);setCue("")};
   useEffect(()=>{ if(target)drafts().write("discussion.target",target);else drafts().remove("discussion.target") },[target]);
 
 
@@ -103,7 +104,9 @@ export function PaperDeskApp({
   const seenKey = "discussion.work." + conversationId;
   const [seenJobs, setSeenJobs] = useState<string[]>([]);
   useEffect(() => { setSeenJobs(drafts().read<string[]>(seenKey) ?? []); }, [seenKey]);
-  const pending = pendingReplies(research.work, seenJobs);
+  const pending = research.utterances ? [] : pendingReplies(research.work, seenJobs);
+  const speech = pendingSpeech(research.utterances, seenJobs);
+  const unseen = new Set([...unread, ...speech.map(speechKey)]);
   const dismissJob = useCallback((job:string) => {
     const prior = drafts().read<string[]>(seenKey) ?? [];
     if (prior.includes(job)) return;
@@ -1125,7 +1128,7 @@ export function PaperDeskApp({
         width={rail.width} docked={!!rail.inset} resize={value=>{
           const width=discussionWidth(screen,value).width;
           setPreferred(width);drafts().write("discussion.width",width);
-        }} close={closeDiscussion} unread={unread} read={read} readJob={dismissJob}
+        }} close={closeDiscussion} openAt={openAt} unread={unseen} read={read} readJob={dismissJob}
         reply={choice=>{setTarget(choice);document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus()}}
         followJob={id=>{setJobTarget(id);document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus()}}
         openDecision={decision=>{
@@ -1149,9 +1152,9 @@ export function PaperDeskApp({
         viewport={viewportExcerpt?.docId === assistantFocus?.id ? viewportExcerpt : undefined}
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
         onClearSelection={() => setSelection(undefined)}
-        workReply={pending[0]} onWorkOpen={showJob} onWorkDismiss={dismissJob}
+        unified={!!research.utterances} speech={speech[0]} workReply={pending[0]} onWorkOpen={showJob} onWorkDismiss={dismissJob}
         cue={cue}
-        chatOpen={chatOpen} researching={research.updates.filter(studying).length} unread={unread.size} onArrival={arrived} deskName={activeDesk.name}
+        chatOpen={chatOpen} researching={research.updates.filter(studying).length} unread={unseen.size} onArrival={arrived} deskName={activeDesk.name}
         replyTarget={target} clearReply={()=>setTarget(undefined)}
         jobTarget={jobTarget} clearJob={()=>setJobTarget(undefined)}
         autoExpand={(!right || right.kind==="ref") && !blockArrival.current && !dirty.size}
@@ -1160,8 +1163,8 @@ export function PaperDeskApp({
         onConversationReady={setConversationId}
         onLiveChange={setLiveChat}
         onChatUpdated={() => {setChatVersion(v => v + 1);refresh(["tasks","notices"]);}}
-        onExpandChat={() => {
-          setChatOpen(true);setView("all");setCue("");
+        onExpandChat={(id) => {
+          setOpenAt(id);setChatOpen(true);setView("all");setCue("");
         }}
         onPullRef={(paper, src) => {
           const afterId = activePrimaryKey ?? "summary";

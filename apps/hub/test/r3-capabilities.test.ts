@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { DiscussionPage, AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
+import { MainInputPage, DiscussionPage, AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
@@ -949,4 +949,54 @@ test("turn timeline reconstructs complete append chains and distinguishes change
   const report = await checked("/v2/desk/context-inspector?export=turns&turns=1",TurnDiagnostics);
   expect(report.turns[0]!.steps[7]!.matched_prefix_tokens).toBe(steps[6]!.total_tokens);
   expect(JSON.stringify(report)).not.toContain("item6");
+});
+
+test("Lumio publishes one synthesized task result despite repeated delivery and restart",async()=>{
+  const owner=await enableOwnerWork();
+  const conversation=await openMain(), initial=await task();
+  const chat=await client().assistantChat({conversation,request_id:requestId(),message:"Verify the synthetic report"});
+  const tool=hub.modules.capabilities.tools(chat.turn.id).find(t=>t.spec.name==="work__task__dispatch")!;
+  const result=WorkCommandResult.parse(await tool.execute({task:initial.id,expected_revision:initial.revision,to:"pi@server"},
+    {owner,actor:hub.store.assistantActor().id,request:requestId(),signal:new AbortController().signal}));
+  if (result.kind!=="job") throw Error(result.kind);
+  const job=await client().job(result.job.spec.id);
+  let calls=0, packet="";
+  model={async complete(input) {
+    calls++;
+    packet=JSON.stringify(input.messages);
+    return {content:JSON.stringify({action:"say",content:"I checked the result."}),tool_calls:[]};
+  }};
+  await finish(job,"done");
+  await Promise.all([hub.modules.delivery.drain(),hub.modules.delivery.drain()]);
+  const page=()=>checked("/v2/assistant/discussion",DiscussionPage,{conversation,research_only:true});
+  expect((await page()).utterances).toMatchObject([{job:job.spec.id,content:"I checked the result."}]);
+  expect(packet).toContain("Synthetic report");
+  expect(packet).not.toContain(job.spec.lease);
+  expect(calls).toBe(1);
+  expect(hub.modules.delivery.recent("other",conversation)).toEqual([]);
+  await hub.stop();
+  hub=await startHub(config);
+  await hub.modules.delivery.drain();
+  expect((await page()).utterances).toHaveLength(1);
+});
+
+test("main input survives an abandoned browser and only the original receipt runs",async()=>{
+  const conversation=await openMain();
+  const request_id=requestId();
+  const body={action:"accept" as const,conversation,request_id,message:"Synthetic orphan",attachments:0,sent:new Date().toISOString()};
+  const accept=async()=>MainInputPage.parse(await (await fetch(url()+"/v2/assistant/inputs",{
+    method:"POST",headers:{Authorization:`Bearer ${human}`,"Content-Type":"application/json","X-Lumio-Resume":"1"},body:JSON.stringify(body)
+  })).json());
+  const accepted=await accept();
+  expect(accepted.items[0]?.status).toBe("waiting");
+  const owner=hub.store.authenticate(`Bearer ${human}`)!.actor.id;
+  let starts=0;
+  model={async complete(){starts++;return {content:"Recovered",tool_calls:[]}}};
+  hub.store.db.exec("UPDATE main_recovery SET due=0");
+  await hub.modules.recovery.drain();
+  expect(hub.modules.assistantStore.receipt(owner,request_id)).toBeDefined();
+  await accept();
+  await hub.modules.recovery.drain();
+  expect(starts).toBe(1);
+  expect(hub.store.db.query("SELECT 1 FROM main_recovery").get()).toBeNull();
 });

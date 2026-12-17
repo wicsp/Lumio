@@ -128,7 +128,7 @@ test("native steering binds expected turn and distinguishes timeout, stale ackno
   expect(await run(async()=>{throw new NativeError("native.rpc_failed")})).toBe("rejected");
 });
 
-test("parallel foreground independently reviews accepted text and keeps tools with the fast role", async () => {
+test("foreground coordinates independent research only on demand and can steer multiple jobs", async () => {
   const f = await fixture({ connectionAuth:true, codexVersion:"0.177.1" });
   try {
     const {client,hub,owner}=f;
@@ -140,7 +140,21 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     const selected=ai.model(owner.id,fast.id);
     spyOn(ai,"model").mockReturnValue(selected);
     let calls=0;
+    let routed: string[] = [];
+    let simple=false;
+    let synthesis="";
+    let interrupt=false;
     spyOn(selected.model,"complete").mockImplementation(async input => {
+      if(input.messages[0]?.content.startsWith("You are Lumio, the user")) {
+        synthesis=input.messages.at(-1)!.content;
+        if(interrupt) {
+          interrupt=false;
+          await accept("new qualification");
+          return {content:JSON.stringify({action:"say",content:"Obsolete proposal"}),tool_calls:[]};
+        }
+        return {content:JSON.stringify({action:"say",content:"Revised finding"}),tool_calls:[]};
+      }
+      if (input.messages.at(-1)?.role==="tool") return {content:routed.length?"":"fast-only response",tool_calls:[]};
       if (calls===3) {
         const request=JSON.parse(input.messages.at(-1)!.content);
         expect(request.research_result.answer).toBe("new evidence");
@@ -149,6 +163,14 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
       if (calls===1) expect(input.messages.at(-1)?.content).toContain("response_role");
       if (calls===0) expect(input.messages.at(-1)?.content).not.toContain("response_role");
       calls++;
+      if (!simple && input.tools.some(t=>t.name==="research__coordinate")) {
+        if (routed.length) {
+          const listed=JSON.parse(input.messages.at(-1)!.content).ongoing_research;
+          expect(listed.map((item:{job:string})=>item.job)).toEqual(expect.arrayContaining(routed));
+        }
+        return {content:"",tool_calls:[{id:crypto.randomUUID(),name:"research__coordinate",
+          args:routed.length?{op:"follow",jobs:routed}:{op:"start"}}]};
+      }
       return {content:"fast-only response",tool_calls:[]};
     });
     const {conversation}=await client.assistantMain(crypto.randomUUID());
@@ -279,17 +301,88 @@ test("parallel foreground independently reviews accepted text and keeps tools wi
     expect((await silent.send(JSON.stringify({answer:"",basis:"",citations:[]}))).ok).toBe(true);
     expect((await silent.finish()).ok).toBe(true);
     expect((await updates())[0]?.state).toBe("silent");
+    simple=true;
+    await client.assistantChat(await accept("simple question"));
+    expect(await updates()).toHaveLength(4);
+    simple=false;
     const follow=await accept("follow-up");
     await client.assistantChat(follow);
     const last=await claim((await updates())[0]!.job);
     expect(last.packet.input).toContain(c.message);
     expect(last.packet.input).not.toContain(a.message);
+    expect(last.packet.input).toContain("simple question");
+    expect(last.packet.input).toContain("fast-only response");
     await client.cancelJob(last.packet.job);
     expect((await last.send(JSON.stringify(answer))).ok).toBe(false);
     expect((await updates())[0]?.state).toBe("cancelled");
+    const activeJobs=[];
+    for(const title of ["evidence A","evidence B"]) {
+      await client.assistantChat(await accept(title));
+      activeJobs.push((await updates())[0]!.job);
+    }
+    routed=activeJobs;
+    const clarification=await accept("Both need a control group");
+    const round=await client.assistantChat(clarification);
+    expect(round.turn.status).toBe("done");
+    expect(round.messages.some(m=>m.role==="assistant" && m.content.trim())).toBe(false);
+    expect(await updates()).toHaveLength(7);
+    let effects=0;
+    await actions.execute(round.turn.id,"fast","follow",tool,{text:"same revision"},async()=>++effects);
+    for (const job of activeJobs) {
+      await claim(job,true);
+      const row=hub.modules.research.row(job)!;
+      await actions.execute(row.turn,"research","follow",tool,{text:"same revision"},async()=>++effects);
+      const deliveries=hub.modules.assistantStore.inputs.deliveries;
+      expect(deliveries.list(row.turn,"research")[0]?.text).toBe(clarification.message);
+      const steer=(command:object)=>post("/v2/runtime/research",{
+        thread:"thread",turn:"native",job,lease:jobs.get(job).spec.lease,command
+      });
+      const sent=ResearchControlResult.parse(await (await steer({op:"poll"})).json()).input!;
+      expect(sent.text).toContain(clarification.message);
+      expect(sent.text).toContain("fast-only response");
+      expect(hub.modules.research.question(job)).toMatchObject({version:sent.seq,covered:row.seq});
+      expect((await steer({op:"ack",seq:sent.seq,status:"delivered"})).ok).toBe(true);
+      expect(hub.modules.research.question(job)).toMatchObject({version:sent.seq,covered:sent.seq});
+    }
+    expect(effects).toBe(1);
+    // A worker accepted after the follow-up might lack the interactive capability.
+    // Resume this question once after the transport declines to take the addition.
+    routed=[];
+    await client.assistantChat(await accept("legacy worker"));
+    const legacy=(await updates())[0]!;
+    routed=[legacy.job];
+    const add=await accept("narrow scope to two sources");
+    await client.assistantChat(add);
+    await claim(legacy.job,false);
+    hub.modules.research.expire();
+    hub.modules.research.expire();
+    const resumedJob=(await updates()).find(r=>r.request_id===add.request_id)!;
+    expect(hub.modules.research.question(resumedJob.job)).toMatchObject({id:legacy.job,covered:resumedJob.seq});
+    expect(hub.modules.research.question(legacy.job)).toMatchObject({version:resumedJob.seq,covered:legacy.seq});
+    const resumedWorker=await claim(resumedJob.job);
+    expect(resumedWorker.packet.input).toContain("legacy worker");
+    expect(resumedWorker.packet.input).toContain(add.message);
+    interrupt=true;
+    expect((await resumedWorker.send(JSON.stringify({answer:"private candidate",basis:"source",citations:[resumedJob.seq]}))).ok).toBe(true);
+    expect((await resumedWorker.finish()).ok).toBe(true);
+    for(let n=0;n<15 && !synthesis;n++) await hub.modules.delivery.drain();
+    expect(synthesis).toContain("private candidate");
+    expect(hub.modules.delivery.recent(owner.id,conversation)).toEqual([]);
+    const extra=(await client.mainInputs({action:"list",conversation,pending:true,text:true})).items.find(r=>r.input?.message==="new qualification")!;
+    simple=true;
+    const extraInput=extra.input!;
+    await client.assistantChat({conversation,request_id:extraInput.request_id,message:extraInput.message,focus:extraInput.focus,keep_running:true,workbench_receipts:true});
+    hub.store.db.query("UPDATE assistant_findings SET due=0 WHERE job=?").run(resumedJob.job);
+    await hub.modules.delivery.drain();
+    const published=(await client.discussion({conversation,research_only:true})).utterances!;
+    expect(synthesis).toContain("new qualification");
+    expect(published).toMatchObject([{content:"Revised finding",request_id:add.request_id}]);
+    expect(JSON.stringify(published)).not.toContain("private candidate");
+    simple=false;
+    routed=[];
     await bind();
     await client.assistantChat(await accept("single"));
-    expect(await updates()).toHaveLength(5);
+    expect(await updates()).toHaveLength(9);
   } finally { await f.close(); }
 });
 

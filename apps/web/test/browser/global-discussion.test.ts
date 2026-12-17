@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { DiscussionItem, DiscussionQuery, MainInput } from "@lumio/schema";
-import { pendingReplies, workLabel, quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
+import { DiscussionPage, DiscussionItem, DiscussionQuery, MainInput } from "@lumio/schema";
+import { timeline, pendingSpeech, speechKey, pendingReplies, workLabel, quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
 import { computePaneWidths } from "../../src/client/desk/state.ts";
 
 const desk = "desk_00000000000000000000000001";
@@ -63,4 +63,29 @@ test("background reports stay independent from the live answer and dismiss once 
   expect(pendingReplies(rows,["first","second"])).toEqual([]);
   expect(workLabel(more,true)).toContain("需要补充");
   expect(workLabel({...report,status:"failed"},false)).toContain("Failed");
+});
+
+
+test("unified follow-ups appear once when spoken even if they refer to an older turn", () => {
+  const turn = (n: number) => DiscussionItem.parse({
+    turn: "turn_" + String(n).padStart(26, "0"),
+    request_id: "synthetic-fixture-turn-" + n,
+    status: "done",
+    question: { id: "amsg_" + String(n).padStart(26, "0"), content: "same", created: sent },
+  });
+  const older = turn(1), recent = turn(2);
+  const speech = {
+    id: "job_00000000000000000000000001", request_id: older.request_id, job: "job_00000000000000000000000001",
+    created: "2026-12-17T10:00:00Z", content: "A correction",
+  };
+  const state = { ...DiscussionPage.parse({ items: [recent], utterances: [speech] }), top: 12, reading: true };
+  const page = combinePages(state, { items: [older], utterances: [speech] }, true);
+  expect(timeline(page).map(item => item.key)).toEqual([older.request_id, recent.request_id, speechKey(speech)]);
+  expect(timeline(page, recent.request_id).map(item => item.key)).toEqual([older.request_id, speechKey(speech)]);
+  expect(combinePages({ ...state, ...page }, { items: [older, recent], utterances: [] }).utterances).toEqual([]);
+  expect(combinePages(state, { items: [recent] }).utterances).toBeUndefined();
+  const late = { ...speech, id: "job_00000000000000000000000002", job: "job_00000000000000000000000002", created: "2026-12-17T11:00:00Z" };
+  expect(pendingSpeech([speech, late, speech], [])).toEqual([late, speech]);
+  expect(pendingSpeech([speech, late], [speechKey(late), speech.job])).toEqual([speech]);
+  expect(pendingSpeech(undefined, [])).toEqual([]);
 });

@@ -3,6 +3,9 @@ import { InputDelivery, type DeliveryState, type MainInput } from "@lumio/schema
 import { AssistantError } from "@lumio/assistant";
 
 type Lane = "fast" | "research" | "after";
+// A manually routed input occupies a queue slot. Automatic routes are additional
+// consumers of an ordinary turn. They must never hold or resume the input queue.
+const allRoutes = "(SELECT * FROM assistant_delivery UNION ALL SELECT * FROM assistant_follow)";
 const held = "d.state IS NOT NULL AND d.state<>'next'";
 export const routable = "(" + held + ")";
 export const deliveryJoin = " LEFT JOIN assistant_delivery d ON d.conversation=i.conversation AND d.seq=i.seq ";
@@ -13,6 +16,12 @@ export class Deliveries {
       lane TEXT NOT NULL, job TEXT,state TEXT NOT NULL,
       PRIMARY KEY(conversation,seq),
       FOREIGN KEY(conversation,seq) REFERENCES assistant_inputs(conversation,seq) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS assistant_follow(
+      conversation TEXT NOT NULL,seq INTEGER NOT NULL,target TEXT NOT NULL REFERENCES assistant_turns(id) ON DELETE CASCADE,
+      lane TEXT NOT NULL, job TEXT NOT NULL,state TEXT NOT NULL,
+      PRIMARY KEY(target,lane,seq),
+      FOREIGN KEY(conversation,seq) REFERENCES assistant_inputs(conversation,seq) ON DELETE CASCADE);
+      CREATE INDEX IF NOT EXISTS follow_pending ON assistant_follow(state,job);
       CREATE INDEX IF NOT EXISTS delivery_target ON assistant_delivery(target,lane,state,seq);
       CREATE INDEX IF NOT EXISTS delivery_pending ON assistant_delivery(state,job)`);
   }
@@ -25,10 +34,14 @@ export class Deliveries {
       .query("INSERT INTO assistant_delivery VALUES(?,?,?,?,?,?)")
       .run(input.conversation, seq, target, route.kind, route.kind === "fast" ? null : route.job, state);
   }
+  follow(conversation: string, seq: number, target: string, job: string) {
+    this.db.query(`INSERT OR IGNORE INTO assistant_follow VALUES(?,?,?,'research',?,'pending')`)
+      .run(conversation, seq, target, job);
+  }
   list(turn: string, lane?: Lane) {
     return this.db
-      .query<{ seq: number; input: string; state: string }, [string, string | null, string | null]>(
-        `SELECT d.seq,i.input,d.state FROM assistant_delivery d JOIN assistant_inputs i
+      .query<{ seq: number; input: string; state: string; job:string }, [string, string | null, string | null]>(
+        `SELECT d.seq,i.input,d.state,d.job FROM ${allRoutes} d JOIN assistant_inputs i
        ON i.conversation=d.conversation AND i.seq=d.seq WHERE d.target=? AND (? IS NULL OR d.lane=?) ORDER BY d.seq`,
       )
       .all(turn, lane ?? null, lane ?? null)
@@ -37,7 +50,7 @@ export class Deliveries {
         return InputDelivery.parse({
           seq: row.seq,
           request_id: input.request_id,
-          route: input.route,
+          route: input.route ?? {kind:"research", job:row.job},
           state: row.state,
           text: input.message,
         });
@@ -48,7 +61,7 @@ export class Deliveries {
       .query<
         { seq: number; state: string },
         [string]
-      >("SELECT seq,state FROM assistant_delivery WHERE target=? ORDER BY seq")
+      >(`SELECT seq,state FROM ${allRoutes} WHERE target=? ORDER BY seq`)
       .all(turn);
   }
   // The transport can lose an acknowledgement. Never reclaim a sent command.
@@ -67,23 +80,23 @@ export class Deliveries {
     })();
   }
   move(turn: string, lane: Lane, seq: number, from: DeliveryState, to: DeliveryState) {
-    return (
+    return ["assistant_follow","assistant_delivery"].some(table =>
       this.db
-        .query("UPDATE assistant_delivery SET state=? WHERE target=? AND lane=? AND seq=? AND state=?")
+        .query(`UPDATE ${table} SET state=? WHERE target=? AND lane=? AND seq=? AND state=?`)
         .run(to, turn, lane, seq, from).changes === 1
     );
   }
   end(turn: string, lane: Lane, cancelled = false) {
-    this.db
+    for (const table of ["assistant_follow","assistant_delivery"]) this.db
       .query(
-        "UPDATE assistant_delivery SET state=CASE state WHEN 'sent' THEN 'unknown' ELSE ? END WHERE target=? AND lane=? AND state IN ('pending','sent')",
+        `UPDATE ${table} SET state=CASE state WHEN 'sent' THEN 'unknown' ELSE ? END WHERE target=? AND lane=? AND state IN ('pending','sent')`,
       )
       .run(cancelled ? "cancelled" : "next", turn, lane);
   }
   reconcile(status: (job: string) => "active" | "done" | "failed") {
     const rows = this.db
       .query<{ target: string; lane: Lane; job: string | null; status: string }, []>(
-        `SELECT DISTINCT d.target,d.lane,d.job,t.status FROM assistant_delivery d JOIN assistant_turns t ON t.id=d.target
+        `SELECT DISTINCT d.target,d.lane,d.job,t.status FROM ${allRoutes} d JOIN assistant_turns t ON t.id=d.target
        WHERE d.state IN ('pending','sent','blocked')`,
       )
       .all();

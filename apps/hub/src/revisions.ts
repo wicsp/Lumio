@@ -75,6 +75,8 @@ export function publicInput(
     message,
     turn,
     ids: [...new Set(ids)],
+    desk: input.focus?.scene?.desk,
+    draft: input.focus?.scene?.draft,
     page: input.focus?.primary?.id,
     excerpt: input.focus?.selection_text ?? input.focus?.scene?.viewport,
   };
@@ -131,7 +133,7 @@ export class Revisions {
       seq: row.seq,
       note: row.note,
       at: row.at,
-      group: row.batch,
+      group: origin.maintenance?.group ?? row.batch,
       original: !!row.original,
       can_undo: row.owner === identity.actor.id,
       actor: origin.actor,
@@ -197,7 +199,7 @@ export class Revisions {
         const actor = this.hub.actors().find((a) => a.id === row.owner && a.role === "human");
         if (!actor || this.decide(actor, { operation: "knowledge.update" }).result !== "allow") continue;
         const identity = { actor, label: "revision-recovery" };
-        await this.run(row, identity).catch(error => this.auditFailure(row, identity, error));
+        await this.run(row, identity).catch((error) => this.auditFailure(row, identity, error));
       }
     });
   }
@@ -223,6 +225,21 @@ export class Revisions {
         if (!source) denied();
         for (const id of source.ids)
           if ((await this.modules.resources.resolve(id, agent)).status !== "visible") denied();
+        if (origin.maintenance) {
+          if (
+            process.env.LUMIO_SHARED_WRITING === "0" ||
+            process.env.LUMIO_NOTE_MEMORY === "0" ||
+            this.decide(identity.actor, { operation: "assistant.memory.command" }).result !== "allow"
+          )
+            denied();
+          for (const id of origin.maintenance.sources) {
+            if (id.startsWith("amsg_")) {
+              const input = publicInput(this.modules, identity.actor.id, id) ?? denied();
+              for (const ref of input.ids)
+                if ((await this.modules.resources.resolve(ref, agent)).status !== "visible") denied();
+            } else if ((await this.modules.resources.resolve(id, agent)).status !== "visible") denied();
+          }
+        }
         for (const citation of origin.citations ?? []) {
           if (
             (await this.modules.resources.resolve(citation.id, { actor, label: "assistant-tools" })).status !==
@@ -391,6 +408,24 @@ export class Revisions {
         (input.op !== "resume" && rows.some((r) => r.fingerprint !== fingerprint))
       )
         conflict();
+      // A maintenance split has a creation receipt and a separate edit batch.
+      // Restore all existing files before trashing the new file. Never remove
+      // a new document after a conflict, or if it has since been edited.
+      const grouped = input.op === "undo" ? this.journal.maintenanceGroup(owner, input.group) : [];
+      const creation = grouped.find((r) => r.base === null);
+      if (creation) {
+        if (
+          creation.state !== "applied" ||
+          this.decide(identity.actor, { operation: "knowledge.delete" }).result !== "allow"
+        )
+          denied();
+        if (
+          !rows.length &&
+          grouped.length > 1 &&
+          revisionHash((await this.journal.read(creation.note)).raw) !== revisionHash(creation.target)
+        )
+          conflict();
+      }
       if (!rows.length) {
         if (process.env.LUMIO_VERSION_WRITES === "0") denied();
         const plans: {
@@ -425,7 +460,11 @@ export class Revisions {
           }
         } else if (input.op === "restore" || input.op === "undo") {
           const originals =
-            input.op === "restore" ? [this.journal.get(input.seq) ?? denied()] : this.journal.batch(owner, input.group);
+            input.op === "restore"
+              ? [this.journal.get(input.seq) ?? denied()]
+              : grouped.length
+                ? grouped.filter((r) => r !== creation || grouped.length === 1)
+                : this.journal.batch(owner, input.group);
           if (!originals.length) conflict();
           for (const row of originals) {
             if (
@@ -508,17 +547,31 @@ export class Revisions {
           this.auditFailure(row, identity, error);
           // Only reconcile a known plan. Never rerun the assistant, generate a new
           // append, or skip the unchanged-base and permission checks in run().
-          if (!writing || !(error instanceof CoreError) ||
-              !["INDEX_FAILED", "GIT_FAILED", "WRITE_FAILED"].includes(error.code) ||
-              error.cause instanceof HubError || this.modules.signal.aborted) throw error;
+          if (
+            !writing ||
+            !(error instanceof CoreError) ||
+            !["INDEX_FAILED", "GIT_FAILED", "WRITE_FAILED"].includes(error.code) ||
+            error.cause instanceof HubError ||
+            this.modules.signal.aborted
+          )
+            throw error;
           const pending = this.journal.get(row.seq);
           if (pending?.state !== "pending") throw error;
           await this.run(pending, identity);
         }
       }
+      const items = this.journal.batch(owner, group).map((r) => ({ note: r.note, state: r.state }));
+      if (creation && items.length && items.every((item) => item.state === "applied")) {
+        await this.modules.trash.deleteNoteLocked(
+          creation.note,
+          { request_id: group, expected_revision: revisionHash(creation.target) },
+          identity,
+        );
+        items.push({ note: creation.note, state: "trashed" });
+      }
       return RevisionResult.parse({
         group,
-        items: this.journal.batch(owner, group).map((r) => ({ note: r.note, state: r.state })),
+        items,
       });
     });
   }

@@ -359,7 +359,10 @@ export function createClient(options: { url: string; token?: string; language?: 
     explorationCommand(input: ExplorationCommand) { return request("/v2/explorations/commands", {}, Exploration, validate(ExplorationCommand, input)); },
     /** 主对话（ADR 0059，A1-3）：幂等，没有时由 Hub 创建。 */
     discussion(input: DiscussionQuery) { return request("/v2/assistant/discussion", {}, DiscussionPage, validate(DiscussionQuery,input)); },
-    mainInputs(input: MainInputCommand) { return request("/v2/assistant/inputs", {}, MainInputPage, validate(MainInputCommand, input)); },
+    mainInputs(input: MainInputCommand, resume = false) {
+      return request("/v2/assistant/inputs", {}, MainInputPage, validate(MainInputCommand, input),
+        undefined,undefined,resume ? {"X-Lumio-Resume":"1"} : undefined);
+    },
     assistantMain(request_id: string) { return request("/v2/assistant/main", {}, AssistantMain, validate(AssistantMainEnsure, { request_id })); },
     /** 纸面书桌状态（ADR 0103）：跨设备同步每张桌子摊开的主纸与当前书桌。 */
     supportsSharedInput(){return sharedInput},

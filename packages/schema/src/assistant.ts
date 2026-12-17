@@ -241,6 +241,12 @@ export type AssistantChatStopRequest = z.infer<typeof AssistantChatStopRequest>;
 /** ADR 0126. The source and the current reading scene are independent. */
 export const DiscussionTarget = z.strictObject({request_id:RequestId,role:z.enum(["user","assistant"])});
 export type DiscussionTarget = z.infer<typeof DiscussionTarget>;
+/** ADR 0131. A model routes the current original only. No text, authority or identity is supplied by it. */
+export const ResearchCoordinate = z.strictObject({
+  op: z.enum(["start", "follow", "stop"]),
+  jobs: z.array(idOf("job")).min(1).max(6).optional(),
+}).refine(({op,jobs})=>op==="start" ? !jobs : !!jobs);
+export type ResearchCoordinate = z.infer<typeof ResearchCoordinate>;
 export const ResearchOutput = z.strictObject({
   answer: z.string().trim().max(12000),
   basis: z.string().trim().max(2400),
@@ -295,7 +301,10 @@ export const DiscussionItem=z.strictObject({
   linked_desk:DiscussionQuery.shape.desk, presentation:z.enum(["stale","deferred"]).optional(),
 });
 export type DiscussionItem=z.infer<typeof DiscussionItem>;
-export const DiscussionPage=z.strictObject({work:z.array(WorkReply).max(40).optional(),updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
+export const Utterance=z.strictObject({
+  id:idOf("job"),job:idOf("job"),request_id:RequestId,created:Timestamp,content:z.string().trim().min(1).max(12000),
+});
+export const DiscussionPage=z.strictObject({utterances:z.array(Utterance).max(40).optional(),work:z.array(WorkReply).max(40).optional(),updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
 export type DiscussionPage=z.infer<typeof DiscussionPage>;
 
 export const AssistantChatRequest = z.strictObject({

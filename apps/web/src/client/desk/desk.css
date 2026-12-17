@@ -449,6 +449,7 @@
 .pd-disc-body .pd-markdown :is(img,table,pre) {max-width:100%;overflow:auto}
 .pd-disc-body details {font-size:12px;color:var(--pd-ink-2);cursor:pointer;margin-top:6px}
 .pd-disc-body article > details {text-align:right}
+.pd-disc-body .pd-run-details > :not(summary) {text-align:left}
 .pd-discussion .pd-disc-reply,.pd-discussion .pd-disc-origin {font-size:12px;color:var(--pd-accent);margin-top:7px}
 .pd-disc-origin {display:block;max-width:100%;overflow-wrap:anywhere}
 .pd-disc-empty {padding:28px 0;color:var(--pd-ink-2)}
