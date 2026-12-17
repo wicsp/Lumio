@@ -2,7 +2,7 @@ import { MainInputs } from "./main-inputs.ts";
 import { encodeContext } from "./context-snapshots.ts";
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { KnowledgeOriginal, ContextInspectorEntry, WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
+import { DiscussionPage, type DiscussionQuery, FocusSnapshot, KnowledgeOriginal, ContextInspectorEntry, WorkbenchReceipt, AssistantEvaluation, AssistantConversation, AssistantMessage, type AssistantMessagePage, AssistantTurn, AssistantToolCall, AssistantMemory, AssistantMemoryCommandResult, AssistantModelRequest, ResourceRef, TrashItem, Timestamp, idOf } from "@lumio/schema";
 import { ASSISTANT_FRAGMENT_MAX_ATTEMPTS, AssistantError, type AssistantFragment, type AssistantFragmentSource, type AssistantStore } from "@lumio/assistant";
 import { StorageError } from "./errors.ts";
 
@@ -53,6 +53,7 @@ export class SqliteAssistantStore implements AssistantStore {
       CREATE TABLE IF NOT EXISTS assistant_messages(id TEXT PRIMARY KEY,conversation TEXT NOT NULL REFERENCES assistant_conversations(id),
         turn TEXT REFERENCES assistant_turns(id),record TEXT NOT NULL CHECK(json_valid(record)));
       CREATE INDEX IF NOT EXISTS assistant_messages_conversation ON assistant_messages(conversation);
+      CREATE INDEX IF NOT EXISTS assistant_messages_turn ON assistant_messages(turn);
       CREATE TABLE IF NOT EXISTS assistant_message_anchors(
         message TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
         position INTEGER NOT NULL CHECK(position>=0),
@@ -183,6 +184,43 @@ export class SqliteAssistantStore implements AssistantStore {
   }
   messages(conversation: string): AssistantMessage[] {
     return this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_messages WHERE conversation=? ORDER BY rowid").all(conversation).map((row) => AssistantMessage.parse(JSON.parse(row.record)));
+  }
+  /** Owner-authenticated timeline. Never project model requests, tool bodies or private selections. */
+  discussion(owner:string, query:DiscussionQuery) {
+    const {conversation,before,desk,materials=[]}=query;
+    const boundary=before?this.db.query<{n:number},[string,string]>(
+      "SELECT rowid AS n FROM assistant_turns WHERE id=? AND conversation=?").get(before,conversation)?.n:undefined;
+    if(before&&!boundary) throw new AssistantError("INVALID",{key:"v2.invalid_assistant_request_parameters",args:[]});
+    const rows=this.db.query<{id:string;request:string;status:string;focus:string|null;reply:string|null;sent:string|null;linked:string|null;presentation:string|null},
+      [string,string,number,string|null,string|null,string|null,string,string]>(`
+      SELECT t.id, r.request, t.status,
+        (SELECT p.outcome FROM assistant_calls c JOIN assistant_presentations p ON p.tool=c.id
+          WHERE c.turn=t.id AND p.outcome IN ('stale','deferred') ORDER BY p.rowid DESC LIMIT 1) AS presentation,
+        json_extract(r.input,'$.focus') AS focus,
+        json_extract(r.input,'$.reply_to') AS reply,json_extract(i.input,'$.sent') AS sent,
+        (SELECT json_extract(c.record,'$.result.id') FROM assistant_calls c WHERE c.turn=t.id
+         AND c.status='succeeded' AND json_extract(c.record,'$.name')='topic__manage'
+         AND json_extract(c.record,'$.args.op')='open' ORDER BY c.rowid DESC LIMIT 1) AS linked
+      FROM assistant_turns t JOIN assistant_requests r ON r.turn=t.id AND r.owner=? AND r.request=json_extract(t.record,'$.request_id')
+      LEFT JOIN assistant_inputs i ON i.owner=r.owner AND i.request=r.request
+      WHERE t.conversation=? AND t.rowid<? AND
+        (? IS NULL OR json_extract(r.input,'$.focus.scene.desk')=? OR linked=?
+          OR json_extract(r.input,'$.focus.primary.id') IN (SELECT value FROM json_each(?))
+          OR json_extract(r.input,'$.focus.scene.right.id') IN (SELECT value FROM json_each(?)))
+      ORDER BY t.rowid DESC LIMIT 21`).all(owner,conversation,boundary??Number.MAX_SAFE_INTEGER,
+        desk??null,desk??null,desk??null,JSON.stringify(materials),JSON.stringify(materials));
+    const visible=(m:AssistantMessage)=>({id:m.id,content:m.content,created:m.created});
+    const items=rows.slice(0,20).reverse().flatMap(row=>{
+      const question=this.userMessage(conversation,row.id);
+      if(!question) return [];
+      const answer=this.answerForTurn(conversation,row.id);
+      const focus=row.focus && FocusSnapshot.safeParse(JSON.parse(row.focus)).data || undefined;
+      return [{turn:row.id,request_id:row.request,status:row.status,question:visible(question),
+        ...(answer?.content.trim() && {answer:visible(answer)}),desk:focus?.scene?.desk,
+        primary:focus?.primary,right:focus?.scene?.right,linked_desk:row.linked??undefined,presentation:row.presentation??undefined,
+        reply_to:row.reply?JSON.parse(row.reply):undefined,sent:row.sent??undefined}];
+    });
+    return DiscussionPage.parse({items,...(rows.length>20 && {before:rows[19]!.id})});
   }
   messagePage(conversation: string, limit: number, before?: string): AssistantMessagePage | undefined {
     const visible = "json_extract(record,'$.role') IN ('user','assistant')";

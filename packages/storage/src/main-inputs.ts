@@ -50,6 +50,14 @@ export class MainInputs {
       if (prior) {
         if (prior.input !== input) conflict();
       } else {
+        if (value.reply_to) {
+          const target=value.reply_to;
+          const pending=this.find(owner,target.request_id);
+          const ref=this.db.query("SELECT 1 FROM assistant_requests r JOIN assistant_turns t ON t.id=r.turn WHERE r.owner=? AND r.request=? AND t.conversation=? AND ( ?='user' OR EXISTS(SELECT 1 FROM assistant_messages m WHERE m.turn=t.id AND json_extract(m.record,'$.role')='assistant'))")
+            .get(owner,target.request_id,conversation,target.role);
+          if(!ref && !(target.role==="user" && pending && !pending.withdrawn && JSON.parse(pending.input).conversation===conversation))
+            throw new AssistantError("NOT_FOUND",{key:"index.conversation_not_found",args:[]});
+        }
         if (this.db.query("SELECT 1 FROM assistant_requests WHERE owner=? AND request=?").get(owner, cmd.request_id))
           conflict();
         this.db
@@ -116,6 +124,7 @@ export class MainInputs {
       ...(input.focus && { focus: input.focus }),
       keep_running: true,
       workbench_receipts: true,
+      ...(input.reply_to && {reply_to:input.reply_to}),
     });
     if (row.withdrawn || JSON.stringify(expected) !== raw) conflict();
     if (
