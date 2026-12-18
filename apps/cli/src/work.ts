@@ -9,7 +9,7 @@ import { ApiClientError, createClient } from "@lumio/api-client";
 import { HandoffPlan, WorkCommandRequest, idOf, type WorkCommandResult, type WorkTask, type WorkTaskDetail } from "@lumio/schema";
 import { hubCredentials } from "./config.ts";
 
-import { WORK_OPTIONS as options } from "./command-definitions.ts";
+import { COMMANDS, WORK_OPTIONS as options } from "./command-definitions.ts";
 
 const usage = () => msg("work.usage_lumio_task_new_list_show_update_edit_status_assign_comment_con");
 
@@ -26,7 +26,10 @@ function workClient() {
 
 export async function runWork(kind: "task" | "project", args: string[], log: (line: string) => void): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true, options });
-  const [action, reference, ...rest] = positionals;
+  const [verb, reference, ...rest] = positionals;
+  const path = [kind, verb, ...(verb === "plan" ? [reference] : [])].join(" ");
+  const command = COMMANDS.find(c => c.path === path || c.aliases?.includes(path));
+  const action = command?.path.split(" ")[1] ?? verb;
   const defaultTarget = values["default-target"];
   const defaultPlan = values["default-plan"];
   if (defaultPlan !== undefined) {
@@ -39,6 +42,8 @@ export async function runWork(kind: "task" | "project", args: string[], log: (li
   }
   if (kind === "task" && ["status", "assign", "ack"].includes(action)) throw new Error(msg("work.use_turn_commands"));
   if ((values.interactive !== undefined || values.connection !== undefined) && (kind !== "task" || action !== "continue" || (values.connection !== undefined && !values.interactive))) throw new Error(usage());
+  if (command && Object.keys(values).some(key => key !== "json" && !command.options?.includes(key)))
+    throw new Error(usage());
   const client = workClient();
   const emit = (value: unknown) => log(values.json ? JSON.stringify(value) : typeof value === "string" ? value : JSON.stringify(value, null, 2));
   const send = async (op: string, payload: Record<string, unknown>): Promise<WorkCommandResult> => client.workCommand(WorkCommandRequest.parse({

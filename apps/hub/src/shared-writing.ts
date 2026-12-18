@@ -308,7 +308,7 @@ export function writingTools(
         });
         const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
-        return { body: ["**" + label + "**", c.text, ...links].join("\n"), origin };
+        return { label: "**" + label + "**", body: ["**" + label + "**", c.text, ...links].join("\n"), origin };
       };
       if (inputSave.op === "create") {
         if (containsSensitiveText(inputSave.title)) denied();
@@ -343,12 +343,17 @@ export function writingTools(
         const rendered = render(c, note.path);
         origins.set(c.note, rendered.origin);
         if (c.replace && body.split(c.replace).length !== 2) conflict();
+        // Keep the existing attribution for an edit inside the same attributed paragraph.
+        const prefix = rendered.label + "\n";
+        const before = c.replace ? body.slice(0, body.indexOf(c.replace)) : "";
+        const paragraph = before.split("\n\n").at(-1)!;
+        const replacement = paragraph.startsWith(prefix) ? rendered.body.slice(prefix.length) : rendered.body;
         return {
           note: c.note,
           title: note.title,
           revision: c.revision,
           body: c.replace
-            ? body.replace(c.replace, () => rendered.body)
+            ? body.replace(c.replace, () => replacement)
             : body.trimEnd() + "\n\n" + rendered.body + "\n",
         };
       });

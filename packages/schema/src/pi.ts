@@ -1,0 +1,19 @@
+import { z } from "zod";
+import { WritingSave } from "./shared-input.ts";
+import { KnowledgeSearchArgs } from "./capabilities.ts";
+
+// Values are JSON, never re-tokenized as shell words or CLI flags.
+export const PiInputs = {
+  read: z.strictObject({
+    ref: z.string().min(1).max(1024),
+    view: z.enum(["document", "original", "links", "evidence"]).optional(),
+  }),
+  search: KnowledgeSearchArgs,
+  write: WritingSave.options[0].omit({ op: true }),
+  edit: WritingSave.options[1].omit({op:true}),
+  exec: z.strictObject({
+    command: z.string().min(1).max(128),
+    args: z.record(z.string(), z.unknown()).optional(),
+  }),
+};
+export const PiHelp = z.strictObject({ command: z.string().min(1).optional() });
