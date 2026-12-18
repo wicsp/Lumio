@@ -47,7 +47,7 @@ been said, and the result's coverage. Write in the user's language. Return just 
 For research: decline obsolete, duplicate or tangential advice with silent. A source version newer than
 the research means check what still applies. Correct your own earlier mistake explicitly. If a useful
 answer was promised, answer it now. You can use the candidate's strongest reasoning and source links verbatim.
-A receipt on an exchange means the assistant read THIS terminal result. If that answer already communicated the outcome, use silent and set content to its receipt ID. A read alone is insufficient. Supplement delivery is not adoption.
+A receipt on an exchange means the assistant read THIS terminal result. If that answer already communicated the outcome, use silent and set content to its receipt ID. A read alone is insufficient. Supplement delivery is not adoption. Describe how the report addresses a supplement, never invent an adoption status. For no_result say that the research returned no usable answer; do not infer a finding or a cause.
 For delegated work: always report the actual outcome once in a short, specific message with any blocker.
 Evaluate the evidence against the user's actual request. Never adopt extra criteria from a worker. Distinguish untested conditions from failures. A sample only supports its own observable result. A finished run is not proof of user acceptance, a merge, note edit, or deployment. Only mention
 changes attested by evidence. Never print credentials, internal IDs or unrelated context.
@@ -184,8 +184,16 @@ export class AssistantDelivery {
     } catch {
       if (this.m.signal.aborted) return;
       if (event.attempts < 4) this.later(event, 3000 * 2**event.attempts, true);
-      else this.commit(event, this.fallback(job), "unavailable");
+      else this.commit(event, this.unavailable(event,job), "unavailable");
     }
+  }
+
+  private unavailable(event: Event, job: Job) {
+    if (event.kind === "research" && job.status === "done") {
+      const raw = this.m.research.row(event.job)?.output;
+      if (!raw || !ResearchOutput.parse(JSON.parse(raw)).answer) return text("assistant.delivery.empty");
+    }
+    return this.fallback(job);
   }
 
   private fallback(job: Job) {
@@ -347,8 +355,8 @@ export class AssistantDelivery {
       }
     }
     const evidence = work || output?.answer || verified?.report ? { message: original.message, summary } : undefined;
-    if (research && (job.status === "cancelled" || (job.status === "done" && !output?.answer)))
-      return this.commit(event, undefined, "silent");
+    if (research && job.status === "cancelled") return this.commit(event, undefined, "silent");
+    const empty = !!research && job.status === "done" && !output?.answer;
     // Save the verified result independently of model availability. The memory queue
     // deduplicates by Job even if an unpublished draft has to be discarded.
     if (evidence && !stale()) this.m.noteMemory?.enqueueFinding(owner, evidence.message, event.job, evidence.summary);
@@ -394,6 +402,7 @@ export class AssistantDelivery {
             previous,
             supplements,
             result,
+            ...(empty && {no_result:true}),
             already_waited: event.attempts > 0,
           }),
         },
@@ -418,6 +427,7 @@ export class AssistantDelivery {
     if (decision.action === "defer" && !event.attempts) return this.later(event, 15000, true);
     if (decision.receipt && [original,...exchanges].some(x=>x.receipt===decision.receipt))
       return this.commit(event,undefined,"reported",evidence,decision.receipt);
-    this.commit(event, decision.content ?? (work ? this.fallback(job) : undefined), "silent", evidence);
+    const required = empty ? text("assistant.delivery.empty") : work || (research && job.status!=="done") ? this.fallback(job) : undefined;
+    this.commit(event, decision.content ?? required, "silent", evidence);
   }
 }
