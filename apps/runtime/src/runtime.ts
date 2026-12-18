@@ -113,8 +113,9 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
     if (!response.ok) throw new Error(msg("selftest.hub_request_failed"));
     return schema.parse(await response.json());
   }
+  const retries = new Map<string, { at: number; delay: number }>();
   async function deliver() {
-    const retries = new Map<string, { at: number; delay: number }>(), conflicts = new Set<string>();
+    const conflicts = new Set<string>();
     while (!signal.aborted) {
       await sudo.flush();
       let next = 60_000;
@@ -201,7 +202,13 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
           nextActivityRegistration = 0;
           registered = true;
           log(msg("runtime.runtime_registered"));
-          if (disconnected) log(msg("runtime.hub_connection_restored"));
+          if (disconnected) {
+            // The Hub is reachable again. Wake acknowledged outbox entries just like
+            // archives. A 409 stays in conflicts and must never be replayed.
+            retries.clear();
+            deliveries.notify();
+            log(msg("runtime.hub_connection_restored"));
+          }
           disconnected = false;
           archives.retryNow(); archiveWake.notify();
         } else {
