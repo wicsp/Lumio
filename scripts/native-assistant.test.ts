@@ -148,6 +148,7 @@ test("foreground coordinates independent research only on demand and can steer m
     let interrupt=false;
     spyOn(selected.model,"complete").mockImplementation(async input => {
       if(input.messages[0]?.content.startsWith("You are Lumio, the user")) {
+        if(JSON.parse(input.messages.at(-1)!.content).no_result) return {content:JSON.stringify({action:"silent"}),tool_calls:[]};
         synthesis=input.messages.at(-1)!.content;
         if(interrupt) {
           interrupt=false;
@@ -208,6 +209,7 @@ test("foreground coordinates independent research only on demand and can steer m
     await client.assistantChat(a);
     const first=(await updates())[0]!;
     const worker=await claim(first.job,true);
+    expect(worker.packet.system).toContain("For no useful contribution");
     const supplemental=async(kind:"research"|"after",message:string)=> (await client.mainInputs({
       request_id:crypto.randomUUID(),conversation,message,action:"accept",attachments:0,sent:new Date().toISOString(),
       reply_to:{request_id:a.request_id,role:"user"},route:{kind,job:first.job}
@@ -300,9 +302,14 @@ test("foreground coordinates independent research only on demand and can steer m
     const third=(await updates())[0]!;
     expect(third.mode).toBe("answer");
     const silent=await claim(third.job);
+    expect(silent.packet.system).toContain("Return a nonempty answer");
     expect((await silent.send(JSON.stringify({answer:"",basis:"",citations:[]}))).ok).toBe(true);
     expect((await silent.finish()).ok).toBe(true);
     expect((await updates())[0]?.state).toBe("silent");
+    for(let n=0;n<8;n++) await hub.modules.delivery.drain();
+    const emptyReport=hub.modules.delivery.recent(owner.id,conversation);
+    expect(emptyReport).toMatchObject([{job:third.job}]);
+    expect(emptyReport[0]?.content).toMatch(/without a usable answer|没有返回可用/);
     simple=true;
     await client.assistantChat(await accept("simple question"));
     expect(await updates()).toHaveLength(4);
@@ -369,7 +376,7 @@ test("foreground coordinates independent research only on demand and can steer m
     expect((await resumedWorker.finish()).ok).toBe(true);
     for(let n=0;n<15 && !synthesis;n++) await hub.modules.delivery.drain();
     expect(synthesis).toContain("private candidate");
-    expect(hub.modules.delivery.recent(owner.id,conversation)).toEqual([]);
+    expect(hub.modules.delivery.recent(owner.id,conversation)).toEqual(emptyReport);
     const extra=(await client.mainInputs({action:"list",conversation,pending:true,text:true})).items.find(r=>r.input?.message==="new qualification")!;
     simple=true;
     const extraInput=extra.input!;
@@ -378,7 +385,7 @@ test("foreground coordinates independent research only on demand and can steer m
     await hub.modules.delivery.drain();
     const published=(await client.discussion({conversation,research_only:true})).utterances!;
     expect(synthesis).toContain("new qualification");
-    expect(published).toMatchObject([{content:"Revised finding",request_id:add.request_id}]);
+    expect(published).toMatchObject([...emptyReport,{content:"Revised finding",request_id:add.request_id}]);
     expect(JSON.stringify(published)).not.toContain("private candidate");
     simple=false;
     routed=[resumedJob.job];
