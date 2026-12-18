@@ -254,7 +254,7 @@ export class AssistantDelivery {
         input_schema:FindingLookup.toJSONSchema({io:"input"})},
       effect:"read",
       execute:async (raw,ctx)=>{
-        const input=FindingLookup.safeParse(raw), unavailable={unavailable:true};
+        const input=FindingLookup.safeParse(raw), unavailable={unavailable:true,reason:"No visible result for this job in the current conversation and assistant binding."};
         if(!input.success || ctx.owner!==owner || !this.m.assistantMain.isMain(owner,conversation)) return unavailable;
         const row=this.db.query<Event,[string,string,string]>(
           "SELECT a.*,c.owner,t.conversation FROM assistant_findings a JOIN assistant_turns t ON t.id=a.turn JOIN assistant_conversations c ON c.id=t.conversation WHERE a.job=? AND c.owner=? AND c.id=?"

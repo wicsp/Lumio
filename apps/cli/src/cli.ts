@@ -111,11 +111,7 @@ async function executeCli(args: string[], options: CliOptions): Promise<number> 
   if (args[0] === "job") return runJobs(args.slice(1), log);
   if (args[0] === "attention") return runAttention(args.slice(1), log);
   if (args[0] === "plan-template") return runPlanTemplates(args.slice(1), log);
-  if (args[0] === "task") {
-    const taskArgs = args.slice(1);
-    if (taskArgs[0] === "dispatch") taskArgs[0] = "continue";
-    return runWork("task", taskArgs, log);
-  }
+  if (args[0] === "task") return runWork("task", args.slice(1), log);
   if (args[0] === "project" && args[1] === "operation") return runProjectOperation(args.slice(2), log);
   if (args[0] === "project") return (await runWork("project", args.slice(1), log))!;
   if (args[0] === "ai-note") return runAiNote(args.slice(1), log);

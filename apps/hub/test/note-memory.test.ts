@@ -1,6 +1,6 @@
 import { CoreError } from "@lumio/foundation";
 import { WorkCommandResult, RetentionInventory, DeskState, DeskBrief, TopicCommand } from "@lumio/schema";
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { writeOriginal, backupBusiness, restoreBusiness, VersionStore } from "@lumio/storage";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -1115,4 +1115,59 @@ test("a newer correction preempts failed idle planning and owns its evidence", a
     await f.drain();
     expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events ORDER BY seq DESC LIMIT 1").get()).toEqual({ state: "done" });
   } finally { await f.close(); }
+});
+
+test("Pi binding survives restart, rejects stale edits, and only labels a contribution once", async () => {
+  const f = await fixture();
+  try {
+    const owner = f.actor.id;
+    const ai = f.hub.modules.ai;
+    const connection = ai.connection(owner, {
+      name: "Fixture", kind: "openai-compatible", host: "hub", base_url: "https://fixture.example/v1",
+    });
+    const profile = ai.profile(owner, { name:"Fast", connection:connection.id, engine:"lumio", model:"fast" });
+    const update = { profile:profile.id, request_id:randomUUID(), expected_revision:0, tool_protocol:"pi" };
+    const binding = await f.hub.modules.native.setForeground(owner, update);
+    expect(binding.tool_protocol).toBe("pi");
+    await f.restart();
+    const { native, ai: current } = f.hub.modules;
+    expect(native.foreground(owner).tool_protocol).toBe("pi");
+    expect(await native.setForeground(owner, update)).toEqual(binding);
+    const selected = current.model(owner,profile.id);
+    spyOn(current,"model").mockReturnValue(selected);
+    const plan: (() => Promise<Calls>)[] = [];
+    const seen: string[][] = [];
+    spyOn(selected.model,"complete").mockImplementation(async request => {
+      if (!request.tools.length || !plan.length) return {content:"done",tool_calls:[]};
+      seen.push(request.tools.map(t => t.name));
+      return {content:"", tool_calls:(await plan.shift()!()).map(call => ({...call,id:randomUUID()}))};
+    });
+    const read = async () => [{name:"read",args:{ref:id}}];
+    const change = (revision: string, replace?: string) => [{
+      name:"edit", args:{changes:[{note:id, revision, kind:"decision", text:replace ? (replace === "1" ? "2" : "a = b + 1") : "initial", replace}]},
+    }];
+    plan.push(read, async () => {
+      const revision = (await f.doc(id)).revision;
+      await f.edit(id,"external change");
+      return change(revision);
+    });
+    await f.chat("First attempt");
+    expect(seen[0]).toEqual(["read","search","write","edit","exec"]);
+    expect((await f.doc(id)).document.body.trim()).toBe("external change");
+    for (const replace of [undefined,"initial","1"]) {
+      plan.push(read, async () => change((await f.doc(id)).revision, replace));
+      await f.chat("Update formula");
+    }
+    const body = (await f.doc(id)).document.body;
+    expect(body).toContain("external change");
+    expect(body).toContain("a = b + 2");
+    expect(body).not.toContain("a = b + 1");
+    expect(body.match(/Decision|决定/g)).toHaveLength(1);
+    const off = await native.setForeground(owner, {
+      profile:profile.id, request_id:randomUUID(), expected_revision:binding.revision,
+    });
+    expect(off.tool_protocol).toBeUndefined();
+  } finally {
+    await f.close();
+  }
 });

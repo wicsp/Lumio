@@ -59,12 +59,14 @@ export const AssistantDefaultBindingUpdate = z.strictObject({
 /** ADR 0120: independent from assistant.default, including after clearing. */
 const ParallelRole = z.strictObject({ tools:z.literal(true).optional(), profile: idOf("aip"), mode: z.enum(["observe","answer"]) });
 export const ForegroundBinding = z.strictObject({
+    tool_protocol:z.literal("pi").optional(),
     parallel: ParallelRole.extend({ runtime: z.string(), model: z.string() }).optional(),
     profile: idOf("aip").nullable(), revision: z.number().int().nonnegative(),
     effective: idOf("aip").optional(), session: idOf("ais").optional(),
     state: z.enum(["default", "ready", "offline", "unavailable", "unknown", "running"]),
 });
 export const ForegroundUpdate = z.strictObject({
+    tool_protocol:z.literal("pi").optional(),
     parallel: ParallelRole.optional(),
     request_id: RequestId, profile: idOf("aip").nullable(), expected_revision: z.number().int().nonnegative(),
 });

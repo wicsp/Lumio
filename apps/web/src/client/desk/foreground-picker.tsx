@@ -50,11 +50,11 @@ export function ForegroundPicker({ session }: { session: Session }) {
   const active = profiles.find(p => p.id === binding.effective);
   const host = (id: string) => config.connections.find(c => c.id === id)?.host ?? "—";
   const status = { default: "沿用默认", ready: "就绪", offline: "离线", unavailable: "需要重新检查", unknown: "结果待核实", running: "运行中" };
-  const save = async (id: string, parallel?: import('@lumio/schema').ForegroundUpdate['parallel']) => {
+  const save = async (id: string, parallel?: import('@lumio/schema').ForegroundUpdate['parallel'], pi=binding.tool_protocol==='pi') => {
     setPending(true);
     setError("");
     try {
-      const next = await client.setForeground({ request_id: newRequestId("foreground"), parallel, profile: id || null, expected_revision: binding.revision });
+      const next = await client.setForeground({ request_id: newRequestId("foreground"), parallel, tool_protocol:id && pi ? "pi" : undefined, profile: id || null, expected_revision: binding.revision });
       setData({ config, binding: next });
     } catch (cause) {
       setError(errorText(cause));
@@ -78,6 +78,13 @@ export function ForegroundPicker({ session }: { session: Session }) {
     <p className="text-[11px] text-[var(--pd-ink-3)]">{zh
       ? "仅影响主对话。选择 Codex 后，聊天和相关资料会经所选设备发送给 OpenAI。"
       : "Main chat only. Codex sends chat and relevant context to OpenAI via the selected device."}</p>
+    {binding.profile && <label className="flex items-center gap-2">
+      <input type="checkbox" checked={binding.tool_protocol==="pi"} disabled={pending || binding.state==="running" || binding.state==="unknown"}
+        onChange={e=>void save(binding.profile!,binding.parallel && {
+          profile:binding.parallel.profile, mode:binding.parallel.mode, tools:binding.parallel.tools,
+        },e.target.checked)}/>
+      {zh ? "Pi 五工具（试用）" : "Pi tools (preview)"}
+    </label>}
     <ParallelPicker key={binding.revision} config={config} binding={binding} save={save} pending={pending}/>
     {binding.session && binding.state === "unknown" && <ForegroundReview session={session} id={binding.session}
       refresh={() => { void client.foreground().then(binding => setData({ config, binding })).catch(cause => setError(errorText(cause))); }} />}

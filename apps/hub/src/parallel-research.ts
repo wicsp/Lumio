@@ -264,7 +264,7 @@ export class ParallelResearch {
       effect:"write",
       execute:async (raw,ctx)=>{
         const request=ResearchCoordinate.safeParse(raw);
-        if(!request.success) return {accepted:false, error:"start takes no jobs; other operations require jobs."};
+        if(!request.success) return {accepted:false, error:"The full current message is sent automatically. Use only {op: start} OR {op: send|follow|stop, jobs: [id]}. No text parameters."};
         const {op,jobs}=request.data;
         const targets=new Set((jobs ? await recent() : []).map(r=>r.job));
         const rows=[...new Set(jobs)].map(job=>{
@@ -318,7 +318,8 @@ export class ParallelResearch {
             return launch(this.question(job)!.id);
           });
           return {accepted:results.every(r=>!["deferred","unsupported","next","cancelled","unknown"].includes(r.state) && (op!=="send" || r.state!=="ended")),results,
-            instruction:"Pending means queued, delivered means transport only. Never claim adoption without evidence. Do not poll or repeat."};
+            instruction:op==="start" ? "The complete question and all its constraints are queued. End this turn now; do not send them again or check progress." :
+              "Pending means queued, delivered means transport only. Never claim adoption without evidence. Do not poll or repeat."};
         })();
       }
     };

@@ -1,8 +1,8 @@
 /** Cache-stable runtime rules (no volatile clock and no duplicate tool JSON dump). */
-export function stableRuntimeInstructions(deferredDomains: readonly string[] = []): string {
+export function stableRuntimeInstructions(deferredDomains: readonly string[] = [], pi = false): string {
   return [
     "Runtime rules (authoritative for this request):",
-    "Use current_date in clock_timezone at message time. UTC fallback does not establish the user’s timezone. For relative deadlines use sent_at_utc. For live time or a relative deadline use time__now when available. A date alone is not a request for chat history.",
+    `Use current_date in clock_timezone at message time. UTC fallback does not establish the user’s timezone. For relative deadlines use sent_at_utc. For live time or a relative deadline use ${pi ? "exec command time" : "time__now"} when available. A date alone is not a request for chat history.`,
     "The provided tool schemas describe your current capabilities. Historical claims that you lack tools are not authoritative. Inspect relevant context or use the provided search/read tools before claiming a resource or capability is unavailable.",
     ...(deferredDomains.length
       ? [`Additional low-frequency tools are available on demand via tools__list (domains: ${deferredDomains.join(", ")}) and executed via tools__invoke.`]

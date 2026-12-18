@@ -25,7 +25,7 @@ import {
 } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import type { SqliteAIStore } from "@lumio/storage";
-import { AssistantError, foregroundSpecs, ToolInputError, type ForegroundContext, type AssistantContext } from "@lumio/assistant";
+import { AssistantError, foregroundSpecs, piSpecs, ToolInputError, type ForegroundContext, type AssistantContext } from "@lumio/assistant";
 import type { AssistantService } from "@lumio/assistant";
 import type { SqliteAssistantStore } from "@lumio/storage";
 import type { AIConfigurationService } from "./ai-config.ts";
@@ -122,6 +122,7 @@ export class NativeAssistant {
     private config: HubConfig,
     usageOptions: { fetch?: typeof fetch; now?: () => Date } = {},
   ) {
+    this.ai.db.exec("CREATE TABLE IF NOT EXISTS assistant_pi(owner TEXT PRIMARY KEY, revision INTEGER NOT NULL)");
     this.usage = new AIUsage(ai, hub, {
       state: runtime => {
         const link = this.sockets.get(runtime);
@@ -547,6 +548,9 @@ export class NativeAssistant {
   private hubUrl() {
     return `http://${this.config.hostname.includes(":") ? `[${this.config.hostname}]` : this.config.hostname}:${this.config.port}`;
   }
+  private pi(owner:string,revision:number) {
+    return !!this.ai.db.query("SELECT 1 FROM assistant_pi WHERE owner=? AND revision=?").get(owner,revision);
+  }
   private selection(owner: string) {
     return this.ai.db.query<{profile: string | null; session: string | null; revision: number}, [string]>(
       "SELECT profile,session,revision FROM assistant_foreground WHERE owner=?"
@@ -587,7 +591,7 @@ export class NativeAssistant {
       !s || s.owner !== owner || s.profile.id !== profile ? "unavailable" :
       s.quarantined ? "unknown" : !this.online(s.runtime) ? "offline" :
       this.active.has(s.id) ? "running" : this.sessionView(s).view.state === "ready" ? "ready" : "unavailable";
-    return ForegroundBinding.parse({ profile, revision, parallel:this.modules.research.role(owner,revision), session: session ?? undefined, effective: profile, state });
+    return ForegroundBinding.parse({ profile, revision, tool_protocol:this.pi(owner,revision)?"pi":undefined, parallel:this.modules.research.role(owner,revision), session: session ?? undefined, effective: profile, state });
   }
 
   readingSession(owner: string, pinned?: string) {
@@ -637,10 +641,10 @@ export class NativeAssistant {
     if (!row.profile) return;
     const { profile } = this.modules.ai.get(owner, row.profile);
     if (profile.engine === "lumio" && !row.session) {
-      return { profile: row.profile, routing: this.modules.research.coordinator(owner, turn, row.revision) };
+      return { profile: row.profile, pi:this.pi(owner,row.revision), routing: this.modules.research.coordinator(owner, turn, row.revision) };
     }
     if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
-    return { profile: row.profile, session: row.session, routing: this.modules.research.coordinator(owner, turn, row.revision) };
+    return { profile: row.profile, pi:this.pi(owner,row.revision), session: row.session, routing: this.modules.research.coordinator(owner, turn, row.revision) };
   }
 
   private retireSegment(id: string) {
@@ -686,6 +690,9 @@ export class NativeAssistant {
           !this.modules.assistantMain.isMain(owner, conversation) ||
           this.modules.assistantStore.turns(conversation).some(t => t.status === "running"))
         throw problem("ai.conflict", "CONFLICT");
+      if(this.pi(owner,input.expected_revision)!==(input.tool_protocol==="pi") &&
+          this.ai.db.query("SELECT 1 FROM assistant_findings f JOIN assistant_turns t ON t.id=f.turn WHERE t.conversation=? AND f.outcome IS NULL LIMIT 1").get(conversation))
+        throw problem("ai.conflict","CONFLICT");
       if (this.ai.sessions(owner).some(s => s.conversation === conversation && s.quarantined))
         throw problem("native.unknown", "CONFLICT");
     };
@@ -693,11 +700,12 @@ export class NativeAssistant {
     const previous = this.selection(owner);
     const selected = input.profile && this.modules.ai.get(owner, input.profile);
     if(input.parallel && (!selected || !["lumio","codex"].includes(selected.profile.engine))) throw problem("ai.engine_mismatch");
+    if(input.tool_protocol && !selected) throw problem("ai.engine_mismatch");
     const pin=input.parallel && await this.prepareResearch(owner,input.parallel);
     let segment: NativeSession | undefined;
     try {
       if (selected && selected.profile.engine === "codex") {
-        segment = await this.create(owner, { request_id: randomUUID(), profile: input.profile }, { attach: conversation, research: !!pin });
+        segment = await this.create(owner, { request_id: randomUUID(), profile: input.profile }, { attach: conversation, research: !!pin, pi:input.tool_protocol==="pi" });
         segment = await this.waitReady(owner, segment.id);
       } else if (selected && (selected.profile.engine !== "lumio" || selected.connection.host !== "hub" || !selected.connection.base_url))
         throw problem("ai.engine_mismatch");
@@ -708,6 +716,8 @@ export class NativeAssistant {
           throw problem("ai.conflict", "CONFLICT");
         this.ai.db.query("INSERT OR REPLACE INTO assistant_foreground(owner,profile,revision,session) VALUES (?,?,?,?)")
           .run(owner, input.profile, previous.revision + 1, segment?.id ?? null);
+        this.ai.db.query("DELETE FROM assistant_pi WHERE owner=?").run(owner);
+        if(input.tool_protocol==="pi") this.ai.db.query("INSERT INTO assistant_pi VALUES (?,?)").run(owner,previous.revision+1);
         if(pin && !this.validResearch(owner,pin)) throw problem("ai.conflict","CONFLICT");
         this.modules.research.bind(owner,conversation,previous.revision+1,pin);
         const binding = this.foreground(owner);
@@ -735,7 +745,7 @@ export class NativeAssistant {
     return this.waitReady(s.owner, s.id);
   }
 
-  async create(owner: string, raw: unknown, options: { main?: boolean; attach?: string; research?:boolean } = {}) {
+  async create(owner: string, raw: unknown, options: { main?: boolean; attach?: string; research?:boolean; pi?:boolean } = {}) {
     const input = NativeCreate.parse(raw),
       fingerprint = JSON.stringify(options.main ? { input, main: true } : input);
     const receipt = this.ai.receipt(owner, input.request_id, fingerprint);
@@ -748,7 +758,7 @@ export class NativeAssistant {
     const runtime = this.hub.runtimes(new Date()).find((r) => r.registration.name === connection.host);
     if (!runtime || !this.online(runtime.actor)) throw problem("native.runtime_offline", "CONFLICT");
     if (this.ai.sessions(owner).some((s) => s.quarantined)) throw problem("native.unknown", "CONFLICT");
-    if (options.attach && (!this.sockets.get(runtime.actor)?.foreground ||
+    if (options.attach && ((options.pi && !this.sockets.get(runtime.actor)?.v2) || !this.sockets.get(runtime.actor)?.foreground ||
         !this.sockets.get(runtime.actor)?.connectionAuth || !this.modules.assistantMain.isMain(owner, options.attach)))
       throw problem("native.rebuild_required", "CONFLICT");
     const connectionView = this.sockets.get(runtime.actor)?.connectionAuth ? await this.authCommand(connection, "status") : undefined;
@@ -757,7 +767,7 @@ export class NativeAssistant {
     const time = new Date().toISOString(),
       id = newId("ais", new Date(), randomBytes),
       conversation = options.attach ?? newId("conv", new Date(), randomBytes),
-      capabilities = options.attach ? foregroundSpecs(options.research).map(t => t.name) : [
+      capabilities = options.attach ? (options.pi ? piSpecs : foregroundSpecs(options.research)).map(t => t.name) : [
         ...CAPABILITIES.map((c) => toolName(c.name)),
         ...(options.main ? workbenchToolSpecs.map(spec => spec.name) : []),
       ];
@@ -1153,7 +1163,7 @@ export class NativeAssistant {
     if (id[2] === "tools" && request.method === "GET")
       return Response.json({
         tools: [
-          ...(segment ? foregroundSpecs(s.capabilities.includes("research__coordinate")).map(spec => ({ name: spec.name, description: spec.description, inputSchema: spec.input_schema })) : []),
+          ...(segment ? (piSpecs.every(spec=>s.capabilities.includes(spec.name)) ? piSpecs : foregroundSpecs(s.capabilities.includes("research__coordinate"))).map(spec => ({ name: spec.name, description: spec.description, inputSchema: spec.input_schema })) : []),
           ...defs.map((c) => ({
             name: toolName(c.name),
             description: assistantToolDescription(c),
@@ -1171,11 +1181,12 @@ export class NativeAssistant {
     if (segment && (!foreground || !s.capabilities.includes(input.tool) || active?.stopping || active?.signal.aborted ||
         this.selection(s.owner).session !== s.id || this.ai.token(s.id)?.token_hash !== meta.token_hash))
       throw problem("native.forbidden", "FORBIDDEN");
+    const compiled = foreground?.resolve?.(input.tool,input.args);
     const invocation = input.tool === "tools__invoke";
-    const args = invocation ? input.args.args ?? {} : input.args;
+    const args = compiled ? compiled.args : invocation ? input.args.args ?? {} : input.args;
     if (!args || typeof args !== "object" || Array.isArray(args)) throw problem("ai.invalid");
     const tool = foreground?.tools.find(t => t.spec.name !== "tools__invoke" &&
-      t.spec.name === (invocation ? input.args.name : input.tool));
+      t.spec.name === (compiled?.name ?? (invocation ? input.args.name : input.tool)));
     const name = tool?.spec.name ?? def?.name ?? action?.name;
     const write = tool?.effect === "write" || def?.kind === "write";
     if (

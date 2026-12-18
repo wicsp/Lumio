@@ -357,6 +357,8 @@ export const CONTRACTS = {
   "exploration-command": ExplorationCommand,
   "decision-gate-binding": DecisionGateBinding,
   "decision-gate-binding-update": DecisionGateBindingUpdate,
+  "pi-read": PiInputs.read, "pi-search": PiInputs.search, "pi-write": PiInputs.write,
+  "pi-edit": PiInputs.edit, "pi-exec": PiInputs.exec, "pi-help": PiHelp,
   "foreground-binding": ForegroundBinding, "foreground-update": ForegroundUpdate,
   "assistant-default-binding": AssistantDefaultBinding,
   "assistant-default-binding-update": AssistantDefaultBindingUpdate,
@@ -386,3 +388,7 @@ export * from "./workbench.ts";
 export * from "./glance.ts";
 
 export * from "./image-hosting.ts";
+
+export * from "./commands.ts";
+import { PiHelp, PiInputs } from "./pi.ts";
+export * from "./pi.ts";

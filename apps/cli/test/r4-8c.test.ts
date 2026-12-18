@@ -66,6 +66,15 @@ test("task new and update send every execution field; continue sends its comment
     for (const args of [["task", "new", "Synthetic", ...flags], ["task", "update", id, "--revision", "1", ...flags], ["task", "continue", id, "--to", "codex@synthetic", "--comment", "Synthetic answer", "--revision", "1", "--request-id", "synthetic-continue-request"]]) {
       const r = await cli([...args, "--json"], "en", server.url.origin); expect(r.code, r.stdout + r.stderr).toBe(0);
     }
+    const title = "a = b with spaces";
+    const create = await cli(["task", "create", title, "--description=a = b", "--json"], "en", server.url.origin);
+    expect(create.code).toBe(0);
+    expect(requests[3]!.operation.args).toMatchObject({title,description:"a = b"});
+    for (const option of ["--query=ignored", "--unknown=x"]) {
+      const invalid = await cli(["task", "new", title, option], "en", server.url.origin);
+      expect(invalid.code).not.toBe(0);
+    }
+    expect(requests).toHaveLength(4);
     expect(requests[0]!.operation.args).toMatchObject({ workdir: "/synthetic/task", model: "synthetic-model", gpus: [0, 2], timeout_minutes: 30 });
     expect(requests[1]!.operation.args).toMatchObject({ expected_revision: 1, patch: { workdir: "/synthetic/task", model: "synthetic-model", gpus: [0, 2], timeout_minutes: 30 } });
     expect(requests[2]!.operation.args).toMatchObject({ task: id, to: "codex@synthetic", comment: "Synthetic answer", expected_revision: 1 });
