@@ -242,8 +242,9 @@ export type AssistantChatStopRequest = z.infer<typeof AssistantChatStopRequest>;
 export const DiscussionTarget = z.strictObject({request_id:RequestId,role:z.enum(["user","assistant"])});
 export type DiscussionTarget = z.infer<typeof DiscussionTarget>;
 /** ADR 0131. A model routes the current original only. No text, authority or identity is supplied by it. */
+export const FindingLookup = z.strictObject({job:idOf("job")});
 export const ResearchCoordinate = z.strictObject({
-  op: z.enum(["start", "follow", "stop"]),
+  op: z.enum(["start", "send", "follow", "stop"]),
   jobs: z.array(idOf("job")).min(1).max(6).optional(),
 }).refine(({op,jobs})=>op==="start" ? !jobs : !!jobs);
 export type ResearchCoordinate = z.infer<typeof ResearchCoordinate>;

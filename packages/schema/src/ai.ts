@@ -83,7 +83,7 @@ export const NativeApproval = z.strictObject({ id: z.string().min(1).max(180), i
     questions: z.array(z.strictObject({ id: z.string(), header: z.string(), question: z.string(), options: z.array(z.strictObject({ label: z.string(), description: z.string() })).optional() })).optional() });
 export const NativeRuntimeView = z.strictObject({ state: NativeState, instance: z.string().optional(), thread: z.string().optional(), version: z.string().optional(), account: z.string().optional(),
     stopped: z.boolean().optional(), models: z.array(AIModel).default([]), model: z.string().optional(), default_model: z.string().optional(), effort: z.string().optional(), login_url: z.string().url().refine(value=>{const u=new URL(value);return u.protocol==="https:"&&["auth.openai.com","chatgpt.com"].includes(u.hostname)&&!u.username&&!u.password;},"Official login URL required").optional(), login_code: z.string().optional(), approval: NativeApproval.optional(), error: z.string().max(1000).optional(), usage: z.record(z.string(), z.number()).optional() });
-export const NativeSession = z.strictObject({ id: idOf("ais"), conversation: idOf("conv"), owner: idOf("act"), runtime: idOf("act"), profile: AIProfile, connection: AIConnection, binding: AIUsageBinding,
+export const NativeSession = z.strictObject({ foreground_version: z.literal(2).optional(), id: idOf("ais"), conversation: idOf("conv"), owner: idOf("act"), runtime: idOf("act"), profile: AIProfile, connection: AIConnection, binding: AIUsageBinding,
     connection_auth: NativeAccountBinding.optional(), view: NativeRuntimeView, sequence: z.number().int().nonnegative(), created: Timestamp, updated: Timestamp, quarantined: z.boolean(), context_revision: z.string(), capabilities: z.array(z.string()) });
 export const NativeCreate = z.strictObject({ request_id: RequestId, profile: idOf("aip"), title: z.string().trim().min(1).max(100).optional() });
 export const NativeAction = z.discriminatedUnion("action", [
@@ -108,7 +108,12 @@ export const NativeSteering = z.strictObject({
   ack:z.strictObject({seq:z.number().int().positive(),status:z.enum(["delivered","rejected","unknown"])}).optional(),
 });
 export type NativeSteering=z.infer<typeof NativeSteering>;
+export function isForegroundSession(session: Pick<NativeSession, "foreground_version" | "capabilities">) {
+    return session.foreground_version === 2 || session.capabilities.includes("skill__load");
+}
 export const NativeRuntimeCommand = z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("synthesize"), command: z.string().uuid(), owner: idOf("act"), connection: idOf("aic"),
+        binding: NativeAccountBinding, model: z.string().min(1).max(256), system: z.string().max(4000), input: z.string().max(96000) }),
     z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
         generation: z.string().uuid(), account: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
     z.strictObject({ type: z.literal("claude_usage"), command: z.string().uuid(), connection: idOf("aic"),
@@ -121,7 +126,8 @@ export const NativeRuntimeCommand = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("ack"), session: idOf("ais"), sequence: z.number().int().nonnegative() })
 ]);
 export const NativeRuntimeMessage = z.discriminatedUnion("type", [
-    z.strictObject({ type: z.literal("hello"), protocol: z.literal(1), instance: z.string(), version: z.string(), isolation: z.enum(["macos-seatbelt", "unsupported"]), foreground: z.literal(true).optional(), connection_auth: z.literal(true).optional(), connection_usage: z.literal(true).optional(), antigravity_usage: z.literal(true).optional(), claude_usage: z.literal(true).optional() }),
+    z.strictObject({ type: z.literal("synthesis"), command: z.string().uuid(), content: z.string().max(32000).nullable() }),
+    z.strictObject({ type: z.literal("hello"), protocol: z.literal(1), instance: z.string(), version: z.string(), isolation: z.enum(["macos-seatbelt", "unsupported"]), foreground: z.literal(true).optional(), foreground_version: z.literal(2).optional(), connection_auth: z.literal(true).optional(), connection_usage: z.literal(true).optional(), antigravity_usage: z.literal(true).optional(), claude_usage: z.literal(true).optional() }),
     z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
         generation: z.string().uuid(), result: AntigravityResult }),
     z.strictObject({ type: z.literal("claude_usage"), command: z.string().uuid(), connection: idOf("aic"),

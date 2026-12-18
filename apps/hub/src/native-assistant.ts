@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from "node:crypt
 import {
   AIConfiguration,
   ForegroundBinding, ForegroundUpdate,
-  NativeCreate,
+  NativeCreate, isForegroundSession,
   NativeAction,
   NativeSession,
   NativeRuntimeMessage,
@@ -89,11 +89,13 @@ export class NativeAssistant {
       isolation?: string;
       connectionAuth?: boolean;
       foreground?: boolean;
+      v2?: boolean;
       connectionUsage?: boolean;
       claudeUsage?: boolean;
       antigravityUsage?: boolean;
     }
   >();
+  private synthesis = new Map<string, {runtime:string; finish:(content:string|null)=>void}>();
   private active = new Map<string, Active>();
   private authViews = new Map<string, { runtime: string; view: NativeConnectionView }>();
   private authPending = new Map<string, { command: AuthCommand; runtime: string; finish: (view: NativeConnectionView) => void }>();
@@ -198,7 +200,7 @@ export class NativeAssistant {
     const current = this.authViews.get(s.connection.id);
     if (this.authChanges.has(s.connection.id) || (current?.runtime === s.runtime && current.view.state !== "ready"))
       throw problem("native.connection_sign_in", "CONFLICT");
-    if (current?.runtime === s.runtime && (current.view.binding?.account !== s.connection_auth.account || (s.capabilities.includes("skill__load") && current.view.binding.generation !== s.connection_auth.generation)))
+    if (current?.runtime === s.runtime && (current.view.binding?.account !== s.connection_auth.account || (isForegroundSession(s) && current.view.binding.generation !== s.connection_auth.generation)))
       throw problem("native.account_changed", "CONFLICT");
   }
   private sessionView(s: NativeSession): NativeSession {
@@ -346,17 +348,19 @@ export class NativeAssistant {
     });
     return new Response(stream, {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Lumio-Native-Channel": id,
-        "X-Lumio-Steering":"1","X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
+        "X-Lumio-Foreground-Version":"2", "X-Lumio-Steering":"1","X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
     });
   }
   channelOpen(ws: Socket) {
     const old = this.sockets.get(ws.data.runtime);
+    if (old) for (const pending of this.synthesis.values()) if(pending.runtime===ws.data.runtime) pending.finish(null);
     old?.ws.close(1008, "Superseded");
     this.sockets.set(ws.data.runtime, { ws, ready: false });
   }
   channelClose(ws: Socket) {
     if (this.sockets.get(ws.data.runtime)?.ws !== ws) return;
     this.sockets.delete(ws.data.runtime);
+    for (const pending of this.synthesis.values()) if (pending.runtime === ws.data.runtime) pending.finish(null);
     for (const pending of this.authPending.values()) if (pending.runtime === ws.data.runtime) pending.finish(offline());
     for (const pending of this.usagePending.values()) if (pending.runtime === ws.data.runtime) pending.finish({ status: "offline" });
     for (const pending of this.claudePending.values()) if (pending.runtime === ws.data.runtime) pending.finish({ status: "offline" });
@@ -404,6 +408,7 @@ export class NativeAssistant {
       link.isolation = m.isolation;
       link.connectionAuth = m.connection_auth;
       link.foreground = m.foreground;
+      link.v2 = !!(m.connection_auth && m.foreground && m.foreground_version === 2);
       link.connectionUsage = m.connection_auth && m.connection_usage;
       link.claudeUsage = m.claude_usage;
       link.antigravityUsage = m.antigravity_usage;
@@ -426,6 +431,11 @@ export class NativeAssistant {
       const pending = this.claudePending.get(m.command);
       if (link.claudeUsage && pending?.runtime === ws.data.runtime && pending.connection === m.connection && pending.generation === m.generation)
         pending.finish(m.result);
+      return;
+    }
+    if (m.type === "synthesis") {
+      const pending = this.synthesis.get(m.command);
+      if (link.v2 && pending?.runtime === ws.data.runtime) pending.finish(m.content);
       return;
     }
     if (m.type === "connection_usage") {
@@ -526,7 +536,7 @@ export class NativeAssistant {
     this.send(s.runtime, {
       type: "open",
       command: randomUUID(),
-      session: s,
+      session: this.sockets.get(s.runtime)?.v2 ? s : {...s, foreground_version: undefined},
       hub_url: this.config.publicUrl ?? this.hubUrl(),
       mcp_token: token,
     });
@@ -595,6 +605,33 @@ export class NativeAssistant {
     return s;
   }
 
+  /** A one-shot, tool-free wake-up. Never inject a background turn into a live native thread. */
+  async synthesize(owner:string, session:string, system:string, input:string, signal:AbortSignal) {
+    const current = () => this.selection(owner).session === session && this.readingSession(owner,session);
+    const s=current();
+    if(!s || !s.connection_auth || !this.sockets.get(s.runtime)?.v2) return;
+    const model=s.profile.model==="default" ? s.view.default_model : s.profile.model;
+    if(!model || signal.aborted) return;
+    const command=randomUUID();
+    const packet:NativeRuntimeCommand={type:"synthesize",command,owner,connection:s.connection.id,
+      binding:s.connection_auth,model,system,input};
+    const release=this.hub.agentConcurrency.reserveWakeup(s);
+    if(!release) return;
+    const result=await new Promise<string|null>(resolve=>{
+      const abort=()=>finish(null);
+      const finish=(content:string|null)=>{
+        release();
+        this.synthesis.delete(command);
+        signal.removeEventListener("abort",abort);
+        resolve(content);
+      };
+      this.synthesis.set(command,{runtime:s.runtime,finish});
+      signal.addEventListener("abort",abort,{once:true});
+      try { this.send(s.runtime,packet); } catch { abort(); }
+    });
+    return current() ? result : undefined;
+  }
+
   target(owner: string, turn: import("@lumio/schema").AssistantTurn) {
     const row = this.selection(owner);
     if (!row.profile) return;
@@ -603,7 +640,7 @@ export class NativeAssistant {
       return { profile: row.profile, routing: this.modules.research.coordinator(owner, turn, row.revision) };
     }
     if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
-    return { profile: row.profile, session: row.session };
+    return { profile: row.profile, session: row.session, routing: this.modules.research.coordinator(owner, turn, row.revision) };
   }
 
   private retireSegment(id: string) {
@@ -655,12 +692,12 @@ export class NativeAssistant {
     guard();
     const previous = this.selection(owner);
     const selected = input.profile && this.modules.ai.get(owner, input.profile);
-    if(input.parallel && (!selected || selected.profile.engine!=="lumio")) throw problem("ai.engine_mismatch");
+    if(input.parallel && (!selected || !["lumio","codex"].includes(selected.profile.engine))) throw problem("ai.engine_mismatch");
     const pin=input.parallel && await this.prepareResearch(owner,input.parallel);
     let segment: NativeSession | undefined;
     try {
       if (selected && selected.profile.engine === "codex") {
-        segment = await this.create(owner, { request_id: randomUUID(), profile: input.profile }, { attach: conversation });
+        segment = await this.create(owner, { request_id: randomUUID(), profile: input.profile }, { attach: conversation, research: !!pin });
         segment = await this.waitReady(owner, segment.id);
       } else if (selected && (selected.profile.engine !== "lumio" || selected.connection.host !== "hub" || !selected.connection.base_url))
         throw problem("ai.engine_mismatch");
@@ -698,7 +735,7 @@ export class NativeAssistant {
     return this.waitReady(s.owner, s.id);
   }
 
-  async create(owner: string, raw: unknown, options: { main?: boolean; attach?: string } = {}) {
+  async create(owner: string, raw: unknown, options: { main?: boolean; attach?: string; research?:boolean } = {}) {
     const input = NativeCreate.parse(raw),
       fingerprint = JSON.stringify(options.main ? { input, main: true } : input);
     const receipt = this.ai.receipt(owner, input.request_id, fingerprint);
@@ -720,7 +757,7 @@ export class NativeAssistant {
     const time = new Date().toISOString(),
       id = newId("ais", new Date(), randomBytes),
       conversation = options.attach ?? newId("conv", new Date(), randomBytes),
-      capabilities = options.attach ? foregroundSpecs().map(t => t.name) : [
+      capabilities = options.attach ? foregroundSpecs(options.research).map(t => t.name) : [
         ...CAPABILITIES.map((c) => toolName(c.name)),
         ...(options.main ? workbenchToolSpecs.map(spec => spec.name) : []),
       ];
@@ -734,6 +771,7 @@ export class NativeAssistant {
       return this.owned(String(again.result), owner);
     }
     const s = NativeSession.parse({
+      ...(options.attach && {foreground_version:2}),
       id,
       conversation,
       owner,
@@ -793,7 +831,7 @@ export class NativeAssistant {
     workbenchEvent?: (event: AssistantEvent) => void) => {
     let s = this.owned(input.conversation.native_session!, input.conversation.owner);
     if (input.foreground) {
-      if (!s.capabilities.includes("skill__load")) throw problem("native.rebuild_required");
+      if (!isForegroundSession(s)) throw problem("native.rebuild_required");
       try { s = await this.checkForeground(s, input.conversation); }
       catch (cause) {
         if (cause instanceof HubError) throw new AssistantError("CONFLICT", cause.params);
@@ -846,7 +884,7 @@ export class NativeAssistant {
       session: s.id,
       turn: input.turn.id,
       profile_revision: p.revision,
-      message: input.request.message,
+      message: input.foreground?.input.messages.at(-1)?.content ?? input.request.message,
       model: selectedModel,
       effort: selectedEffort,
       context: input.foreground
@@ -1108,14 +1146,14 @@ export class NativeAssistant {
       !this.online(s.runtime)
     )
       throw problem("native.forbidden", "FORBIDDEN");
-    const segment = s.capabilities.includes("skill__load");
+    const segment = isForegroundSession(s);
     const defs = CAPABILITIES.filter((c) => s.capabilities.includes(toolName(c.name)));
     const workbench = this.modules.assistantMain.isMain(s.owner, s.conversation)
       ? workbenchToolSpecs.filter(spec => s.capabilities.includes(spec.name)) : [];
     if (id[2] === "tools" && request.method === "GET")
       return Response.json({
         tools: [
-          ...(segment ? foregroundSpecs().map(spec => ({ name: spec.name, description: spec.description, inputSchema: spec.input_schema })) : []),
+          ...(segment ? foregroundSpecs(s.capabilities.includes("research__coordinate")).map(spec => ({ name: spec.name, description: spec.description, inputSchema: spec.input_schema })) : []),
           ...defs.map((c) => ({
             name: toolName(c.name),
             description: assistantToolDescription(c),

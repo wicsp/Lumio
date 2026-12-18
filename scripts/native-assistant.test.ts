@@ -96,6 +96,7 @@ async function fixture(options: {
                                 await chmod(auth, 0o600);
                             }
                         }
+                        if(c.type==="synthesize") throw Error("unnegotiated synthesis");
                         await manager.receive(c);
                     }
                 }
@@ -141,6 +142,7 @@ test("foreground coordinates independent research only on demand and can steer m
     spyOn(ai,"model").mockReturnValue(selected);
     let calls=0;
     let routed: string[] = [];
+    let operation="follow";
     let simple=false;
     let synthesis="";
     let interrupt=false;
@@ -169,7 +171,7 @@ test("foreground coordinates independent research only on demand and can steer m
           expect(listed.map((item:{job:string})=>item.job)).toEqual(expect.arrayContaining(routed));
         }
         return {content:"",tool_calls:[{id:crypto.randomUUID(),name:"research__coordinate",
-          args:routed.length?{op:"follow",jobs:routed}:{op:"start"}}]};
+          args:routed.length?{op:operation,jobs:routed}:{op:"start"}}]};
       }
       return {content:"fast-only response",tool_calls:[]};
     });
@@ -379,10 +381,30 @@ test("foreground coordinates independent research only on demand and can steer m
     expect(published).toMatchObject([{content:"Revised finding",request_id:add.request_id}]);
     expect(JSON.stringify(published)).not.toContain("private candidate");
     simple=false;
+    routed=[resumedJob.job];
+    const lookup=hub.modules.delivery.tool(owner.id,conversation);
+    const context={owner:owner.id,actor:hub.store.assistantActor().id,request:crypto.randomUUID()};
+    expect(await lookup.execute({job:resumedJob.job},context)).toMatchObject({
+      job:resumedJob.job,source_turn:hub.modules.research.row(resumedJob.job)!.turn,
+      output:{answer:"private candidate"}});
+    expect(await lookup.execute({job:resumedJob.job},{...context,owner:"other"})).toMatchObject({unavailable:true});
+    operation="send";
+    const late=await client.assistantChat(await accept("only send if still running"));
+    expect(hub.modules.assistantStore.calls(late.turn.id).at(-1)?.result).toMatchObject({
+      accepted:false,results:[{job:resumedJob.job,state:"ended"}]});
+    hub.modules.research.expire();
+    expect(hub.store.db.query("SELECT job FROM parallel_research WHERE turn=?").get(late.turn.id)).toBeNull();
     routed=[];
     await bind();
     await client.assistantChat(await accept("single"));
     expect(await updates()).toHaveLength(9);
+    await bind("answer");
+    await client.assistantChat(await accept("new inquiry"));
+    routed=[(await updates())[0]!.job];
+    const sendOnly=await client.assistantChat(await accept("do not restart"));
+    await claim(routed[0]!,false);
+    hub.modules.research.expire();
+    expect(hub.store.db.query("SELECT job FROM parallel_research WHERE turn=?").get(sendOnly.turn.id)).toBeNull();
   } finally { await f.close(); }
 });
 

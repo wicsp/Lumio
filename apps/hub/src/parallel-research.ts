@@ -1,5 +1,5 @@
 import { containsSensitiveText } from "./security-review.ts";
-import type { AssistantTool } from "@lumio/assistant";
+import { researchSpec, type AssistantTool } from "@lumio/assistant";
 import type { ResearchActions } from "./research-actions.ts";
 import { ResearchCoordinate, ResearchControl, ResearchControlResult, type MainInput } from "@lumio/schema";
 import { createHash } from "node:crypto";
@@ -98,6 +98,9 @@ export class ParallelResearch {
       job TEXT PRIMARY KEY REFERENCES parallel_research(job) ON DELETE CASCADE,
       id TEXT NOT NULL, turn TEXT NOT NULL, seq INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS research_lineage ON research_questions(id,seq);
+    CREATE TABLE IF NOT EXISTS research_send_only(
+      job TEXT NOT NULL REFERENCES parallel_research(job) ON DELETE CASCADE,
+      seq INTEGER NOT NULL, PRIMARY KEY(job,seq));
     CREATE TABLE IF NOT EXISTS research_channel(
       job TEXT PRIMARY KEY REFERENCES parallel_research(job) ON DELETE CASCADE,interactive INTEGER NOT NULL,
       tools INTEGER NOT NULL,thread TEXT,native TEXT);
@@ -166,6 +169,7 @@ export class ParallelResearch {
        JOIN assistant_requests a ON a.owner=i.owner AND a.request=i.request
        JOIN assistant_turns t ON t.id=a.turn
        WHERE f.state='next' AND t.status='done'
+         AND NOT EXISTS(SELECT 1 FROM research_send_only p WHERE p.job=f.job AND p.seq=f.seq)
          AND NOT EXISTS(SELECT 1 FROM research_questions n WHERE n.id=q.id AND n.seq>=f.seq)
          AND NOT EXISTS(SELECT 1 FROM parallel_research n WHERE n.turn=a.turn)
          AND NOT EXISTS(SELECT 1 FROM assistant_follow newer WHERE newer.target=f.target AND newer.seq>f.seq)
@@ -249,13 +253,11 @@ export class ParallelResearch {
       return candidates;
     };
     const tool:AssistantTool={
-      spec:{name:"research__coordinate",
-        description:"Ask the bound research model for independent evidence on this user input (start), send this clarification to one or more listed jobs (follow), or cancel them (stop). Do not use this for development tasks.",
-        input_schema:ResearchCoordinate.toJSONSchema({io:"input"})},
+      spec:researchSpec,
       effect:"write",
       execute:async (raw,ctx)=>{
         const request=ResearchCoordinate.safeParse(raw);
-        if(!request.success) return {accepted:false, error:"start takes no jobs; follow and stop require jobs."};
+        if(!request.success) return {accepted:false, error:"start takes no jobs; other operations require jobs."};
         const {op,jobs}=request.data;
         const targets=new Set((jobs ? await recent() : []).map(r=>r.job));
         const rows=[...new Set(jobs)].map(job=>{
@@ -295,15 +297,21 @@ export class ParallelResearch {
             if (live && input.message.length<=4000 && this.channel(job)?.interactive!==0 &&
                 previous.filter(d=>!["cancelled","next"].includes(d.state)).length<6) {
               deliveries.follow(b.conversation,seq,row.turn,job);
+              if(op==="send") this.hub.db.query("INSERT INTO research_send_only(job,seq) VALUES(?,?)").run(job,seq);
               this.actions.link(turn.id,this.question(job)!.id);
               return {job,state:"pending"};
+            }
+            if(op==="send") {
+              const {output,state}=this.result(row);
+              return {job,state:live?"unsupported":"ended",status:state,source_turn:row.turn,
+                ...(row.mode==="answer" && output && !containsSensitiveText(JSON.stringify(output)) && {output})};
             }
             // A non-interactive or finished run cannot receive a live steer.
             // Resume the same question on the current turn; never replay its effects.
             return launch(this.question(job)!.id);
           });
-          return {accepted:results.every(r=>r.state!=="deferred"),results,
-            instruction:"pending means queued, not adopted. Do not poll or repeat. Only report observed progress."};
+          return {accepted:results.every(r=>!["deferred","unsupported","next","cancelled","unknown"].includes(r.state) && (op!=="send" || r.state!=="ended")),results,
+            instruction:"Pending means queued, delivered means transport only. Never claim adoption without evidence. Do not poll or repeat."};
         })();
       }
     };

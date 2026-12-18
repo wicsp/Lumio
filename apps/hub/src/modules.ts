@@ -321,7 +321,7 @@ export class BusinessModules {
         : process.env.LUMIO_ASSISTANT_SKILLS === "focused" ? "focused" : "stable",
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
-        this.assistantMain.isMain(scope.owner, scope.conversation) ? [...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+        this.assistantMain.isMain(scope.owner, scope.conversation) ? [this.delivery.tool(scope.owner,scope.conversation), ...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
       utterances:(owner,conversation,turns)=>this.delivery.recent(owner,conversation,turns),
       workReplies:(owner,conversation,turns)=>this.assistantWork.replies(owner,conversation,turns),
       dependency:(owner,conversation,request)=>this.research.dependency(owner,conversation,request),
