@@ -2,7 +2,7 @@ import {ResearchChannel,lumioTool,type ResearchLink} from "./research-channel.ts
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ReadingWork } from "@lumio/schema";
+import { ReadingWork, type NativeRuntimeCommand } from "@lumio/schema";
 import type { ConnectionAuth } from "./native/connection-auth.ts";
 import { codexExecutable, isolatedEnvironment, sandboxCommand, NativeError } from "./native/isolation.ts";
 import { NativeRpc } from "./native/rpc.ts";
@@ -64,6 +64,20 @@ export async function runReader(
     return message.content;
   }
 
+  return codexAnswer(work, route, env, state, accounts, signal, link);
+}
+
+type CodexRoute = Extract<ReadingWork["route"], { method: "codex" }>;
+export function synthesize(c: Extract<NativeRuntimeCommand, { type: "synthesize" }>, env: NodeJS.ProcessEnv,
+  state: string, accounts: ConnectionAuth, signal: AbortSignal) {
+  const {owner, connection, binding} = c;
+  return codexAnswer({model:c.model, system:c.system, input:c.input}, {method:"codex", owner, connection, binding},
+    env, state, accounts, signal);
+}
+
+async function codexAnswer(work: ReadingWork | Pick<ReadingWork,"system"|"input"|"model">, route: CodexRoute,
+  env: NodeJS.ProcessEnv, state: string, accounts: ConnectionAuth | undefined, signal: AbortSignal, link?:ResearchLink) {
+  const interactive = "interactive" in work ? work.interactive : undefined;
   if (!accounts || process.platform !== "darwin") throw fail();
   const exe = await codexExecutable(env.LUMIO_NATIVE_CODEX);
   const root = await mkdtemp(join(state, "reading-"));
@@ -90,13 +104,13 @@ export async function runReader(
     const abort = () => result.reject(fail());
     signal.addEventListener("abort", abort, { once: true });
     client.onExit = abort;
-    if(work.interactive&&link)channel=new ResearchChannel(client,link,signal);
+    if(interactive&&link)channel=new ResearchChannel(client,link,signal);
     client.onRequest = (method,id,p) => {
-      if(channel&&work.interactive?.tools&&method==="item/tool/call")void channel.tool(id,p);
+      if(channel&&interactive?.tools&&method==="item/tool/call")void channel.tool(id,p);
       else client.reject(id);
     };
     client.onEvent = (method, p) => {
-      if (method === "item/started" && !["agentMessage", "reasoning", "userMessage"].includes(p.item?.type) && !(channel&&work.interactive?.tools&&p.item?.type==="dynamicToolCall")) abort();
+      if (method === "item/started" && !["agentMessage", "reasoning", "userMessage"].includes(p.item?.type) && !(channel&&interactive?.tools&&p.item?.type==="dynamicToolCall")) abort();
       if (
         method === "item/completed" &&
         p.item?.type === "agentMessage" &&
@@ -118,7 +132,7 @@ export async function runReader(
       sandbox: "read-only",
       approvalPolicy: "never",
       developerInstructions: work.system,
-      ...(channel&&work.interactive?.tools&&{dynamicTools:[lumioTool]}),
+      ...(channel&&interactive?.tools&&{dynamicTools:[lumioTool]}),
       config: {
         mcp_servers: {},
         web_search: "disabled",
@@ -147,7 +161,10 @@ export async function runReader(
       threadId: thread.thread.id,
       model: work.model,
       approvalPolicy: "never",
-      outputSchema: {
+      outputSchema: !("job" in work) ? {
+        type: "object", additionalProperties: false, required: ["action", "content"],
+        properties: { action: { type: "string", enum: ["say","silent","defer"] }, content: { type: "string" } },
+      } : {
         type: "object",
         additionalProperties: false,
         required: ["answer", "basis", "citations"],

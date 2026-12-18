@@ -34,12 +34,12 @@ const cards = {
     names: ["topic__manage", projects, "work__project__show", projectCreate, "ui__navigate","ui__desk_place"],
   },
   dispatch: {
-    guide: background + "Research tasks stand alone. Preserve the requested scope. A supplied example tests only what is observable in that example. Do not add acceptance criteria from earlier exchanges. Missing evidence is unverified, not a failed test. Once a job receipt is returned, briefly acknowledge it and stop. Lumio delivers the outcome automatically. Do not look for reminder or notification tools. Cite actual inputs via references, never bind to a topic ID or automatically to its home. Inspect work__task__show, execution__target__list and relevant capability notes on each handoff. Verify data versions, authorized paths, availability, engine and demand. A path on one machine is not a copy on another. Select an explicit to (engine@runtime) per task dispatch. Respect a requested target even when offline. Transfer only authorized versioned inputs or artifact references. Report missing access. Check receipts before retrying. Report a job receipt as dispatched; only a proposal is pending approval. Use tools__list directly for definitions, never through tools__invoke.",
-    names: ["reading__start","reading__status","execution__target__list","execution__job__list","execution__job__show","work__task__list","work__task__show","work__task__create","work__task__dispatch"],
+    guide: background + "Use result__read with {job} for a returned report. Research tasks stand alone. Preserve the requested scope. A supplied example tests only what is observable in that example. Do not add acceptance criteria from earlier exchanges. Missing evidence is unverified, not a failed test. Once a job receipt is returned, briefly acknowledge it and stop. Lumio delivers the outcome automatically. Do not look for reminder or notification tools. Cite actual inputs via references, never bind to a topic ID or automatically to its home. Inspect work__task__show, execution__target__list and relevant capability notes on each handoff. Verify data versions, authorized paths, availability, engine and demand. A path on one machine is not a copy on another. Select an explicit to (engine@runtime) per task dispatch. Respect a requested target even when offline. Transfer only authorized versioned inputs or artifact references. Report missing access. Check receipts before retrying. Report a job receipt as dispatched; only a proposal is pending approval. Use tools__list directly for definitions, never through tools__invoke.",
+    names: ["result__read","reading__start","reading__status","execution__target__list","execution__job__list","execution__job__show","work__task__list","work__task__show","work__task__create","work__task__comment","work__task__dispatch"],
   },
   read: {
     guide: background + "Label each paper as a recommendation unless supported by a search hit. Use web__search when available and asked to find papers. Respect the exact requested number of papers. Omit unsolicited alternatives. Give an arXiv or DOI link for each when known. For requested imports use capture__import_link only if offered, once per authorized URL. Queued only means accepted. Do not claim a project will contain the paper. Verify capture__status({capture:<exact cap_ ID>}) before stating progress or absence. On explicit retry, check status first then use capture__retry for failed papers. Never poll in a loop. On ambiguous references ask for the exact links instead of retrying. Give verifiable links and distinguish search hits from originals. Never claim to have read a paper from a summary, URL or import request. Use knowledge__original__show for the text, state what was actually read and flag missing or partial sources. Do not navigate for background reading.",
-    names: ["reading__start","reading__status",search, "capture__status","capture__retry", "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
+    names: ["result__read","reading__start","reading__status",search, "capture__status","capture__retry", "knowledge__note__show", "knowledge__note__links", "knowledge__original__show"],
   },
   write: {
     guide: "Keep shared notes current when useful. Respect opt-outs. Routine organization runs in the background; avoid duplicate writes. To create an Idea use op create. The kind describes the content: quote (exact words), hypothesis, interpretation, or decision. Never use idea as kind. Read each edit target with writing__read({note:<exact note ID>}). For citations use writing__read or a successful knowledge__original__show from this turn. Cite the owning note IDs in sources; links are generated. Omit evidence unless rewriting, then set evidence:true. One change per note: writing__save({op:edit,changes:[{note,revision,kind,text,sources}]}). Copy revision exactly. For mixed evidence and hypotheses use kind interpretation with clearly labeled sections in text. Omit replace for append. Preserve later human corrections, distinguish source excerpts, quotes and hypotheses, and verify missing passages. Keep hypotheses distinct from quotes. Check the receipt.",
@@ -66,7 +66,7 @@ export function skillPlan(specs: readonly AssistantToolSpec[]) {
       ...(example && { example: example + "(" + JSON.stringify(skillExamples[example]) + ")" }) };
   }
   return {
-    direct, catalog, selected: [], instructions: "",
+    direct, catalog, selected: [],
     lookup: (key: string) => catalog.includes(key as Skill) ? describe(key as Skill) : undefined,
   };
 }
@@ -104,7 +104,7 @@ export function onDemandPlan(specs: readonly AssistantToolSpec[]) {
     return { skill, names: resume ? [...new Set([...names, ...resume.map(item => item.name)])] : names,
       guide: card.guide, ...(dispatch?.length && { dispatch, usage: "Separate tools__invoke calls in order. Reuse an existing matching task if present. Copy the actual revision from its receipt." }), ...(args && { example: { name, args } }), ...(resume?.length && { resume }) };
   }
-  return { catalog, lookup, selected: [], instructions: "",
+  return { catalog, lookup, selected: [],
     direct: new Set(["web__search", recall, "skill__load"]) };
 }
 

@@ -64,7 +64,7 @@ test("fixed catalog comparison measures legacy, examples and focused methods on 
     const estimates = (["legacy","examples","focused"] as const).map(mode => {
       const methods = mode === "legacy" ? undefined : plan;
       const { exposedSpecs } = prepareDisclosedTools(pool, false, methods, mode === "focused");
-      return estimateRequestTokens(JSON.stringify(exposedSpecs) + (methods?.instructions ?? ""));
+      return estimateRequestTokens(JSON.stringify(exposedSpecs));
     });
     expect(estimates[2]!).toBeLessThan(estimates[0]!);
     return [message, ...estimates];

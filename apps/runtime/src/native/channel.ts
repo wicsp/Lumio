@@ -4,6 +4,7 @@ import { idOf, NativeRuntimeCommand, NativeRuntimeMessage, type ClaudeBackground
 import type { RuntimeConfig } from "../config.ts";
 import { NativeLocalStore } from "./store.ts";
 import { ResearchControlResult } from "@lumio/schema";
+import { synthesize } from "../reader.ts";
 import { NativeManager } from "./manager.ts";
 import { ConnectionAuth } from "./connection-auth.ts";
 import { queryClaudeQuota } from "./claude-quota.ts";
@@ -64,7 +65,8 @@ export async function runNativeChannel(
     runtimeName: config.registration.name,
     codex: env.LUMIO_NATIVE_CODEX,
   }, accounts);
-  updates?.attach(() => manager.busy);
+  let synthesizing = false;
+  updates?.attach(() => manager.busy || synthesizing);
   await manager.recover();
   try {
     while (!signal.aborted) {
@@ -82,6 +84,7 @@ export async function runNativeChannel(
         manager.exchange=response.headers.get("X-Lumio-Steering")==="1"?async packet=>
           ResearchControlResult.parse(await (await post(packet,"steer")).json()):undefined;
         const connectionAuth = response.headers.get("x-lumio-native-connection-auth") === "1";
+        const foregroundV2 = connectionAuth && response.headers.get("x-lumio-foreground-version") === "2";
         const connectionUsage = response.headers.get("x-lumio-native-connection-usage") === "1" && connectionAuth;
         const antigravityUsage = process.platform === "darwin" && !!antigravityConnection && response.headers.get("x-lumio-native-antigravity-usage") === "1";
         const claudeUsage = response.headers.get("x-lumio-native-claude-usage") === "1" &&
@@ -90,6 +93,7 @@ export async function runNativeChannel(
           NativeRuntimeMessage.parse({
             type: "hello",
             protocol: 1,
+            ...(foregroundV2 && {foreground_version: 2}),
             instance: randomUUID(),
             version: "1",
             ...(connectionAuth && response.headers.get("x-lumio-foreground") === "1" && { foreground: true as const }),
@@ -146,6 +150,20 @@ export async function runNativeChannel(
                   if (current.signal.aborted || signal.aborted || controller !== current) return;
                   return post(NativeRuntimeMessage.parse({ type: "claude_usage", command: c.command, connection: c.connection, generation: c.generation, result }));
                 }).catch(() => current.abort());
+                continue;
+              }
+              if (c.type === "synthesize") {
+                if (!foregroundV2) throw new Error("Foreground delivery not negotiated");
+                const finish = (content: string | null) => {
+                  if (current.signal.aborted || signal.aborted || controller !== current) return;
+                  return post(NativeRuntimeMessage.parse({type:"synthesis",command:c.command,content}));
+                };
+                if (synthesizing || updates?.switching()) { await finish(null); continue; }
+                synthesizing = true;
+                void synthesize(c,env,config.stateDir,accounts,
+                  AbortSignal.any([signal,current.signal,AbortSignal.timeout(40000)]))
+                  .then(answer => finish(answer.length <= 32000 ? answer : null), () => finish(null))
+                  .catch(() => current.abort()).finally(() => { synthesizing = false; });
                 continue;
               }
               if (c.type === "connection_usage") {

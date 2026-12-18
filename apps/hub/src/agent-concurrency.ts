@@ -88,6 +88,16 @@ export class AgentConcurrency {
       : this.connection(session.owner, session.connection.id) ?? fallback("codex");
   }
 
+  // A tool-free wake-up has no native turn or Job row to account for it.
+  private wakeups = new Set<{session:NativeSession}>();
+
+  reserveWakeup(session:NativeSession) {
+    if(!this.nativeAvailable(session)) return;
+    const lease={session};
+    this.wakeups.add(lease);
+    return ()=>this.wakeups.delete(lease);
+  }
+
   private waiting = new Set<{ session: NativeSession }>();
 
   prioritize(session: NativeSession) {
@@ -100,6 +110,7 @@ export class AgentConcurrency {
     const scope = this.scope(account);
     if (!foreground && [...this.waiting].some(w => this.scope(this.native(w.session)) === scope)) return false;
     let count = 0;
+    for(const w of this.wakeups) if(this.scope(this.native(w.session))===scope) count++;
     const limit = this.limit(account);
     const main = new Set(this.store.aiStore.db.query<{session:string},[]>(
       "SELECT session FROM assistant_foreground WHERE session IS NOT NULL").all().map(r => r.session));

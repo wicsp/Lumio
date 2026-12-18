@@ -1,4 +1,6 @@
+import type {AssistantTool} from "@lumio/assistant";
 import {
+  FindingLookup,
   AssistantModelRequest,
   AssistantModelResponse,
   DiscussionPage,
@@ -45,6 +47,7 @@ been said, and the result's coverage. Write in the user's language. Return just 
 For research: decline obsolete, duplicate or tangential advice with silent. A source version newer than
 the research means check what still applies. Correct your own earlier mistake explicitly. If a useful
 answer was promised, answer it now. You can use the candidate's strongest reasoning and source links verbatim.
+A receipt on an exchange means the assistant read THIS terminal result. If that answer already communicated the outcome, use silent and set content to its receipt ID. A read alone is insufficient. Supplement delivery is not adoption.
 For delegated work: always report the actual outcome once in a short, specific message with any blocker.
 Evaluate the evidence against the user's actual request. Never adopt extra criteria from a worker. Distinguish untested conditions from failures. A sample only supports its own observable result. A finished run is not proof of user acceptance, a merge, note edit, or deployment. Only mention
 changes attested by evidence. Never print credentials, internal IDs or unrelated context.
@@ -53,7 +56,8 @@ Defer only if this would disrupt an unrelated ongoing exchange. Do not defer twi
 export function interpretDecision(raw: string) {
   const value: unknown = JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ""));
   if (!value || typeof value !== "object" || !("action" in value)) throw new Error("invalid decision");
-  if (value.action === "silent" || value.action === "defer") return { action: value.action };
+  if (value.action === "silent" || value.action === "defer") return { action: value.action,
+    receipt:value.action==="silent" && "content" in value && typeof value.content==="string" ? value.content : undefined };
   if (
     value.action !== "say" ||
     !("content" in value) ||
@@ -84,6 +88,9 @@ export class AssistantDelivery {
         job TEXT PRIMARY KEY, turn TEXT NOT NULL REFERENCES assistant_turns(id) ON DELETE CASCADE,
         kind TEXT NOT NULL, revision INTEGER NOT NULL, due INTEGER NOT NULL DEFAULT 0,
         attempts INTEGER NOT NULL DEFAULT 0, outcome TEXT, content TEXT, created TEXT);
+        CREATE TABLE IF NOT EXISTS assistant_report_refs(
+          job TEXT PRIMARY KEY REFERENCES assistant_findings(job) ON DELETE CASCADE,
+          message TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE);
         CREATE INDEX IF NOT EXISTS findings_pending ON assistant_findings(due) WHERE outcome IS NULL;
         CREATE INDEX IF NOT EXISTS findings_turn ON assistant_findings(turn);
         CREATE TRIGGER IF NOT EXISTS assistant_new_work AFTER INSERT ON assistant_work_jobs BEGIN
@@ -176,8 +183,8 @@ export class AssistantDelivery {
       await this.deliver(event, job);
     } catch {
       if (this.m.signal.aborted) return;
-      if (event.attempts < 2) this.later(event, 3000 * (event.attempts + 1), true);
-      else this.commit(event, event.kind === "work" ? this.fallback(job) : undefined, "unavailable");
+      if (event.attempts < 4) this.later(event, 3000 * 2**event.attempts, true);
+      else this.commit(event, this.fallback(job), "unavailable");
     }
   }
 
@@ -190,6 +197,7 @@ export class AssistantDelivery {
     content: string | undefined,
     outcome: string,
     evidence?: { message: string; summary: string },
+    reportedBy?:string,
   ) {
     if (this.m.signal.aborted || !this.m.assistantMain.isMain(event.owner, event.conversation)) {
       if (!this.m.signal.aborted) this.later(event, 60000);
@@ -202,6 +210,8 @@ export class AssistantDelivery {
         WHERE job=? AND outcome IS NULL`,
         )
         .run(content ? "say" : outcome, content ?? null, this.now().toISOString(), event.job);
+      if(changed.changes && reportedBy)
+        this.db.query("INSERT INTO assistant_report_refs(job,message) VALUES(?,?)").run(event.job,reportedBy);
       if (changed.changes && evidence)
         this.m.noteMemory?.enqueueFinding(event.owner, evidence.message, event.job, evidence.summary);
     })();
@@ -219,7 +229,77 @@ export class AssistantDelivery {
     }
     const answer = store.answerForTurn(event.conversation, turn);
     if (containsSensitiveText(message.content) || containsSensitiveText(answer?.content ?? "")) return;
-    return { message: message.id, user: message.content.slice(0, 3200), assistant: answer?.content.slice(0, 2400) };
+    const receipt=answer?.content && store.calls(turn).some(call=>{
+      if(call.status!=="succeeded" || call.args.job!==event.job || !call.result || typeof call.result!=="object") return false;
+      const r=call.result as Record<string,unknown>;
+      return (call.name==="result__read" && r.terminal===true && r.job===event.job) ||
+        (call.name==="execution__job__show" && FinalJobStatus.safeParse(r.status).success) ||
+        (call.name==="reading__status" && !!r.report);
+    }) ? answer.id : undefined;
+    return { receipt,message: message.id, user: message.content.slice(0, 3200), assistant: answer?.content.slice(0, 2400) };
+  }
+
+  /** Only the originating owner, main conversation and active binding can read a report. */
+  tool(owner:string,conversation:string):AssistantTool {
+    return {
+      spec:{name:"result__read",description:"Read a research, reading or work result by job ID with source and reporting status. Never poll. Delivered inputs do not prove adoption.",
+        input_schema:FindingLookup.toJSONSchema({io:"input"})},
+      effect:"read",
+      execute:async (raw,ctx)=>{
+        const input=FindingLookup.safeParse(raw), unavailable={unavailable:true};
+        if(!input.success || ctx.owner!==owner || !this.m.assistantMain.isMain(owner,conversation)) return unavailable;
+        const row=this.db.query<Event,[string,string,string]>(
+          "SELECT a.*,c.owner,t.conversation FROM assistant_findings a JOIN assistant_turns t ON t.id=a.turn JOIN assistant_conversations c ON c.id=t.conversation WHERE a.job=? AND c.owner=? AND c.id=?"
+        ).get(input.data.job,owner,conversation);
+        if(!row || !(await this.exchange(row,row.turn))) return unavailable;
+        const job=this.store.executionStore.get(row.job);
+        if(!job || !FinalJobStatus.safeParse(job.status).success) return {job:row.job,status:job?.status,terminal:false};
+        const data=await this.evidence(row,job);
+        if(!data || row.revision!==this.m.native.foreground(owner).revision) return unavailable;
+        const ref=this.db.query<{message:string},[string]>("SELECT message FROM assistant_report_refs WHERE job=?").get(row.job);
+        return {job:row.job,kind:row.kind,source_turn:row.turn,terminal:true,...data.result,
+          reported_by:ref?.message ?? (this.recent(owner,conversation,[row.turn]).some(x=>x.job===row.job) ? row.job : undefined)};
+      },
+    };
+  }
+
+  private async evidence(event:Event,job:Job) {
+    const {owner,conversation,turn}=event, m=this.m;
+    const binding=m.native.foreground(owner);
+    if(event.revision!==binding.revision) return;
+    const work=event.kind==="work", reading=event.kind==="reading";
+    const research=event.kind==="research"?m.research.row(event.job):undefined;
+    if(event.kind==="research" && (!research || research.mode!=="answer" || research.owner!==owner ||
+       research.turn!==turn || research.revision!==event.revision || !m.research.role(owner,research.revision))) return;
+    const report = work
+      ? m.assistantWork.replies(owner, conversation, [turn]).find((r) => r.job === event.job)
+      : undefined;
+    const output =
+      research?.output && job.status === "done" ? ResearchOutput.parse(JSON.parse(research.output)) : undefined;
+    const verified = reading ? await m.readings.get(owner, event.job) : undefined;
+    const authorized = () =>
+      this.db
+        .query("SELECT 1 FROM assistant_readings WHERE job=? AND owner=? AND profile=?")
+        .get(event.job, owner, binding.effective ?? null);
+    if (reading && (!authorized() || !verified?.report)) return;
+    const result = verified
+      ? {
+          question: verified.question,
+          status: verified.status,
+          report: verified.report?.answer.slice(0, 8000),
+        }
+      : work
+        ? {
+            title: report?.title,
+            round: report?.round,
+            status: job.status,
+            finished: report?.finished,
+            report: (job.result?.question || job.result?.error || job.result?.report)?.slice(0, 8000),
+          }
+        : { status: job.status, output, coverage: m.research.question(event.job) };
+    const summary = JSON.stringify(result);
+    if (containsSensitiveText(summary) || (work && !report)) return;
+    return {result,summary,verified,output,authorized};
   }
 
   private async deliver(event: Event, job: Job) {
@@ -237,16 +317,7 @@ export class AssistantDelivery {
         .query("SELECT 1 FROM reading_continuity WHERE job=? AND subscribed=1 AND acknowledged IS NULL")
         .get(event.job);
     if (reading && !subscribed()) return this.commit(event, undefined, "silent");
-    if (
-      event.kind === "research" &&
-      (!research ||
-        research.mode === "observe" ||
-        !m.research.role(owner, research.revision) ||
-        research.revision !== event.revision ||
-        research.turn !== turn ||
-        research.owner !== owner)
-    )
-      return fallback();
+    if (research?.mode==="observe") return fallback();
     const latest = store.latestTurn(conversation);
     const watermark = store.inputs.highWater(conversation);
     const stamp = () => [
@@ -263,34 +334,9 @@ export class AssistantDelivery {
     if (waiting && event.attempts < 12) return this.later(event, 2500, true);
     const original = await this.exchange(event, turn);
     if (!original || event.revision !== binding.revision) return fallback();
-    const report = work
-      ? m.assistantWork.replies(owner, conversation, [turn]).find((r) => r.job === event.job)
-      : undefined;
-    const output =
-      research?.output && job.status === "done" ? ResearchOutput.parse(JSON.parse(research.output)) : undefined;
-    const verified = reading ? await m.readings.get(owner, event.job) : undefined;
-    const authorized = () =>
-      this.db
-        .query("SELECT 1 FROM assistant_readings WHERE job=? AND owner=? AND profile=?")
-        .get(event.job, owner, binding.effective ?? null);
-    if (reading && (!authorized() || !verified?.report)) return fallback();
-    const result = verified
-      ? {
-          question: verified.question,
-          status: verified.status,
-          report: verified.report?.answer.slice(0, 8000),
-        }
-      : work
-        ? {
-            title: report?.title,
-            round: report?.round,
-            status: job.status,
-            finished: report?.finished,
-            report: (job.result?.question || job.result?.error || job.result?.report)?.slice(0, 8000),
-          }
-        : { status: job.status, output, coverage: m.research.question(event.job) };
-    const summary = JSON.stringify(result);
-    if (containsSensitiveText(summary) || (work && !report)) return fallback();
+    const data = await this.evidence(event,job);
+    if (!data) return fallback();
+    const {result,summary,verified,output,authorized}=data;
     if (research && job.status === "done") {
       const coverage = m.research.question(event.job);
       if (coverage && coverage.version > coverage.covered) {
@@ -325,7 +371,7 @@ export class AssistantDelivery {
       : binding.effective
         ? m.ai.model(owner, binding.effective)
         : this.select(owner);
-    if (!selected) return this.commit(event, work ? this.fallback(job) : undefined, "unavailable", evidence);
+    if (!selected && !binding.session) throw new Error("foreground unavailable");
     const current = () => !this.m.signal.aborted && m.assistantMain.isMain(owner, conversation) && !stale();
     if (!current()) return this.later(event, 1000);
     const supplements = research
@@ -336,7 +382,7 @@ export class AssistantDelivery {
           .map((d) => ({ seq: d.seq, text: d.text.slice(0, 1200), state: d.state }))
       : undefined;
     const request = AssistantModelRequest.parse({
-      ...selected.settings,
+      ...selected?.settings,
       messages: [
         { role: "system", content: instructions },
         {
@@ -354,11 +400,11 @@ export class AssistantDelivery {
       ],
       tools: [],
     });
+    const signal = AbortSignal.any([m.signal, AbortSignal.timeout(45000)]);
     const reply = AssistantModelResponse.parse(
-      await selected.model.complete(request, {
-        signal: AbortSignal.any([m.signal, AbortSignal.timeout(45000)]),
-        token() {},
-      }),
+      selected
+        ? await selected.model.complete(request, {signal, token() {}})
+        : {content:await m.native.synthesize(owner,binding.session!,instructions,request.messages[1]!.content,signal),tool_calls:[]}
     );
     if (m.signal.aborted) return;
     if (reply.tool_calls.length) throw new Error("delivery cannot call tools");
@@ -370,6 +416,8 @@ export class AssistantDelivery {
       return this.later(event, 1500, true);
     }
     if (decision.action === "defer" && !event.attempts) return this.later(event, 15000, true);
+    if (decision.receipt && [original,...exchanges].some(x=>x.receipt===decision.receipt))
+      return this.commit(event,undefined,"reported",evidence,decision.receipt);
     this.commit(event, decision.content ?? (work ? this.fallback(job) : undefined), "silent", evidence);
   }
 }

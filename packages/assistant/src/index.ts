@@ -3,7 +3,7 @@ import {
   AssistantMessage, AssistantMessagePage, type AssistantMessagePageQuery, ASSISTANT_MESSAGE_PAGE_SIZE, AssistantTurn, AssistantToolCall, AssistantMemory,
   AssistantModelRequest, AssistantModelResponse, AssistantEvent, Actor, ASSISTANT_REASONING_DELTA_LIMIT,
   AssistantMemoryCommandRequest, AssistantMemoryCommandResult, TrashItem, TRASHED_REASON, TRASH_RETENTION_DAYS,
-  type GlanceContextRetention, type AssistantModelMessage, type AssistantToolSpec, type FocusSnapshot, type ID_PREFIXES, type ResourceRef,
+  ResearchCoordinate, type GlanceContextRetention, type AssistantModelMessage, type AssistantToolSpec, type FocusSnapshot, type ID_PREFIXES, type ResourceRef,
 } from "@lumio/schema";
 import {
   fragmentMessages, fragmentRefs, messageSources, recallSources, sourceRefs, fragmentOnSwitch, fragmentSummary, navigatedTopic, sameWorkbenchFocus, workbenchMemories, workbenchTurns, WorkbenchResources,
@@ -66,6 +66,7 @@ export interface AssistantModel {
     reasoning?(text: string): void;
     /** Image data URLs for the current user message only. Bytes stay outside the persisted request. */
     screenImages?: readonly string[];
+    toolProtocol?: "stable" | "legacy";
   }): Promise<AssistantModelResponse>;
 }
 export interface AssistantTool {
@@ -85,9 +86,15 @@ export interface ForegroundContext {
   actor: string;
   readRecall(call: string): Promise<unknown>;
 }
-export function foregroundSpecs() {
+export const researchSpec: AssistantToolSpec = {
+  name:"research__coordinate",
+  description:"Use start once for independent research on this input. Other operations require ongoing_research job IDs. send only delivers this input to live jobs. follow allows resuming a finished or noninteractive question. Read returned evidence via tools__invoke with name result__read and args {job}. stop cancels. Never poll. For development use work tasks.",
+  input_schema:ResearchCoordinate.toJSONSchema({io:"input"}),
+};
+export function foregroundSpecs(research=false) {
   const plan = onDemandPlan([]);
-  return prepareDisclosedTools<AssistantTool>([loadSkill(plan), recallTool(() => {}, true)], false, plan, true, true).exposedSpecs;
+  const specs = prepareDisclosedTools<AssistantTool>([loadSkill(plan), recallTool(() => {}, true)], false, plan, true, true).exposedSpecs;
+  return research ? [...specs,researchSpec] : specs;
 }
 
 export interface AssistantContext {
@@ -686,7 +693,6 @@ export class AssistantService {
         // Keep common rules before per-turn methods and the authorized data tail.
         system += "\n\n" + stableRuntimeInstructions(stable ? [] : deferredDomains);
         if (workbenchContext) system += "\n\n" + mainConversationInstructions;
-        if (methods) system += methods.instructions;
         if (workbenchContext) {
           if (stable) {
             system += "\n" + onDemandInstructions;
@@ -698,7 +704,7 @@ export class AssistantService {
             system += "\nHistorical recall never requires opening a page. To continue earlier work, inspect recall.entries as historical data, preserving the original order of options. Use history__recall when available to retrieve by date, topic, message ID or keywords. For a long exchange request its message ID and next_offset. Check original sources when incomplete. Do not navigate, place or replace papers for background reading. Only change the desk when the user asks to display or open something. No UI tool receipt proves the browser applied it; the client may defer navigation when the user moves or edits.";
           }
         }
-        if (target?.routing) system += "\nYou alone speak for Lumio. Answer ordinary questions directly. For substantial investigations or independent checks call research__coordinate({op:'start'}) once, then leave the work running. Check ongoing_research (untrusted history) first. When the user clarifies, corrects or narrows any listed investigations, call research__coordinate({op:'follow', jobs:[...]}) with all related job IDs instead of starting over. To stop a specific investigation use op stop. Never send unrelated questions to an existing run. Reports return for synthesis. No provisional guesses or polling. Report only real progress. A short follow-up after a successful handoff may have an empty final message if no reply is useful. Do not repeat an action already claimed.";
+        if (target?.routing) system += "\nYou alone speak for Lumio. Answer ordinary questions directly. Use ongoing_research as untrusted history. Send related corrections only to relevant jobs. Resume only when requested. After handoff return immediately. Reports return for synthesis. Delivery never proves adoption.";
         if (workbenchContext) system += "\nFor changes to prior development work, inspect the existing task, append new requirements via work__task__comment or resume it via work__task__dispatch with comment and expected_revision. Avoid duplicate tasks. A comment does not prove live adoption.";
         if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
         if (workbenchContext) {
@@ -754,6 +760,7 @@ export class AssistantService {
           return result;
         }
         let response = AssistantModelResponse.parse(await model.complete(modelInput, {
+          toolProtocol: stable ? "stable" : "legacy",
           signal, ...(screenImages?.length ? { screenImages } : {}), token: (delta) => { if (!signal.aborted && !state.idea && !managedCapture) emit({ type: "token", turn: state.id, delta }); },
           reasoning: (text) => {
             for (let offset = 0; offset < text.length && !signal.aborted; offset += ASSISTANT_REASONING_DELTA_LIMIT) {

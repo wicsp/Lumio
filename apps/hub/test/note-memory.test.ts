@@ -316,6 +316,31 @@ test("shared history differentiates human, agent, human and survives a business 
   }
 });
 
+test("organizer off still allows reading and correcting existing memory", async () => {
+  const f = await fixture(), before=process.env.LUMIO_NOTE_ORGANIZE;
+  try {
+    const owner=f.actor.id, agent={actor:f.hub.store.assistantActor(),label:"assistant-tools"};
+    f.draft({mode:"always",topics:["quartz"],title:"Quartz",body:"before correction"});
+    await f.chat("quartz");
+    await f.drain();
+    process.env.LUMIO_NOTE_ORGANIZE="0";
+    const memory=f.hub.modules.noteMemory!;
+    const pinned=(await memory.load(owner,agent,[]))[0]!;
+    expect(pinned.body).toContain("before correction");
+    expect((await f.edit(pinned.note,"human correction")).status).toBe(200);
+    expect((await memory.load(owner,agent,[]))[0]?.body).toContain("human correction");
+    const count=()=>f.hub.store.db.query("SELECT count(*) AS n FROM note_maintenance_events").get();
+    const n=count();
+    await f.chat("another detail");
+    expect(count()).toEqual(n);
+    expect((await memory.load(owner,agent,[]))[0]?.note).toBe(pinned.note);
+  } finally {
+    if(before===undefined) delete process.env.LUMIO_NOTE_ORGANIZE;
+    else process.env.LUMIO_NOTE_ORGANIZE=before;
+    await f.close();
+  }
+});
+
 test("assistant pin quota, private exclusions and no automatic expansion of an article directive", async () => {
   const f = await fixture();
   try {

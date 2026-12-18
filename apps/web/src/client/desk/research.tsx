@@ -26,7 +26,7 @@ export function ParallelPicker({
   save: (id: string, pair?: ForegroundUpdate["parallel"]) => Promise<void>;
 }) {
   const zh = lang() === "zh";
-  const models = config.profiles.filter((p) => p.engine === "lumio");
+  const models = config.profiles.filter((p) => p.engine === "lumio" || p.engine === "codex");
   const deep = config.profiles.filter((p) => p.engine === "codex");
   const [fast, setFast] = useState(models.find((p) => p.id === binding.effective)?.id ?? models[0]?.id);
   const [slow, setSlow] = useState(

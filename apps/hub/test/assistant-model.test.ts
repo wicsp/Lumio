@@ -518,7 +518,7 @@ test("DeepSeek completes tool continuations and saved conversation history; HTTP
 });
 
 test("Flash receives one callable catalog for stable mode and imports, preserving observable search", async () => {
-  for (const [message, name] of [["帮我新建项目并查找论文","skill__load"],["把这两篇导入","capture__import_link"]] as const) {
+  for (const [message, name] of [["帮我新建项目并查找论文","skill__load"],["把这两篇导入","capture__import_link"],["新目录","future__catalog"]] as const) {
     let checked = false;
     const model = new ChatCompletionsModel({ baseUrl: "https://api.deepseek.com", model: "deepseek-flash", credential: () => "synthetic-key" }, fake((_url, init) => {
       const body = JSON.parse(String(init?.body));
@@ -527,7 +527,7 @@ test("Flash receives one callable catalog for stable mode and imports, preservin
       return streamed(chunk({ content: "Synthetic" }, "stop") + "data: [DONE]\n\n");
     }));
     await model.complete({ messages: [{role: "user", content: message}],
-      tools: [WEB_SEARCH_TOOL,name].map(name => ({ name, description: "fixture", input_schema: {type:"object"} })) }, { token() {} });
+      tools: [WEB_SEARCH_TOOL,name].map(name => ({ name, description: "fixture", input_schema: {type:"object"} })) }, { token() {}, ...(name==="future__catalog" && {toolProtocol:"stable" as const}) });
     expect(checked).toBe(true);
   }
 });

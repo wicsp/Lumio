@@ -63,7 +63,7 @@ export function ForegroundPicker({ session }: { session: Session }) {
     } finally { setPending(false); }
   };
   return <div className="space-y-1.5 text-xs">
-    <label className="block">{binding.parallel ? (zh?"快助手（更换将关闭并行）":"Fast assistant (changing disables parallel)") : label}
+    <label className="block">{binding.parallel ? (zh?"前台助手（更换将关闭并行）":"Foreground assistant (changing disables parallel)") : label}
       <select aria-label={label} value={binding.profile ?? ""} disabled={pending}
         onChange={e => void save(e.target.value)}
         className="mt-1.5 w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2 py-1.5">

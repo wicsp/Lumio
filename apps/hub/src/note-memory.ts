@@ -43,6 +43,9 @@ export class NoteMemory {
   private get enabled() {
     return process.env.LUMIO_NOTE_MEMORY !== "0";
   }
+  private get organizing() {
+    return (process.env.LUMIO_NOTE_ORGANIZE ?? process.env.LUMIO_NOTE_MEMORY) !== "0";
+  }
   constructor(
     private config: HubConfig,
     private hub: HubStore,
@@ -72,7 +75,7 @@ export class NoteMemory {
       .run(this.root, owner, rule.note, JSON.stringify(rule));
   }
   private suspended(owner: string, rule: Rule) {
-    if (rule.writer !== "ai") return false;
+    if (!this.organizing || rule.writer !== "ai") return false;
     const pending = this.db
       .query<{ pending: number }, [string, string, string]>(
         `SELECT 1 AS pending FROM note_memory_jobs WHERE root=? AND owner=? AND scope=? AND completed IS NOT watermark AND attempts<3
@@ -207,7 +210,7 @@ export class NoteMemory {
     this.schedule(owner, message, undefined, job, summary.slice(0, 4000));
   }
   private schedule(owner: string, message: string, focus?: FocusSnapshot, job?: string, summary?: string) {
-    if (!this.enabled) return;
+    if (!this.organizing) return;
     const input = publicInput(this.modules, owner, message);
     if (
       !input ||
@@ -374,7 +377,7 @@ export class NoteMemory {
     return docs;
   }
   drain() {
-    if (this.worker || !this.enabled || this.modules.signal.aborted) return this.worker;
+    if (this.worker || !this.organizing || this.modules.signal.aborted) return this.worker;
     this.worker = this.process().finally(() => {
       this.worker = undefined;
     });
@@ -477,7 +480,7 @@ export class NoteMemory {
           .run(state, ...key);
       })();
     const current = () =>
-      this.enabled &&
+      this.organizing &&
       !this.modules.signal.aborted &&
       this.modules.assistantMain.isMain(owner, conversation) &&
       !!this.db.query("SELECT 1 FROM note_memory_jobs" + where).get(...key);

@@ -80,7 +80,8 @@ export class ChatCompletionsModel implements AssistantModel {
     // and the provider receives just one function catalog.
     // Do not add a provider-specific schema or append instructions to the
     // stable protocol. Its client search also supplies verifiable import URLs.
-    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH && !input.tools.some(t => t.name === "skill__load") &&
+    const nativeSearch = officialDeepSeek && model === DEEPSEEK_FLASH &&
+      (options.toolProtocol ? options.toolProtocol !== "stable" : !input.tools.some(t => t.name === "skill__load")) &&
       input.tools.some(tool => tool.name === WEB_SEARCH_TOOL) && !input.tools.some(t => t.name === "capture__import_link");
     const tools = [
       ...input.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } })),
