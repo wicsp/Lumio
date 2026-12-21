@@ -103,6 +103,7 @@ export interface AssistantContext {
   skillMode?: SkillMode;
   contextWindow?: number;
   workbench?: AssistantWorkbenchContext;
+  piToolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope): readonly AssistantTool[];
   toolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope, previousReply: (offset?:number) => Promise<string | undefined>): readonly AssistantTool[];
   glance?: {
     claim(owner: string, id: string, message: string): void;
@@ -556,6 +557,7 @@ export class AssistantService {
       };
       const turnTools: AssistantTool[] = [...this.tools, ...recallTools, ...(target?.routing ? [target.routing.tool] : []),
         ...(workbench && !request.glance && !state.idea ? [clockTool(() => this.context.now(), turn.user.created)] : []),
+        ...(stable && target?.pi ? this.context.piToolsForTurn?.(request,scope) ?? [] : []),
         ...(this.context.toolsForTurn?.(request, scope, previousReply) ?? []),
         ...(glance?.tool ? [glance.tool] : []), ...(glance?.readTool ? [glance.readTool] : [])];
       const tools = nativeSession

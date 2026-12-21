@@ -7,6 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@lumio/schema": "workspace:*"
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
+    "@lumio/schema": "workspace:*",
+    "quickjs-emscripten-core": "0.32.0"
   }
 }

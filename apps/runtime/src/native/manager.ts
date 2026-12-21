@@ -110,7 +110,7 @@ export class NativeManager {
   private fail(id: string, reason: string) {
     this.state(id, { state: "failed", error: reason });
   }
-  async receive(c: Exclude<NativeRuntimeCommand, { type: "synthesize" | "connection_auth" | "connection_usage" | "claude_usage" | "antigravity_usage" }>) {
+  async receive(c: Exclude<NativeRuntimeCommand, { type: "workspace" | "synthesize" | "connection_auth" | "connection_usage" | "claude_usage" | "antigravity_usage" }>) {
     if (c.type === "ack") {
       this.store.ack(c.session, c.sequence);
       return;

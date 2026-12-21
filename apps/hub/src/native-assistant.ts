@@ -25,6 +25,7 @@ import {
 } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import type { SqliteAIStore } from "@lumio/storage";
+import type { WorkspaceProgram, WorkspaceResult } from "@lumio/schema";
 import { AssistantError, foregroundSpecs, piSpecs, ToolInputError, type ForegroundContext, type AssistantContext } from "@lumio/assistant";
 import type { AssistantService } from "@lumio/assistant";
 import type { SqliteAssistantStore } from "@lumio/storage";
@@ -90,11 +91,13 @@ export class NativeAssistant {
       connectionAuth?: boolean;
       foreground?: boolean;
       v2?: boolean;
+      workspace?: boolean;
       connectionUsage?: boolean;
       claudeUsage?: boolean;
       antigravityUsage?: boolean;
     }
   >();
+  private calculations = new Map<string, {runtime:string; finish:(result?:WorkspaceResult)=>void}>();
   private synthesis = new Map<string, {runtime:string; finish:(content:string|null)=>void}>();
   private active = new Map<string, Active>();
   private authViews = new Map<string, { runtime: string; view: NativeConnectionView }>();
@@ -349,17 +352,19 @@ export class NativeAssistant {
     });
     return new Response(stream, {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Lumio-Native-Channel": id,
-        "X-Lumio-Foreground-Version":"2", "X-Lumio-Steering":"1","X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
+        "X-Lumio-Workspace":"1", "X-Lumio-Foreground-Version":"2", "X-Lumio-Steering":"1","X-Lumio-Foreground": "1", "X-Lumio-Native-Connection-Auth": "1", "X-Lumio-Native-Connection-Usage": "1", "X-Lumio-Native-Claude-Usage": "1", "X-Lumio-Native-Antigravity-Usage": "1" },
     });
   }
   channelOpen(ws: Socket) {
     const old = this.sockets.get(ws.data.runtime);
     if (old) for (const pending of this.synthesis.values()) if(pending.runtime===ws.data.runtime) pending.finish(null);
+    if (old) this.cancelCalculations(ws.data.runtime);
     old?.ws.close(1008, "Superseded");
     this.sockets.set(ws.data.runtime, { ws, ready: false });
   }
   channelClose(ws: Socket) {
     if (this.sockets.get(ws.data.runtime)?.ws !== ws) return;
+    this.cancelCalculations(ws.data.runtime);
     this.sockets.delete(ws.data.runtime);
     for (const pending of this.synthesis.values()) if (pending.runtime === ws.data.runtime) pending.finish(null);
     for (const pending of this.authPending.values()) if (pending.runtime === ws.data.runtime) pending.finish(offline());
@@ -405,6 +410,7 @@ export class NativeAssistant {
         return;
       }
       link.ready = true;
+      link.workspace = m.workspace;
       link.instance = m.instance;
       link.isolation = m.isolation;
       link.connectionAuth = m.connection_auth;
@@ -432,6 +438,11 @@ export class NativeAssistant {
       const pending = this.claudePending.get(m.command);
       if (link.claudeUsage && pending?.runtime === ws.data.runtime && pending.connection === m.connection && pending.generation === m.generation)
         pending.finish(m.result);
+      return;
+    }
+    if (m.type === "workspace_result") {
+      const pending = this.calculations.get(m.command);
+      if (link.workspace && pending?.runtime === ws.data.runtime) pending.finish(m.result);
       return;
     }
     if (m.type === "synthesis") {
@@ -607,6 +618,31 @@ export class NativeAssistant {
     if (this.ai.connection(s.connection.id)?.revision !== s.connection.revision ||
         this.ai.profile(s.profile.id)?.revision !== s.profile.revision) return;
     return s;
+  }
+
+  private cancelCalculations(runtime: string) {
+    for (const pending of this.calculations.values()) if (pending.runtime === runtime) pending.finish();
+  }
+
+  async compute(owner:string, target:string, program:WorkspaceProgram, signal?:AbortSignal) {
+    const runtime = this.hub.runtimes(new Date()).find(r => r.registration.name === target)?.actor;
+    if (owner !== this.config.assistantWorkOwner || !runtime || !this.sockets.get(runtime)?.workspace ||
+        signal?.aborted) return;
+    const command = randomUUID();
+    return new Promise<WorkspaceResult | undefined>(resolve => {
+      const finish = (result?:WorkspaceResult) => {
+        this.calculations.delete(command);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        resolve(result);
+      };
+      const abort = () => finish();
+      const timer = setTimeout(abort, 6000);
+      this.calculations.set(command, {runtime, finish});
+      signal?.addEventListener("abort", abort, {once:true});
+      try { this.send(runtime, {type:"workspace",command,program}); }
+      catch { finish(); }
+    });
   }
 
   /** A one-shot, tool-free wake-up. Never inject a background turn into a live native thread. */

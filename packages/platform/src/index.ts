@@ -10,3 +10,4 @@ export * from "./hub-checks.ts";
 
 export * from "./language.ts";
 export * from "./project-delivery.ts";
+export * from "./workspace.ts";

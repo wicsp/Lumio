@@ -4,6 +4,7 @@ import { idOf, NativeRuntimeCommand, NativeRuntimeMessage, type ClaudeBackground
 import type { RuntimeConfig } from "../config.ts";
 import { NativeLocalStore } from "./store.ts";
 import { ResearchControlResult } from "@lumio/schema";
+import { runWorkspaceScript } from "@lumio/platform";
 import { synthesize } from "../reader.ts";
 import { NativeManager } from "./manager.ts";
 import { ConnectionAuth } from "./connection-auth.ts";
@@ -65,8 +66,9 @@ export async function runNativeChannel(
     runtimeName: config.registration.name,
     codex: env.LUMIO_NATIVE_CODEX,
   }, accounts);
+  let computing = false;
   let synthesizing = false;
-  updates?.attach(() => manager.busy || synthesizing);
+  updates?.attach(() => manager.busy || synthesizing || computing);
   await manager.recover();
   try {
     while (!signal.aborted) {
@@ -84,6 +86,7 @@ export async function runNativeChannel(
         manager.exchange=response.headers.get("X-Lumio-Steering")==="1"?async packet=>
           ResearchControlResult.parse(await (await post(packet,"steer")).json()):undefined;
         const connectionAuth = response.headers.get("x-lumio-native-connection-auth") === "1";
+        const workspace = response.headers.get("x-lumio-workspace") === "1";
         const foregroundV2 = connectionAuth && response.headers.get("x-lumio-foreground-version") === "2";
         const connectionUsage = response.headers.get("x-lumio-native-connection-usage") === "1" && connectionAuth;
         const antigravityUsage = process.platform === "darwin" && !!antigravityConnection && response.headers.get("x-lumio-native-antigravity-usage") === "1";
@@ -91,7 +94,7 @@ export async function runNativeChannel(
           process.platform === "darwin" && !!claudeQuotaConnection;
         await post(
           NativeRuntimeMessage.parse({
-            type: "hello",
+            type: "hello", ...(workspace && {workspace:true}),
             protocol: 1,
             ...(foregroundV2 && {foreground_version: 2}),
             instance: randomUUID(),
@@ -150,6 +153,21 @@ export async function runNativeChannel(
                   if (current.signal.aborted || signal.aborted || controller !== current) return;
                   return post(NativeRuntimeMessage.parse({ type: "claude_usage", command: c.command, connection: c.connection, generation: c.generation, result }));
                 }).catch(() => current.abort());
+                continue;
+              }
+              if (c.type === "workspace") {
+                if (!workspace) throw new Error("Workspace not negotiated");
+                const sendResult = (result: import("@lumio/schema").WorkspaceResult) => {
+                  if (current.signal.aborted || signal.aborted || controller !== current) return;
+                  return post({type:"workspace_result",command:c.command,result});
+                };
+                if (computing || updates?.switching()) {
+                  await sendResult({ok:false,digest:c.program.digest,error:"busy"});
+                  continue;
+                }
+                computing = true;
+                void runWorkspaceScript(c.program).then(sendResult)
+                  .catch(() => current.abort()).finally(() => { computing = false; });
                 continue;
               }
               if (c.type === "synthesize") {
