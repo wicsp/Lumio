@@ -65,3 +65,24 @@ test("Pi reads only authorized documents, reports missing bodies and preserves j
   const args = {kind:"decision",text:"a = b", title:"one two"} as const;
   expect(WritingSave.parse(c.resolve("write",args).args)).toEqual({op:"create",...args});
 });
+
+test("workspace paths are distinct from notes and command discovery stays scoped to this turn", async () => {
+  const entries = ["list","save","read","run"].map(op => ({
+    spec:{name:"workspace__"+op,description:op,input_schema:{}},
+    effect:op==="save" ? "write" as const : "read" as const,execute:async()=>({}),
+  }));
+  const c = piCatalog(entries);
+  const path = "skills/lab/method.md";
+  const args = {path,summary:"Steps",content:"Use the current revision."};
+  expect(c.resolve("read",{ref:"skills/lab/"})).toEqual({name:"workspace__list",args:{prefix:"skills/lab/"}});
+  expect(c.resolve("read",{ref:path})).toEqual({name:"workspace__read",args:{path}});
+  expect(c.resolve("search",{scope:"workspace",query:"method"})).toEqual({name:"workspace__list",args:{query:"method"}});
+  expect(c.resolve("write",args)).toEqual({name:"workspace__save",args});
+  expect(c.resolve("write",{...args,title:"Ambiguous"}).name).toBe("command__invalid");
+  expect(c.resolve("exec",{command:"workspace disable"}).name).toBe("command__invalid");
+  expect(piCatalog([]).resolve("read",{ref:path}).name).toBe("command__invalid");
+  const help = c.tools.find(t=>t.spec.name==="command__help")!;
+  expect(await help.execute({command:"workspace"},ctx)).toMatchObject({
+    commands:["workspace list","workspace read","workspace save","workspace run"],
+  });
+});

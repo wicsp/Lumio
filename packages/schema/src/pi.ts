@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WorkspaceSave } from "./workspace.ts";
 import { WritingSave } from "./shared-input.ts";
 import { KnowledgeSearchArgs } from "./capabilities.ts";
 
@@ -8,8 +9,8 @@ export const PiInputs = {
     ref: z.string().min(1).max(1024),
     view: z.enum(["document", "original", "links", "evidence"]).optional(),
   }),
-  search: KnowledgeSearchArgs,
-  write: WritingSave.options[0].omit({ op: true }),
+  search: z.union([KnowledgeSearchArgs, z.strictObject({scope:z.literal("workspace"),query:z.string().max(160)})]),
+  write: z.union([WritingSave.options[0].omit({ op: true }), WorkspaceSave]),
   edit: WritingSave.options[1].omit({op:true}),
   exec: z.strictObject({
     command: z.string().min(1).max(128),

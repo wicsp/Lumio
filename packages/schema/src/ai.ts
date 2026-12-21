@@ -1,3 +1,4 @@
+import { WorkspaceRequest, WorkspaceResponse } from "./workspace.ts";
 import { z } from "zod";
 import { AntigravityResult, AIQuotaSnapshot, ClaudeQuotaAccount, ClaudeBackgroundResult } from "./ai-usage.ts";
 import { idOf, Timestamp, Revision, RequestId, RuntimeName } from "./common.ts";
@@ -114,6 +115,7 @@ export function isForegroundSession(session: Pick<NativeSession, "foreground_ver
     return session.foreground_version === 2 || session.capabilities.includes("skill__load");
 }
 export const NativeRuntimeCommand = z.discriminatedUnion("type", [
+    WorkspaceRequest,
     z.strictObject({ type: z.literal("synthesize"), command: z.string().uuid(), owner: idOf("act"), connection: idOf("aic"),
         binding: NativeAccountBinding, model: z.string().min(1).max(256), system: z.string().max(4000), input: z.string().max(96000) }),
     z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
@@ -128,8 +130,9 @@ export const NativeRuntimeCommand = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("ack"), session: idOf("ais"), sequence: z.number().int().nonnegative() })
 ]);
 export const NativeRuntimeMessage = z.discriminatedUnion("type", [
+    WorkspaceResponse,
     z.strictObject({ type: z.literal("synthesis"), command: z.string().uuid(), content: z.string().max(32000).nullable() }),
-    z.strictObject({ type: z.literal("hello"), protocol: z.literal(1), instance: z.string(), version: z.string(), isolation: z.enum(["macos-seatbelt", "unsupported"]), foreground: z.literal(true).optional(), foreground_version: z.literal(2).optional(), connection_auth: z.literal(true).optional(), connection_usage: z.literal(true).optional(), antigravity_usage: z.literal(true).optional(), claude_usage: z.literal(true).optional() }),
+    z.strictObject({ type: z.literal("hello"), workspace: z.literal(true).optional(), protocol: z.literal(1), instance: z.string(), version: z.string(), isolation: z.enum(["macos-seatbelt", "unsupported"]), foreground: z.literal(true).optional(), foreground_version: z.literal(2).optional(), connection_auth: z.literal(true).optional(), connection_usage: z.literal(true).optional(), antigravity_usage: z.literal(true).optional(), claude_usage: z.literal(true).optional() }),
     z.strictObject({ type: z.literal("antigravity_usage"), command: z.string().uuid(), connection: idOf("aic"),
         generation: z.string().uuid(), result: AntigravityResult }),
     z.strictObject({ type: z.literal("claude_usage"), command: z.string().uuid(), connection: idOf("aic"),

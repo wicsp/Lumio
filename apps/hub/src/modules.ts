@@ -6,6 +6,8 @@ import { ParallelResearch } from "./parallel-research.ts";
 import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
+import { Workspace } from "./workspace.ts";
+import { workspaceTools } from "./workspace-tools.ts";
 import {writingTools} from "./shared-writing.ts";
 import { GitHubOwner } from "./github-owner.ts";
 import { GitHubAccount } from "./github-account.ts";
@@ -303,7 +305,9 @@ export class BusinessModules {
       return model && { model, settings:{ model:config.assistantModel?.model ?? "default" } };
     },now);
     this.shared=new SharedInput(config,store,this,options.authorize??authorize,now);
+    const workspace = new Workspace(store.db,now);
     const assistantContext: AssistantContext = {
+      piToolsForTurn:(input,scope)=>workspaceTools(workspace,store,this,options.authorize??authorize,input,scope),
       text: msg, now, id, toolActor: store.assistantActor(),
       glance: {
         claim: (owner, glance, message) => { this.glances.claim(glance, owner, "message", message); },

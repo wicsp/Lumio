@@ -357,6 +357,10 @@ export const CONTRACTS = {
   "exploration-command": ExplorationCommand,
   "decision-gate-binding": DecisionGateBinding,
   "decision-gate-binding-update": DecisionGateBindingUpdate,
+  "workspace-list": WorkspaceCommands.list, "workspace-save": WorkspaceCommands.save,
+  "workspace-read": WorkspaceCommands.read, "workspace-history": WorkspaceCommands.history,
+  "workspace-run": WorkspaceCommands.run, "workspace-disable": WorkspaceCommands.disable,
+  "workspace-restore": WorkspaceCommands.restore, "workspace-clear": WorkspaceCommands.clear,
   "pi-read": PiInputs.read, "pi-search": PiInputs.search, "pi-write": PiInputs.write,
   "pi-edit": PiInputs.edit, "pi-exec": PiInputs.exec, "pi-help": PiHelp,
   "foreground-binding": ForegroundBinding, "foreground-update": ForegroundUpdate,
@@ -390,5 +394,7 @@ export * from "./glance.ts";
 export * from "./image-hosting.ts";
 
 export * from "./commands.ts";
+export * from "./workspace.ts";
+import { WorkspaceCommands } from "./workspace.ts";
 import { PiHelp, PiInputs } from "./pi.ts";
 export * from "./pi.ts";

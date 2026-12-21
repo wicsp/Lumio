@@ -22,6 +22,7 @@ async function until<T>(get: () => Promise<T> | T, predicate: (v: T) => boolean,
     await Bun.sleep(20);
 } throw new Error("Synthetic condition timed out"); }
 async function fixture(options: {
+    workspace?: boolean;
     official?: boolean;
     connectionAuth?: boolean;
     connectionUsage?: boolean;
@@ -31,8 +32,12 @@ async function fixture(options: {
     const state = join(root, "hub"), local = join(root, "runtime");
     await mkdir(local);
     const config = readConfig({ LUMIO_STATE_DIR: state, LUMIO_HUB_LISTEN: "127.0.0.1:0" });
+    const seed = options.workspace===undefined ? undefined : await (await import("../apps/hub/src/store.ts")).HubStore.open(state);
+    const assigned = seed?.createActor("synthetic-human","human");
+    seed?.close();
+    if (assigned) config.assistantWorkOwner = assigned.id;
     const hub = await startHub(config, { log: () => { }, assistantHome: join(root, "home") });
-    const owner = hub.store.createActor("synthetic-human", "human"), token = hub.store.createToken("synthetic-human", owner.name);
+    const owner = assigned ?? hub.store.createActor("synthetic-human", "human"), token = hub.store.createToken("synthetic-human", owner.name);
     const actor = hub.store.createActor("synthetic-runtime", "runtime"), runtimeToken = hub.store.createToken("synthetic-runtime", actor.name);
     const url = `http://127.0.0.1:${hub.server.port}`, client = createClient({ url, token });
     const codexVersion = options.codexVersion ?? "0.166.0";
@@ -96,6 +101,12 @@ async function fixture(options: {
                                 await chmod(auth, 0o600);
                             }
                         }
+                        if (c.type==="workspace") {
+                            if (!options.workspace) throw Error("unnegotiated workspace");
+                            const {runWorkspaceScript} = await import("../packages/platform/src/workspace.ts");
+                            await post({type:"workspace_result",command:c.command,result:await runWorkspaceScript(c.program)});
+                            continue;
+                        }
                         if(c.type==="synthesize") throw Error("unnegotiated synthesis");
                         await manager.receive(c);
                     }
@@ -107,7 +118,7 @@ async function fixture(options: {
             await reader.cancel().catch(() => { });
             reader.releaseLock();
         } })();
-        await post({ type: "hello", protocol: 1, instance: "synthetic-runtime-instance", version: "1", isolation: "macos-seatbelt",
+        await post({ type: "hello", ...(options.workspace && response.headers.get("x-lumio-workspace")==="1" && {workspace:true}), protocol: 1, instance: "synthetic-runtime-instance", version: "1", isolation: "macos-seatbelt",
             ...(accounts ? { connection_auth: true, foreground: true } : {}), ...(options.connectionUsage ? { connection_usage: true } : {}) });
         await until(() => client.aiRuntimes(), r => r.some(v => v.online));
     };
@@ -117,6 +128,22 @@ async function fixture(options: {
     const close = async () => { await manager.stop(); await accounts?.stop(); channel = undefined; abort?.abort(); await reading; await hub.stop(); store.close(); await rm(root, { recursive: true, force: true }); };
     return { actor, runtimeToken, root, local, hub, client, profile, connection, create, close, store, manager, accounts, url, owner, connect };
 }
+test("workspace computation requires the assigned owner and a negotiated Runtime", async () => {
+  const {workspaceDigest} = await import("../packages/platform/src/workspace.ts");
+  const content = "return input.length", digest = workspaceDigest(content);
+  const program = {content,digest,input:"abc"};
+  const legacy = await fixture({workspace:false});
+  try {
+    expect(await legacy.hub.modules.native.compute(legacy.owner.id,"synthetic-runtime",program)).toBeUndefined();
+  } finally { await legacy.close(); }
+  const f = await fixture({workspace:true});
+  try {
+    const compute = (owner:string,target:string)=>f.hub.modules.native.compute(owner,target,program);
+    expect(await compute("other","synthetic-runtime")).toBeUndefined();
+    expect(await compute(f.owner.id,"unknown")).toBeUndefined();
+    expect(await compute(f.owner.id,"synthetic-runtime")).toEqual({ok:true,digest,json:"3"});
+  } finally { await f.close(); }
+});
 test("native steering binds expected turn and distinguishes timeout, stale acknowledgement and rejection",async()=>{
   const run=(request:Parameters<typeof steerNative>[0]["request"])=>steerNative({request},"thread","native","extra");
   expect(await run(async(method,params)=>{

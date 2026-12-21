@@ -1163,6 +1163,21 @@ test("Pi binding survives restart, rejects stale edits, and only labels a contri
     expect(body).toContain("a = b + 2");
     expect(body).not.toContain("a = b + 1");
     expect(body.match(/Decision|决定/g)).toHaveLength(1);
+    const path = "scripts/test/identity.js";
+    const content = "return input";
+    plan.push(async () => [{name:"write",args:{path,content,summary:"Echo",
+      samples:[{input:"a = b",expected:"a = b"}]}}]);
+    await f.chat("Keep this reusable identity script.");
+    const snapshot = join(f.root,"workspace-backup"), restore = join(f.root,"workspace-restore");
+    await backupBusiness(join(f.root,"state"),snapshot);
+    await restoreBusiness(snapshot,restore);
+    using db = new Database(join(restore,"hub.sqlite"));
+    const {Workspace} = await import("../src/workspace.ts");
+    const restored = new Workspace(db,()=>new Date());
+    const context = {owner,source:"fixture",check:async()=>{},compute:async()=>undefined};
+    expect(await restored.apply(context,{op:"run",path,revision:1,input:"new = value"}))
+      .toMatchObject({output:"new = value",revision:1});
+    expect(await restored.apply(context,{op:"read",path})).not.toHaveProperty("owner");
     const off = await native.setForeground(owner, {
       profile:profile.id, request_id:randomUUID(), expected_revision:binding.revision,
     });
