@@ -48,10 +48,12 @@ test("Pi reads only authorized documents, reports missing bodies and preserves j
     spec:{name,description:name,input_schema:{}}, effect:"read", execute,
   });
   const c = piCatalog([
+    read("writing__hold", async () => ({})),
     read("capture__status", async () => ({state,note})),
     read("writing__read", async args => { if (state === "ready" && args.note===note) return {body:"evidence"}; throw Error(); }),
     read("result__read", async args => args), read("writing__save", async args => args),
   ]);
+  expect(c.resolve("exec",{command:"notes hold",args:{}})).toEqual({name:"writing__hold",args:{}});
   const receipt = c.resolve("read",{ref:"cap_00000000000000000000000001"});
   const tool = c.tools.find(t => t.spec.name === receipt.name)!;
   expect(tool.transient).toBe(true);
