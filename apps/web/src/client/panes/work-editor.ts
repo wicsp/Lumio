@@ -411,7 +411,7 @@ export class WorkEditor {
     const r = this.record, button = this.delegateButton;
     if (!button || r.type !== "task") return;
     const blocked = isBlocked(r);
-    const available = !this.dispatchReceipt && r.outcome === "open" && r.turn.reason !== "working" && r.turn.holder !== "nobody" && !blocked;
+    const available = !this.dispatchReceipt && r.outcome === "open" && r.turn.reason !== "working" && r.turn.reason !== "on_hold" && !blocked;
     if (available) button.setAttribute("data-pad-action", "delegate");
     else button.removeAttribute("data-pad-action");
     button.disabled = blocked || !!this.dispatchReceipt;
@@ -813,7 +813,7 @@ export class WorkEditor {
     const task = this.record;
     if (task.outcome !== "open") { toast(t("Reopen the task before delegating it."), "error"); return; }
     if (task.turn.reason === "working") { toast(t("{0} is still working on this task.", task.turn.parallel ? task.turn.parallel.map(branch => branch.agent).join(t(", ")) : task.turn.holder), "error"); return; }
-    if (task.turn.holder === "nobody") { toast(t("This task is on hold. Choose “I'll handle it” first."), "error"); return; }
+    if (task.turn.reason === "on_hold") { toast(t("This task is on hold. Choose “I'll handle it” first."), "error"); return; }
     if (isBlocked(task)) { toast(t("Prerequisites not done: {0}", blockingTitles(task, this.byId).join(t(", "))), "error"); return; }
     const run = task.plan;
     const stage = run && run.stage !== "end" ? run.plan.stages.find(value => value.id === run.stage) : undefined;
@@ -1082,6 +1082,7 @@ export function describeTurn(change: WorkTaskDetail["turns"][number], plan?: { s
   if (to.parallel) return ["play", t("Running in parallel: {0}", to.parallel.map(branch => t("{0} (step {1}, round {2})", branch.agent, branch.stage, branch.round)).join(t(", ")))];
   if (to.reason === "working") return ["play", to.stage ? t("Delegated to {0} (round {1}, step {2})", to.holder, to.round ?? "?", to.stage) : t("Delegated to {0} (round {1})", to.holder, to.round ?? "?")];
   if (to.holder === "external") return ["clock", to.note ? t("Waiting on others: {0}", to.note) : t("Waiting on others")];
+  if (to.reason === "idle") return ["check", t("Delivered · ready to continue")];
   if (to.holder === "nobody") return ["pause", t("Put on hold")];
   const agent = workingAgent(from, to.stage);
   switch (to.reason) {
@@ -1105,7 +1106,7 @@ function actorName(client: Client, id: string): Promise<string | undefined> {
 /** 「评论并继续」交给谁：计划当前的 agent 步骤，否则最近一轮的 agent；不能继续时返回 undefined。 */
 export function continueTarget(input: WorkTaskDetail): string | undefined {
   const task = input.task;
-  if (task.outcome !== "open" || task.turn.reason === "working" || task.turn.holder === "nobody") return undefined;
+  if (task.outcome !== "open" || task.turn.reason === "working" || task.turn.reason === "on_hold") return undefined;
   if (task.plan) {
     const stage = task.plan.stage === "end" ? undefined : task.plan.plan.stages.find(value => value.id === task.plan!.stage);
     return stage?.kind === "agent" ? stage.agent : undefined;

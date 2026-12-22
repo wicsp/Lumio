@@ -308,7 +308,7 @@ test("a project without a repository or fixed directory can dispatch preauthoriz
   expect(sync.jobs[0]?.worktree).toBeUndefined();
 });
 
-test("a single-slot coordinator yields, waits for every helper across restart, requests a correction, and is the only task requiring human review", async () => {
+test("a single-slot coordinator yields, waits for every helper across restart, requests a correction, and stays open after final delivery", async () => {
   const gpu = hub.store.createActor("gpu", "runtime").id;
   const gpuToken = hub.store.createToken("synthetic-gpu", "gpu");
   hub.store.registerRuntime(gpu, { protocol_version: 2, name: "gpu", engines: [{ name: "pi", version: "test", sandbox: "none" }],
@@ -398,7 +398,7 @@ test("a single-slot coordinator yields, waits for every helper across restart, r
   await ack(Job.parse(hub.store.executionStore.get(final.id)));
   expect((await finish(b, finalAccess.token, "accept-corrected-result")).status).toBe(200);
   await complete(final, runtime, { status: "done", report: "Reviewed both device reports" });
-  expect((await attention()).map(value => value.task)).toEqual([root]);
+  expect((await attention()).map(value => value.task)).toEqual([]);
   expect(hub.modules.work.detail(root).executions).toHaveLength(3);
   expect(hub.modules.work.detail(b).executions).toHaveLength(2);
 });
@@ -476,7 +476,7 @@ test("the coordinator can finish failed same-device work and preserve its execut
   expect(hub.store.executionStore.get(localJob.spec.id)?.result).toMatchObject(failure);
   await complete(round, { status: "done", report: "Local results verified; remote inspection remains blocked." });
   const attention = WorkAttention.array().parse(await (await api("/v2/work/attention")).json());
-  expect(attention.map(value => value.task)).toEqual([root]);
+  expect(attention.map(value => value.task)).toEqual([]);
 });
 
 test("a late helper result after the owner cancels the coordinating task remains in history", async () => {

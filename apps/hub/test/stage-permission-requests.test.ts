@@ -100,7 +100,7 @@ test("Runtime delivers a permission marker, human approval resumes the same Code
   expect(await command("work.task.grant", grant, "synthetic-permission-approval")).toEqual(reply);
   expect((await send("work.task.grant", grant)).status).toBe(409);
   if (reply.kind !== "job") throw new Error("resumed job expected");
-  await eventually(() => hub.modules.work.task(task.id).turn.reason === "review");
+  await eventually(() => hub.modules.work.task(task.id).turn.reason === "idle");
   const last = Job.parse(await (await request(`/v2/execution/jobs/${reply.job.spec.id}`)).json());
   expect(last.status).toBe("done");
   expect(last.result?.report).toContain("[REDACTED]");

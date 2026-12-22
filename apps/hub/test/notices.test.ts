@@ -202,7 +202,7 @@ test.each(["en", "zh"])("delegated article research is saved and reopened from t
   } finally { await f.close(); }
 });
 
-test("round pre-read waits for the main turn and only notifies about the original Work report", async () => {
+test("a question waits for the main turn and notifies only once", async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const requests: AssistantModelRequest[] = [];
   const receiver = pushReceiver(), pushes: unknown[] = [];
@@ -229,6 +229,8 @@ test("round pre-read waits for the main turn and only notifies about the origina
     await entered.promise;
     const report = "Synthetic result to pre-read.";
     const sent = await f.result(job, report);
+    sent.body.status = "waiting_for_human";
+    sent.body.question = report;
     expect((await sent.submit()).status).toBe(200);
     expect((await sent.submit()).status).toBe(200);
     await f.hub.modules.notices.drain();
@@ -255,7 +257,7 @@ test("round pre-read waits for the main turn and only notifies about the origina
     expect(notice.comment).toBeUndefined();
     expect(f.hub.store.db.query("SELECT token_label FROM audit WHERE token_label='assistant-pre-read' AND operation='work.task.comment'").all()).toHaveLength(0);
     await f.hub.modules.notifications.drain();
-    expect(pushes).toEqual([{ kind: "turn.review", title: subject.title, path: "#work/" + subject.id }]);
+    expect(pushes).toEqual([{ kind: "turn.answer", title: subject.title, path: "#work/" + subject.id }]);
 
     const follow = await stream(await f.api("/v2/assistant/chat", "POST", {
       request_id: randomUUID(), conversation, message: "How did the round go?", focus: { primary: notice.subject },

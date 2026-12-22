@@ -303,7 +303,13 @@ export const DiscussionItem=z.strictObject({
   linked_desk:DiscussionQuery.shape.desk, presentation:z.enum(["stale","deferred"]).optional(),
 });
 export type DiscussionItem=z.infer<typeof DiscussionItem>;
+export const TypstPublishRequest = z.strictObject({job:idOf("job")});
+export const TypstPublished = z.strictObject({
+  note:idOf("idea"), pdf:idOf("art"), zip:idOf("art"),
+});
+export type TypstPublished = z.infer<typeof TypstPublished>;
 export const Utterance=z.strictObject({
+  typst: z.union([z.literal("pending"), TypstPublished]).optional(),
   id:idOf("job"),job:idOf("job"),request_id:RequestId,created:Timestamp,content:z.string().trim().min(1).max(12000),
 });
 export const DiscussionPage=z.strictObject({utterances:z.array(Utterance).max(40).optional(),work:z.array(WorkReply).max(40).optional(),updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});

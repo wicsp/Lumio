@@ -145,7 +145,7 @@ test("404/410 remove devices; other status/network failures retain sanitized las
   expect(hub.modules.notifications.push.devices(owner)[0]!.last_error).toBeUndefined();
 });
 
-test("committed hand-back records notify answer/review/failed once; todo and replayed results never notify", async () => {
+test("committed hand-back records notify answer/failed once; todo and replayed results never notify", async () => {
   await subscribe();
   for (const status of ["done", "waiting_for_human", "failed", "unknown", "cancelled"] as const) {
     const created = await command("work.task.create", { title: "Synthetic task", description: "Secret description must never be pushed" });
@@ -158,16 +158,16 @@ test("committed hand-back records notify answer/review/failed once; todo and rep
     const result = { job: started.job.spec.id, lease: started.job.spec.lease, status, finished: new Date().toISOString(), report: "Secret report", ...(status === "waiting_for_human" ? { question: "Secret question" } : {}) };
     expect((await request("/v1/runtime/results", "POST", result, runtime)).status).toBe(200);
     await hub.modules.notifications.drain();
-    if (status === "cancelled") expect(received).toHaveLength(before);
+    if (status === "cancelled" || status === "done") expect(received).toHaveLength(before);
     else {
       expect(received).toHaveLength(before + 1);
-      expect(received.at(-1)!.payload).toEqual({ title: "Synthetic task", kind: status === "done" ? "turn.review" : status === "waiting_for_human" ? "turn.answer" : "turn.failed", path: `#work/${created.task.id}` });
+      expect(received.at(-1)!.payload).toEqual({ title: "Synthetic task", kind: status === "waiting_for_human" ? "turn.answer" : "turn.failed", path: `#work/${created.task.id}` });
     }
     expect((await request("/v1/runtime/results", "POST", result, runtime)).status).toBe(200);
-    await hub.modules.notifications.drain(); expect(received.length).toBe(before + (status === "cancelled" ? 0 : 1));
+    await hub.modules.notifications.drain(); expect(received.length).toBe(before + (status === "cancelled" || status === "done" ? 0 : 1));
     const current = hub.modules.work.task(created.task.id);
     await command("work.task.hand", { task: current.id, expected_revision: current.revision, to: "human" });
-    await hub.modules.notifications.drain(); expect(received.length).toBe(before + (status === "cancelled" ? 0 : 1));
+    await hub.modules.notifications.drain(); expect(received.length).toBe(before + (status === "cancelled" || status === "done" ? 0 : 1));
   }
 });
 

@@ -1,4 +1,4 @@
-import { DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
+import { TypstPublishRequest, DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
 import { changeTopic } from "./topics.ts";
 import { RevisionCommand, MemorySetting, Id as NoteId } from "@lumio/schema";
 import { CoreError as RevisionError } from "@lumio/foundation";
@@ -145,6 +145,7 @@ export const V2_ROUTES = [
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/brief\/refresh$/, path: "/v2/desk/brief/refresh" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/context-inspector$/, path: "/v2/desk/context-inspector" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings\/feed$/, path: "/v2/assistant/readings/feed" },
+  { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/typst$/, path:"/v2/assistant/typst" },
   { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/discussion$/, path:"/v2/assistant/discussion" },
   { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/inputs$/, path:"/v2/assistant/inputs" },
   { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/readings\/subscription$/, path: "/v2/assistant/readings/subscription" },
@@ -171,6 +172,13 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if (route.path === "/v2/assistant/typst") {
+      if (identity.actor.role !== "human" || decision.result !== "allow") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
+      const input = TypstPublishRequest.safeParse(await json(request));
+      if (!input.success) throw new HubError("INVALID",{key:"v2.invalid_assistant_request_parameters",args:[]});
+      server.timeout(request, 120);
+      return Response.json(await modules.publications.save(identity.actor.id, input.data.job));
+    }
     if (route.path === "/v2/assistant/discussion") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
       const parsed = DiscussionQuery.safeParse(await json(request));

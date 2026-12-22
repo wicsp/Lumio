@@ -130,7 +130,7 @@ export const TaskOutcome = z.enum(TASK_OUTCOMES);
 /** 持有者：人、某个 agent（engine@device）、外部、无人。 */
 /** agents：交接图中多个 agent 阶段同时执行（ADR 0049 第 2 节），各分支见 Turn.parallel。 */
 export const TurnHolder = z.union([z.literal("human"), z.literal("external"), z.literal("nobody"), z.literal("agents"), AgentTarget]);
-export const TURN_REASONS = ["todo", "answer", "review", "failed", "working", "waiting", "on_hold"] as const;
+export const TURN_REASONS = ["todo", "answer", "review", "failed", "working", "waiting", "on_hold", "idle"] as const;
 export const TurnReason = z.enum(TURN_REASONS);
 /** 需要人回应的原因：出现在「需要你处理」并触发推送。 */
 export const RESPONSE_REASONS = ["answer", "review", "failed"] as const;
@@ -139,7 +139,7 @@ const HUMAN_REASONS = ["todo", "answer", "review", "failed"];
 const reasonFits = (holder: string, reason: string) =>
   holder === "human" ? HUMAN_REASONS.includes(reason)
     : holder === "external" ? reason === "waiting"
-      : holder === "nobody" ? reason === "on_hold"
+      : holder === "nobody" ? reason === "on_hold" || reason === "idle"
         : reason === "working";
 
 /** 不带 to 委派时目标从哪里来（ADR 0044 第 2 节）：显式、交接计划、最近一轮、项目默认。 */

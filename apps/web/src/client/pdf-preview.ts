@@ -17,6 +17,14 @@ export function previewPdf(blob: Blob, name: string, save: () => void) {
     { wide: true },
   );
   dialog.classList.add("pdf-preview");
+  if (document.fullscreenEnabled && canvas.requestFullscreen) {
+    const present = h("button", { type:"button", class:"btn", onclick: () => {
+      canvas.tabIndex = -1;
+      canvas.focus();
+      void canvas.requestFullscreen().catch(() => canvas.focus());
+    } }, t("Full screen"));
+    search.before(present);
+  }
   let busy = true;
   const lock = () => {
     search.disabled = previous.disabled = next.disabled = busy = true;

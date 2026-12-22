@@ -74,9 +74,9 @@ export async function runWork(kind: "task" | "project", args: string[], log: (li
     } else {
       const tasks = await client.workTasks({ project: values.project, status: values.status, query: values.query,
         readiness: values.ready ? "ready" : values.blocked ? "blocked" : undefined, tag: values.tag, parent: values.parent });
-      const groups = ["me", "agents", "external", "hold"] as const;
+      const groups = ["me", "agents", "external", "idle", "hold"] as const;
       if (values.turn && !groups.includes(values.turn as typeof groups[number])) throw new Error(msg("work.invalid_turn"));
-      const group = (task: typeof tasks[number]) => task.turn.holder === "human" ? "me" : task.turn.holder === "external" ? "external" : task.turn.holder === "nobody" ? "hold" : "agents";
+      const group = (task: typeof tasks[number]) => task.turn.reason === "idle" ? "idle" : task.turn.holder === "human" ? "me" : task.turn.holder === "external" ? "external" : task.turn.holder === "nobody" ? "hold" : "agents";
       const filtered = tasks.filter(task => !values.turn || group(task) === values.turn);
       if (values.json) emit(filtered); else for (const key of groups) {
         const rows = filtered.filter(task => group(task) === key);

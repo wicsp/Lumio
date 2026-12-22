@@ -410,6 +410,9 @@ export function WhisperBar({
             <button className="absolute inset-0" aria-label={t("New reply") + " · " + quickPreview(speech.content)}
               onClick={() => onExpandChat(speechKey(speech))} />
           </div>
+          {speech.typst && speech.typst !== "pending" && (
+            <button className="btn btn-small" data-library-file={speech.typst.pdf}>{t("Preview PDF")}</button>
+          )}
           <button aria-label={lang()==="zh"?"收起新回复":"Dismiss new reply"} onClick={()=>onWorkDismiss?.(speechKey(speech))}><X size={15}/></button>
         </div>
       )}

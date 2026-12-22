@@ -295,13 +295,13 @@ export class WorkPane {
     // 不是轮到你的待办时，副标题说明轮到谁（agent、外部、搁置、需要你处理的原因）。
     const holder = target ? t("Delegation submitted to {0}", target) : group === "todo" || group === "blocked" || group === "done" || group === "cancelled" ? undefined : turnText(task);
     const sub = [project && h("span", { class: "project-chip" }, icon("folder", "icon"), project),
-      holder && h("span", { class: `who-chip${group === "needs" ? " is-needs" : ""}` }, icon(group === "agents" ? "bot" : group === "external" ? "clock" : group === "hold" ? "pause" : "alert"), holder),
+      holder && h("span", { class: `who-chip${group === "needs" ? " is-needs" : ""}` }, icon(group === "agents" ? "bot" : group === "external" ? "clock" : group === "hold" ? "pause" : group === "idle" ? "check" : "alert"), holder),
       task.plan && h("span", { class: "who-chip", title: t("Has a handoff plan") }, icon("route")),
       // 被阻塞（ADR 0039）：叠加在轮到谁之上；悬停列出还没完成的前置。
       isBlocked(task) && h("span", { class: "who-chip is-blocked", title: t("Waiting on: {0}", blockingTitles(task, new Map(this.tasks.map(item => [item.id, item]))).join(t(", "))) },
         icon("link"), t("Waiting on {0}", task.blocked_by!.length))].filter(Boolean) as HTMLElement[];
     const row = h("div", { class: `row t-${group}`, "data-id": task.id, "data-pad-menu": true,
-      "data-pad-delegate": !target && task.outcome === "open" && task.turn.reason !== "working" && task.turn.holder !== "nobody" && !isBlocked(task), role: "button", tabindex: "0",
+      "data-pad-delegate": !target && task.outcome === "open" && task.turn.reason !== "working" && task.turn.reason !== "on_hold" && !isBlocked(task), role: "button", tabindex: "0",
       onclick: () => void this.open(task.id), onkeydown: (event: Event) => { if ((event as KeyboardEvent).key === "Enter" && event.target === event.currentTarget) void this.open(task.id); } },
       statusBtn,
       h("span", { class: "row-main" }, h("span", { class: "row-title" }, task.title), sub.length ? h("span", { class: "row-sub" }, ...sub) : null),

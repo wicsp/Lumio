@@ -117,13 +117,13 @@ export class WorkService {
     const trashed = this.store.trash(id);
     const value = !trashed && this.store.task(id);
     if (!value) throw new WorkError("NOT_FOUND", { key: "index.task_not_found", args: [] }, trashed && TRASHED_REASON);
-    return WorkTask.parse(value);
+    return currentTask(WorkTask.parse(value));
   }
   /** Batch reads resolve dependencies, project defaults and latest agents without per-task queries. */
   tasks(filter: WorkTaskListArgs = {}): WorkTask[] {
     const query = filter.query?.trim().toLocaleLowerCase();
     const hidden = new Set(this.store.trashed().map(item => item.id));
-    const visible = WorkTask.array().parse(this.store.tasks()).filter(task => !hidden.has(task.id));
+    const visible = WorkTask.array().parse(this.store.tasks()).map(currentTask).filter(task => !hidden.has(task.id));
     const byId = new Map(visible.map(task => [task.id, task]));
     const tasks = visible.map(task => this.withReadiness(task, id => byId.get(id))).filter(task =>
       (!filter.project || task.project === filter.project) && (!filter.status || taskListStatus(task) === filter.status)
@@ -147,7 +147,7 @@ export class WorkService {
     });
   }
   private withReadiness(task: WorkTask, lookup = (id: string) => this.store.trash(id) ? undefined : this.store.task(id)): WorkTask {
-    return { ...task, blocked_by: task.dependencies.filter(id => lookup(id)?.outcome === "open") };
+    return { ...task, blocked_by: task.dependencies.filter(id => blocks(lookup(id))) };
   }
   private withTaskFacts(task: WorkTask, current = task, executions = this.store.executions(current.id)): WorkTask {
     const project = current.project && !this.store.trash(current.project) ? this.store.project(current.project) : undefined;
@@ -357,7 +357,7 @@ export class WorkService {
   }
 
   private checkDispatch(task: WorkTask, automatic?: boolean): void {
-    if (task.outcome !== "open" || task.turn.holder === "nobody" || (task.turn.reason === "working" && !automatic)) {
+    if (task.outcome !== "open" || task.turn.reason === "on_hold" || (task.turn.reason === "working" && !automatic)) {
       throw new WorkError("CONFLICT", { key: "index.task_is_done_cancelled_or_paused", args: [] });
     }
     this.requireReady(task);
@@ -900,6 +900,15 @@ export class WorkService {
 }
 
 /** Compatibility projection for existing read filters and the R4-5 Web transition. */
+// Project old, successful unplanned rounds without changing their audit trail.
+function currentTask(task: WorkTask): WorkTask {
+  return task.outcome === "open" && !task.plan && task.turn.reason === "review" && task.turn.job && !task.turn.stage
+    ? { ...task, turn: { ...task.turn, holder: "nobody", reason: "idle" } } : task;
+}
+function blocks(task: WorkTask | undefined) {
+  return task?.outcome === "open" && currentTask(task).turn.reason !== "idle";
+}
 export function taskListStatus(task: WorkTask): string {
+  if (task.outcome === "open" && task.turn.reason === "idle") return "active";
   return task.outcome !== "open" ? task.outcome : task.turn.holder === "nobody" ? "paused" : task.turn.holder === "external" ? "waiting" : task.turn.reason === "todo" ? "todo" : "active";
 }
