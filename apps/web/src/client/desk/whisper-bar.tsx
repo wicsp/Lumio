@@ -300,6 +300,11 @@ export function WhisperBar({
         true,
       )) {
         if (controller.signal.aborted) break;
+        if (ev.type === "model_waiting" && ev.retry) {
+          acc = "";
+          onLiveChange({ input:record, text: "" });
+          preview(t("Retrying model response…"));
+        }
         if (!unified && ev.type==="model_waiting" && ev.parallel) paired.current=true;
         if (ev.type === "result") {
           succeeded = true;

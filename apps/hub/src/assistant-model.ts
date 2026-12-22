@@ -21,9 +21,9 @@ export function modelConfiguration(env: NodeJS.ProcessEnv): ModelConfiguration |
   return { baseUrl: url.href.replace(/\/+$/, ""), model, credential: () => key || undefined };
 }
 
-const invalid = () => new AssistantError("INVALID", { key: "assistant-model.model_returned_an_incomplete_or_unsupported_response_check_api_compa", args: [] });
+const invalid = (retry = true) => new AssistantError("INVALID", { key: "assistant-model.model_returned_an_incomplete_or_unsupported_response_check_api_compa", args: [] }, retry ? "model_protocol" : undefined);
 function deepSeekResponseProblem(kind: "generation" | "search" | "truncated" | "length" | "filtered"): AssistantError {
-  return new AssistantError("INVALID", { key: `assistant-model.deepseek.${kind}`, args: [] });
+  return new AssistantError("INVALID", { key: `assistant-model.deepseek.${kind}`, args: [] }, kind==="truncated" ? "model_protocol" : undefined);
 }
 
 function checkDeepSeekFinish(finish: unknown) {
@@ -41,7 +41,7 @@ const DEEPSEEK_IMAGE_MODELS = new Set(["deepseek-flash", "deepseek-v4-flash", "d
 
 /** Legacy requests keep their prior non-thinking default; Profiles explicitly opt in. */
 export function modelRequestOptions(baseUrl:string,input?:Pick<AssistantModelRequest,"thinking"|"reasoning_effort">):Record<string,unknown>{
- const thinking=input?.thinking;const known=new URL(baseUrl).hostname==="api.deepseek.com";if(!known&&((thinking&&thinking!=="default")||input?.reasoning_effort))throw invalid();if(input?.reasoning_effort&&!["low","high","max"].includes(input.reasoning_effort))throw invalid();return {...(thinking&&thinking!=="default"?{thinking:{type:thinking==="on"?"enabled":"disabled"}}:new URL(baseUrl).hostname==="api.deepseek.com"?{thinking:{type:"disabled"}}:{}),...(input?.reasoning_effort?{reasoning_effort:input.reasoning_effort}:{})};
+ const thinking=input?.thinking;const known=new URL(baseUrl).hostname==="api.deepseek.com";if(!known&&((thinking&&thinking!=="default")||input?.reasoning_effort))throw invalid(false);if(input?.reasoning_effort&&!["low","high","max"].includes(input.reasoning_effort))throw invalid(false);return {...(thinking&&thinking!=="default"?{thinking:{type:thinking==="on"?"enabled":"disabled"}}:new URL(baseUrl).hostname==="api.deepseek.com"?{thinking:{type:"disabled"}}:{}),...(input?.reasoning_effort?{reasoning_effort:input.reasoning_effort}:{})};
 }
 
 function rejected(status: number): AssistantError {
@@ -122,7 +122,7 @@ export class ChatCompletionsModel implements AssistantModel {
       try {
         const read = async (): Promise<string | undefined> => {
           const part = await reader.read(); bytes += part.value?.byteLength ?? 0;
-          if (bytes > MAX_BYTES) throw invalid();
+          if (bytes > MAX_BYTES) throw invalid(false);
           if (part.done) { const last = decoder.decode(); return last || undefined; }
           return decoder.decode(part.value, { stream: true });
         };
@@ -152,7 +152,7 @@ export class ChatCompletionsModel implements AssistantModel {
           const choice = object(chunk.choices[0]);
           if (choice.index !== 0 || finish) throw invalid();
           const delta = object(choice.delta);
-          if (delta.refusal) throw invalid();
+          if (delta.refusal) throw invalid(false);
           for (const key of ["reasoning_content", "encrypted_content"] as const) {
             const fragment = delta[key];
             if (fragment === undefined || fragment === null) continue;
@@ -219,8 +219,8 @@ export class ChatCompletionsModel implements AssistantModel {
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     } catch (cause) {
       if (cause instanceof AssistantError) throw cause;
-      if (signal.aborted) throw new AssistantError("INTERNAL", { key: "assistant-model.model_request_cancelled_or_timed_out", args: [] });
-      throw new AssistantError("INTERNAL", { key: "assistant-model.could_not_connect_to_the_model_service_or_parse_its_response_check_c", args: [] });
+      if (signal.aborted) throw new AssistantError("INTERNAL", { key: "assistant-model.model_request_cancelled_or_timed_out", args: [] }, "model_timeout");
+      throw new AssistantError("INTERNAL", { key: "assistant-model.could_not_connect_to_the_model_service_or_parse_its_response_check_c", args: [] }, "model_transport");
     } finally { if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {}); }
   }
   private json(raw: unknown, allowedCalls: ReadonlySet<string>, token: (text: string) => void, officialDeepSeek: boolean, nativeSearch: boolean): AssistantModelResponse {
@@ -230,7 +230,8 @@ export class ChatCompletionsModel implements AssistantModel {
     const choice = object(body.choices[0]), message = object(choice.message);
     if (officialDeepSeek) checkDeepSeekFinish(choice.finish_reason);
     if (nativeSearch && deepSeekSearchFailed(message.server_tool_calls)) throw deepSeekResponseProblem("search");
-    if (message.role !== "assistant" || message.refusal) throw invalid();
+    if (message.refusal) throw invalid(false);
+    if (message.role !== "assistant") throw invalid();
     const content = message.content ?? "";
     if (typeof content !== "string" || content.includes("<｜｜DSML｜｜")) throw invalid();
     const rawCalls = message.tool_calls ?? [];
@@ -246,11 +247,15 @@ export class ChatCompletionsModel implements AssistantModel {
     return {...result,...(Object.keys(continuation).length?{continuation}:{})};
   }
   private result(content: string, calls: Call[], finish: unknown, allowedCalls: ReadonlySet<string>): AssistantModelResponse {
-    if ((calls.length ? finish !== "tool_calls" : finish !== "stop") || calls.length > 16) throw invalid();
+    if (finish === "content_filter") throw invalid(false);
+    const toolProblem = () => new AssistantError("INVALID", { key: "assistant-model.invalid_tool_response", args: [] }, "model_protocol");
+    if ((calls.length ? finish !== "tool_calls" : finish !== "stop") || calls.length > 16) throw toolProblem();
     const ids = new Set<string>();
     return AssistantModelResponse.parse({ content, tool_calls: calls.map(call => {
-      if (!call.id || ids.has(call.id) || !allowedCalls.has(call.name)) throw invalid();
-      ids.add(call.id); const args = object(JSON.parse(call.arguments));
+      if (!call.id || ids.has(call.id) || !allowedCalls.has(call.name)) throw toolProblem();
+      ids.add(call.id);
+      let args;
+      try { args = object(JSON.parse(call.arguments)); } catch { throw toolProblem(); }
       return { id: call.id, name: call.name, args };
     }) });
   }

@@ -7,6 +7,7 @@ import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
 import { Workspace } from "./workspace.ts";
+import { delegateTools } from "./foreground-delegate.ts";
 import { workspaceTools } from "./workspace-tools.ts";
 import {writingTools} from "./shared-writing.ts";
 import { GitHubOwner } from "./github-owner.ts";
@@ -307,7 +308,10 @@ export class BusinessModules {
     this.shared=new SharedInput(config,store,this,options.authorize??authorize,now);
     const workspace = new Workspace(store.db,now);
     const assistantContext: AssistantContext = {
-      piToolsForTurn:(input,scope)=>workspaceTools(workspace,store,this,options.authorize??authorize,input,scope),
+      piToolsForTurn:(input,scope)=>[
+        ...workspaceTools(workspace,store,this,options.authorize??authorize,input,scope),
+        ...delegateTools(store,this,options.authorize??authorize,config.assistantWorkOwner,input,scope),
+      ],
       text: msg, now, id, toolActor: store.assistantActor(),
       glance: {
         claim: (owner, glance, message) => { this.glances.claim(glance, owner, "message", message); },

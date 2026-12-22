@@ -1,0 +1,114 @@
+import {
+  describeInput,
+  ToolInputError,
+  type AssistantTool,
+  type AssistantWorkbenchScope,
+} from "@lumio/assistant";
+import { containsSensitiveText } from "@lumio/foundation";
+import { PiDelegate, PiHandoff, type AssistantChatRequest, WorkCommandRequest } from "@lumio/schema";
+import { WorkError } from "@lumio/work";
+import type { HubStore } from "./store.ts";
+import type { SqliteAssistantStore } from "@lumio/storage";
+import type { AssistantMainConversations } from "./assistant-main.ts";
+import type { Resources } from "./resources.ts";
+import type { WorkCommands } from "./work-commands.ts";
+import type { authorize } from "./authorize.ts";
+import { denied, publicInput } from "./revisions.ts";
+import { HubError } from "./errors.ts";
+import { typstBuildInstructions } from "./typst-delivery.ts";
+
+// Available on the owner's main Pi foreground only. WorkCommands owns authorization,
+// proposal handling, revision checks and the route for the eventual result.
+export function delegateTools(
+  hub: HubStore,
+  modules: {
+    assistantStore: SqliteAssistantStore;
+    assistantMain: Pick<AssistantMainConversations, "isMain">;
+    resources: Pick<Resources, "conversationSource">;
+    workCommands: Pick<WorkCommands, "execute">;
+  },
+  decide: typeof authorize,
+  authorizedOwner: string | undefined,
+  input: AssistantChatRequest,
+  { owner, turn, conversation }: AssistantWorkbenchScope,
+): AssistantTool[] {
+  const source = modules.resources.conversationSource(owner, turn)?.message;
+  if (!source || !publicInput(modules, owner, source) || !modules.assistantMain.isMain(owner, conversation))
+    return [];
+  const spec = {
+    name: "work__delegate",
+    description:
+      "Create and dispatch one distinct deliverable. Use a listed engine@runtime. The exact current request is included. Add only prior context, material identifiers and constraints in brief. Use method=typst for native slides.",
+    input_schema: PiDelegate.toJSONSchema({ io: "input" }),
+  };
+  return [
+    {
+      spec,
+      effect: "write",
+      async execute(raw, ctx) {
+        const parsed = PiDelegate.safeParse(raw);
+        if (!parsed.success)
+          throw new ToolInputError(describeInput(parsed.error.issues, spec.input_schema, raw));
+        const { title, to, brief, method } = parsed.data;
+        const actor = hub.assistantActor();
+        const identity = { actor, label: "assistant-tools" };
+        const origin = publicInput(modules, owner, source);
+        if (
+          ctx.actor !== actor.id ||
+          ctx.owner !== owner ||
+          hub.recoveryIdentity(owner).actor.role !== "human" ||
+          !origin ||
+          origin.turn.id !== turn ||
+          origin.turn.status !== "running" ||
+          origin.message.content !== input.message ||
+          !modules.assistantMain.isMain(owner, conversation) ||
+          decide(actor, { operation: "execution.read" }).result !== "allow" ||
+          containsSensitiveText(input.message) ||
+          containsSensitiveText(brief ?? "") ||
+          containsSensitiveText(title)
+        )
+          return denied();
+        ctx.signal?.throwIfAborted();
+        const description = [
+          input.message,
+          brief,
+          method === "typst" ? typstBuildInstructions.join("\n") : undefined,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        // A second invocation (also after an interrupted response) replays the same
+        // task and dispatch or gets a conflict. Each phase has a distinct receipt.
+        const create = WorkCommandRequest.parse({
+          request_id: turn + ":create",
+          operation: {
+            op: "work.task.create",
+            args: { title, description, references: [{ module: "assistant", id: source }] },
+          },
+        });
+        try {
+          return hub.db.transaction(() => {
+            const created = modules.workCommands.execute(create, identity);
+            if (created.kind !== "task") return denied();
+            const { id: task, revision: expected_revision } = created.task;
+            const receipt = modules.workCommands.execute(
+              {
+                request_id: turn + ":dispatch",
+                operation: { op: "work.task.dispatch", args: { task, expected_revision, to } },
+              },
+              identity,
+              owner === authorizedOwner ? owner : undefined,
+              { owner, turn },
+            );
+            if (receipt.kind === "proposal")
+              return PiHandoff.parse({ kind: "proposal", task, to, proposal: receipt.proposal });
+            if (receipt.kind !== "job") return denied();
+            return PiHandoff.parse({ kind: "job", task, to, job: receipt.job.spec.id });
+          })();
+        } catch (error) {
+          if (error instanceof WorkError) throw new HubError(error.code, error.params);
+          throw error;
+        }
+      },
+    },
+  ];
+}

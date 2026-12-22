@@ -160,6 +160,7 @@ export class DeviceFiles {
     device?: string,
     signal?: AbortSignal,
     turn?: string,
+    limit = 12,
   ) {
     const sources = [...this.sources.values()].filter(
       (s) => s.inventory.owner === owner && (!device || s.device === device),
@@ -193,7 +194,7 @@ export class DeviceFiles {
       if (prior) (prior.copies ??= []).push(hit.ref);
       else files.push(hit);
     }
-    const visible = files.slice(0, 12);
+    const visible = files.slice(0, Math.min(12, limit));
     if (turn) {
       const refs = new Set(visible.flatMap((hit) => [hit.ref, ...(hit.copies ?? [])]));
       this.citations.record(
@@ -202,6 +203,6 @@ export class DeviceFiles {
         hits.filter((hit) => refs.has(hit.ref)),
       );
     }
-    return { coverage: results.map((r) => r.coverage), files: visible };
+    return { coverage: results.map((r) => r.coverage), files: visible, ...(files.length > visible.length && { truncated: true }) };
   }
 }

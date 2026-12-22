@@ -361,6 +361,7 @@ export const CONTRACTS = {
   "workspace-read": WorkspaceCommands.read, "workspace-history": WorkspaceCommands.history,
   "workspace-run": WorkspaceCommands.run, "workspace-disable": WorkspaceCommands.disable,
   "workspace-restore": WorkspaceCommands.restore, "workspace-clear": WorkspaceCommands.clear,
+  "pi-delegate": PiDelegate, "pi-handoff": PiHandoff, "pi-search-surface": PiSearchSurface,
   "pi-read": PiInputs.read, "pi-search": PiInputs.search, "pi-write": PiInputs.write,
   "pi-edit": PiInputs.edit, "pi-exec": PiInputs.exec, "pi-help": PiHelp,
   "foreground-binding": ForegroundBinding, "foreground-update": ForegroundUpdate,
@@ -396,7 +397,7 @@ export * from "./image-hosting.ts";
 export * from "./commands.ts";
 export * from "./workspace.ts";
 import { WorkspaceCommands } from "./workspace.ts";
-import { PiHelp, PiInputs } from "./pi.ts";
+import { PiHelp, PiInputs, PiDelegate, PiHandoff, PiSearchSurface } from "./pi.ts";
 export * from "./pi.ts";
 
 export * from "./device-files.ts";

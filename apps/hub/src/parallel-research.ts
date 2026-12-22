@@ -711,6 +711,7 @@ export class ParallelResearch {
     }
     const page = this.m.assistantStore.discussion(owner, query);
     for (const item of page.items) {
+      if (item.status === "failed") item.error = this.m.assistantStore.turn(item.turn)?.error;
       const work = this.m.assistantWork.replies(owner, query.conversation, [item.turn]);
       if (work.length) item.work = work.reverse();
       const row = this.hub.db

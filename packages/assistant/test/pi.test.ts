@@ -96,6 +96,15 @@ test("one Pi surface distinguishes file views, unified search and device-only se
   for(const ref of ["files:inventory","attachment:"+"a".repeat(64),"art_00000000000000000000000001"])
     expect(c.resolve("read",{ref})).toEqual({name:"files__read",args:{ref}});
   expect(c.resolve("read",{ref:"https://example.com",view:"file"}).name).toBe("files__read");
+  const schema = piSpecs.find(s=>s.name==="search")!.input_schema;
+  expect(Object.keys(schema.properties as object).sort()).toEqual(["query","scope"]);
+  expect(schema.required).toEqual(["query"]);
+  expect(c.resolve("search",{query:"开题",scope:"files",limit:3})).toEqual({name:"files__search",args:{query:"开题",limit:3}});
+  for (const extra of [{limit:101},{scope:"other"},{scope:"files",type:"note"},{unknown:true}])
+    expect(c.resolve("search",{query:"开题",...extra}).name).toBe("command__invalid");
+  const bad = c.resolve("search",{query:"开题",scope:"files",unexpected:"secret"});
+  expect(bad.args).toMatchObject({problem:{expected:expect.stringContaining('"scope":"files"')}});
+  expect(JSON.stringify(bad.args)).not.toContain("secret");
   expect(c.resolve("search",{query:"开题"}).name).toBe("knowledge__note__search");
   expect(c.resolve("search",{scope:"files",query:"开题"}).name).toBe("files__search");
 });
