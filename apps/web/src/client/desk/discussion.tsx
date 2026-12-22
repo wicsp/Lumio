@@ -399,7 +399,7 @@ function Timeline({
                   ? t("Stopped")
                   : row.status === "unknown"
                     ? t("Verify outcome")
-                    : t("Reply failed")}
+                    : row.error || t("Reply failed")}
             </small>
           )}
         </div>

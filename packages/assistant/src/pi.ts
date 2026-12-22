@@ -1,5 +1,5 @@
 import {
-  AI_NOTE_CAPABILITY_NAMES, COMMANDS, WorkspaceCommands, Id, PiHelp, PiInputs, Revision, idOf, type AssistantToolSpec, type AssistantToolCall,
+  AI_NOTE_CAPABILITY_NAMES, COMMANDS, WorkspaceCommands, Id, PiHelp, PiInputs, PiSearchSurface, Revision, idOf, type AssistantToolSpec, type AssistantToolCall,
 } from "@lumio/schema";
 import type { AssistantTool } from "./assistant-tool.ts";
 import { ToolInputError, describeInput } from "./tool-recovery.ts";
@@ -9,8 +9,8 @@ type Call = Pick<AssistantToolCall,"name"|"args">;
 type Entry = keyof typeof PiInputs;
 
 const descriptions: Record<Entry,string> = {
-  read: "Read typst:guide for building, revising or saving Typst PDFs and slide source bundles. Read workspace ref skills/, scripts/, scratch/ or full path. Use files:inventory for file counts, duplicates and available sources. Read file: or attachment: refs, follow next_offset for more. PDFs use page numbers. Device images use vision on read only. If parsing is unavailable, offer a targeted Runtime task. Use art_ for saved results. Use view=file to inspect a note, cap_, job_, art_ or https URL without importing it. Read by ref: note ID before editing, cap_ import including available document, job_ result, task_ task, or prj_ project. Optional note view: original, links or evidence.",
-  search: "Find notes, papers, device files and attachments. Optional scope=files for files only or workspace for skills/scripts. Use a short distinctive query.",
+  read: "Read typst:guide for manual builds or adopting completed Typst files. New builds use delegate with method=typst. Read workspace ref skills/, scripts/, scratch/ or full path. Use files:inventory for file counts, duplicates and available sources. Read file: or attachment: refs, follow next_offset for more. PDFs use page numbers. Device images use vision on read only. If parsing is unavailable, offer a targeted Runtime task. Use art_ for saved results. Use view=file to inspect a note, cap_, job_, art_ or https URL without importing it. Read by ref: note ID before editing, cap_ import including available document, job_ result, task_ task, or prj_ project. Optional note view: original, links or evidence.",
+  search: "Use {\"query\":\"short phrase\"} for unified search. Only files: {\"scope\":\"files\",\"query\":\"filename\"}. Use scope=workspace for skills/scripts. No other fields.",
   write: "Workspace: path, summary, content, samples for scripts, revision for replacement. Or create a note with title, kind, text. Use sources for note IDs and exact file: or attachment: references read this turn. To permanently embed images or retain a deliverable, supply adopt:[exact file:, attachment: or art_ ref] in write or each edit change. This stores a copy, distinct from sources. For file facts use kind=interpretation. Quote is only for an exact substring of the current user message. Never invent IDs.",
   edit: "Edit notes read this turn. Supply their exact revisions. One change per note. For a file fact use kind=interpretation. Use adopt:[ref] on the change to embed or retain it. Cite file: or attachment: sources only after reading this turn. Replace an exact unique excerpt or omit replace to append. Reread after conflict.",
   exec: "Run one Lumio command with named JSON args. help lists commands. Use help with args {command} for one definition. No shell.",
@@ -19,10 +19,10 @@ const descriptions: Record<Entry,string> = {
 // strict discriminated shapes, flatten only the advertised property list.
 function functionSchema(name:Entry) {
   const schema = PiInputs[name].toJSONSchema({io:"input"});
-  if (name!=="write" && name!=="search") return schema;
+  if (name==="search") return PiSearchSurface.toJSONSchema({io:"input"});
+  if (name!=="write") return schema;
   const branches = schema.anyOf as {properties:Input}[];
   const properties=Object.assign({},...branches.map(b=>b.properties));
-  if(name==="search")properties.scope={type:"string",enum:["workspace","files"]};
   return {type:"object",properties,additionalProperties:false};
 }
 export const piSpecs: AssistantToolSpec[] = (Object.keys(PiInputs) as Entry[]).map(name=>({
@@ -36,7 +36,8 @@ export const piInstructions = [
   "For reusable methods write {path,summary,content}. scripts/*.js content is a JS function BODY with string input and return of JSON, no modules or host APIs. Include samples:[{input,expected}] with actual JSON expected. Replacing requires revision. skills/*.md may describe usage. Discover management commands via help.",
   'When the user asks for discussion, review or verification only, or asks to leave notes alone, first exec {"command":"notes hold","args":{}}. This excludes the turn from automatic note updates. Do not claim notes will stay unchanged without a receipt.',
   "Commands: history (recall), time, web search, navigate, desk place, topic, reading start/status. Discover missing args via help. Never poll. Read a job_ for returned evidence.",
-  "Task flow: targets {} then task list {query}, task new {title,description}, task continue {task,to,expected_revision} using the returned ID, engine@runtime and revision. On acceptance stop; results return automatically. For changes read task_ first. task comment {task,body} never reruns. Do not issue a second task for an amendment.",
+  'For a new deliverable requiring a device, delegate first. Use exec {"command":"targets"} if needed, then exec {"command":"delegate","args":{"title":"...","to":"engine@runtime","brief":"context, source IDs, constraints"}}. For Typst add "method":"typst" inside args. The worker gets the exact request and handles discovery, reading, creation and verification. No preliminary material searches or old-task lookup for independent work. Stop on receipt. A job is queued, a proposal awaits approval.',
+  'For amendments use the existing task: read task_ then exec task continue {task,to,expected_revision,comment}. For a planning-only todo use task new. Never duplicate an accepted handoff.',
 ].join("\n");
 
 const builtins = new Map([
@@ -44,7 +45,7 @@ const builtins = new Map([
   ["attachment","capture__read_attachment"], ["topic","topic__manage"], ["navigate","ui__navigate"],
   ["desk place","ui__desk_place"], ["desk annotate","ui__desk_annotate"], ["highlight","ui__highlight"],
   ["show panel","ui__show"], ["clear","ui__clear"], ["web search","web__search"], ["history","history__recall"],
-  ["notes hold","writing__hold"], ["time","time__now"], ["research","research__coordinate"], ["result","result__read"],
+  ["delegate","work__delegate"], ["notes hold","writing__hold"], ["time","time__now"], ["research","research__coordinate"], ["result","result__read"],
   ["reading start","reading__start"], ["reading status","reading__status"],
 ]);
 // Job-authored AI reports have a different provenance contract. Interactive
@@ -144,7 +145,11 @@ export function piCatalog(available:readonly AssistantTool[]) {
     if(!Object.hasOwn(PiInputs,name)) return invalid();
     const schema=PiInputs[name as Entry];
     const parsed=schema.safeParse(args);
-    if(!parsed.success) return {name:rejected.spec.name,args:{problem:describeInput(parsed.error.issues,schema.toJSONSchema({io:"input"}),args)}};
+    if (!parsed.success) {
+      const problem = describeInput(parsed.error.issues, name === "search" ? functionSchema(name) : schema.toJSONSchema({io:"input"}), args);
+      if (name === "search") problem.expected = descriptions.search;
+      return { name: rejected.spec.name, args: { problem } };
+    }
     const call=(internal:string,values:Input):Call=>byName.has(internal)?{name:internal,args:values}:invalid();
     switch(name) {
       case "read": {
@@ -161,7 +166,9 @@ export function piCatalog(available:readonly AssistantTool[]) {
         return call("knowledge__note__show",{ref});
       }
       case "search": return "scope" in parsed.data
-        ? call(parsed.data.scope==="files"?"files__search":"workspace__list",{query:parsed.data.query})
+        ? parsed.data.scope==="files"
+          ? call("files__search",{query:parsed.data.query,...(parsed.data.limit!==undefined && {limit:parsed.data.limit})})
+          : call("workspace__list",{query:parsed.data.query})
         : call("knowledge__note__search",parsed.data);
       case "write": if ("path" in parsed.data) return call("workspace__save",parsed.data);
         return call("writing__save",{op:"create",...parsed.data});

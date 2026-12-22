@@ -8,7 +8,7 @@ import { canonicalPaper } from "./research-import.ts";
 type Row = { turn: string; owner: string; conversation: string; request: string; job: string };
 type Factory = (row: Row, previous: (offset?: number) => Promise<string | undefined>) => AssistantTool[];
 type Role = ActionReceipt["role"];
-const workActions = new Set(["work__task__create", "work__task__plan__set", "work__task__dispatch"]);
+const workActions = new Set(["work__delegate", "work__task__create", "work__task__plan__set", "work__task__dispatch"]);
 const permitted = new Set([
   "files__read",
   "files__search",

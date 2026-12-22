@@ -297,6 +297,7 @@ export const DiscussionItem=z.strictObject({
   work:z.array(WorkReply).max(40).optional(),
   research: ResearchResult.optional(), deliveries:z.array(InputDelivery).optional(), actions:z.array(ActionReceipt).optional(),
   turn:idOf("turn"), request_id:RequestId, status:TurnStatus, question:DiscussionText,
+  error:z.string().optional(),
   answer:DiscussionText.optional(), desk:DiscussionQuery.shape.desk, primary:ResourceRef.optional(),
   right:ResourceRef.optional(), reply_to:DiscussionTarget.optional(), sent:Timestamp.optional(),
   linked_desk:DiscussionQuery.shape.desk, presentation:z.enum(["stale","deferred"]).optional(),
@@ -449,7 +450,7 @@ export const ASSISTANT_REASONING_DELTA_LIMIT = 65_536;
 /** Assistant NDJSON 事件。进度事件需要客户端显式订阅（ADR 0050）。 */
 export const AssistantEvent = z.discriminatedUnion("type", [
   z.strictObject({type:z.literal("native"),turn:idOf("turn"),event:NativeEventData}),
-  z.strictObject({ type: z.literal("model_waiting"), turn: idOf("turn"), parallel: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal("model_waiting"), turn: idOf("turn"), retry: z.literal(true).optional(), parallel: z.literal(true).optional() }),
   z.strictObject({ type: z.literal("idea_saved"), turn: idOf("turn"), idea: idOf("idea") }),
   z.strictObject({ type: z.literal("reasoning"), turn: idOf("turn"), delta: z.string().min(1).max(ASSISTANT_REASONING_DELTA_LIMIT) }),
   z.strictObject({ type: z.literal("token"), turn: idOf("turn"), delta: z.string() }),

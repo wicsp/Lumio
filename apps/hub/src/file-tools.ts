@@ -1,4 +1,4 @@
-import { FileRead, FileSearch, type AssistantChatRequest } from "@lumio/schema";
+import { FileRead, PiFileSearch, type AssistantChatRequest } from "@lumio/schema";
 import type { AssistantTool } from "@lumio/assistant";
 import type { HubStore } from "./store.ts";
 import type { Inbox } from "./inbox.ts";
@@ -238,15 +238,18 @@ export function fileTools(
         name: "files__search",
         description:
           "Search devices and attachments. Results include coverage. A missing or offline device does not imply absence.",
-        input_schema: FileSearch.toJSONSchema(),
+        input_schema: PiFileSearch.toJSONSchema(),
       },
       async execute(raw, ctx) {
         await check(ctx, "inbox.read");
-        const { query } = FileSearch.parse(raw);
+        const { query, limit } = PiFileSearch.parse(raw);
         if (containsSensitiveText(query)) return denied();
-        const result = await files.run(owner, { op: "search", query }, undefined, ctx.signal, turn);
+        const result = await files.run(owner, { op: "search", query }, undefined, ctx.signal, turn, limit);
         await check(ctx, "inbox.read");
-        return { ...result, attachments: attachmentHits(hub, owner, conversation, query, input.request_id) };
+        const attachments = attachmentHits(hub, owner, conversation, query, input.request_id);
+        if (limit === undefined) return { ...result, attachments };
+        return { ...result, attachments: attachments.slice(0, limit - result.files.length),
+          truncated: result.truncated || result.files.length + attachments.length > limit };
       },
     },
   ];

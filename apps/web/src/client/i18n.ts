@@ -20,6 +20,7 @@ export const ZH: Record<string, string> = {
   "Earlier desk": "之前的书桌",
   "Earlier question": "回到原问题",
   "Stopped": "已停止",
+  "Retrying model response…": "正在重新请求模型回复…",
   "Reply failed": "回复失败",
   "Continue from here": "接着说",
   "Earlier messages": "加载更早的消息",

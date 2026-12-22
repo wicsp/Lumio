@@ -6,7 +6,7 @@ import { MainInputPage, DiscussionPage, AssistantMain, TurnDiagnostics, ContextT
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
-import type { AssistantModel } from "@lumio/assistant";
+import { AssistantError, type AssistantModel } from "@lumio/assistant";
 import { startHub } from "../src/server.ts";
 import { readConfig } from "../src/config.ts";
 import { HubStore } from "../src/store.ts";
@@ -1000,4 +1000,86 @@ test("main input survives an abandoned browser and only the original receipt run
   await hub.modules.recovery.drain();
   expect(starts).toBe(1);
   expect(hub.store.db.query("SELECT 1 FROM main_recovery").get()).toBeNull();
+});
+
+async function piForeground() {
+  const device = hub.store.authenticate(`Bearer ${runtime}`)!.actor.id;
+  const owner = await enableOwnerWork({ assistantWorkRuntime: device, assistantWorkEngine: "pi" });
+  hub.store.registerRuntime(device, { protocol_version: 2, name: "server", engines: [{ name: "pi", version: "synthetic", sandbox: "os" }],
+    features: ["stage_permissions"], tags: [], max_concurrent: 1 }, new Date());
+  const {ai, native} = hub.modules;
+  const connection = ai.connection(owner, {
+    name: "Fixture", kind: "openai-compatible", host: "hub", base_url: "https://fixture.example/v1",
+  });
+  const profile = ai.profile(owner, { name:"Fast", connection:connection.id, engine:"lumio", model:"fast" });
+  await native.setForeground(owner, {profile:profile.id, request_id:crypto.randomUUID(), expected_revision:0, tool_protocol:"pi"});
+  const selected = ai.model(owner,profile.id);
+  spyOn(ai,"model").mockReturnValue(selected);
+  spyOn(selected.model,"complete").mockImplementation((input,options)=>model.complete(input,options));
+  return await openMain();
+}
+
+const handoff = (to = "pi@server") => issueCall({
+  command:"delegate", args:{ title:"Synthetic deck", to, brief:"Fixture facts", method:"typst" }
+}, "exec");
+const brokenResponse = () => new AssistantError("INVALID", {key:"assistant-model.invalid_tool_response",args:[]}, "model_protocol");
+
+test("Pi foreground retries the same inference after discovery and confirms one atomic handoff without another completion", async () => {
+  const conversation = await piForeground();
+  const request = {conversation, request_id:requestId(), message:"Create an independent synthetic deck"};
+  const seen:string[] = [];
+  model = {async complete(input) {
+    seen.push(JSON.stringify(input));
+    if (seen.length === 1) return {content:"", tool_calls:[issueCall({command:"targets"},"exec")]};
+    if (seen.length === 2) throw brokenResponse();
+    return {content:"", tool_calls:seen.length === 3 ? [handoff()] : []};
+  }};
+  const chat = await client().assistantChat(request);
+  const calls = hub.modules.assistantStore.calls(chat.turn.id);
+  expect(calls.map(c=>[c.name,c.status,c.result]).at(-1)).toMatchObject(["work__delegate","succeeded",{kind:"job"}]);
+  expect(calls).toHaveLength(2);
+  expect(calls[0]?.status).toBe("succeeded");
+  expect(seen).toHaveLength(3);
+  expect(seen[1]).toEqual(seen[2]);
+  expect(chat.turn.status).toBe("done");
+  const receipt = calls[1]?.result as {task:string;job:string};
+  expect(chat.messages.at(-1)?.content).toContain("lumio:"+receipt.task);
+  expect(JSON.stringify(receipt)).not.toContain("lease");
+  const task = (await client().workTask(receipt.task)).task;
+  expect(task.description).toContain(request.message);
+  expect(task.description).toContain("Fixture facts");
+  expect(task.description).toContain("lumio runtime typst");
+  const {spec} = await client().job(receipt.job);
+  if (spec.run.kind !== "agent") throw new Error("expected an agent job");
+  expect(spec.run.prompt).toContain(request.message);
+  expect(spec.run.prompt).toContain("lumio runtime typst");
+  expect((await client().assistantChat(request)).turn.id).toBe(chat.turn.id);
+  const page = await checked("/v2/assistant/discussion", DiscussionPage, {conversation});
+  expect(page.items[0]?.work).toHaveLength(1);
+  expect(page.items[0]?.work?.[0]).toMatchObject({job:receipt.job,task:receipt.task,request_id:request.request_id});
+});
+
+test("Pi foreground reports a persistent response error to discussion after one retry", async () => {
+  const conversation = await piForeground();
+  let attempts = 0;
+  model = {async complete() { attempts++; throw brokenResponse(); }};
+  const chat = await client().assistantChat({ conversation, request_id:requestId(), message:"Synthetic question" });
+  expect(attempts).toBe(2);
+  expect(chat.turn.status).toBe("failed");
+  expect(chat.turn.error).toBeTruthy();
+  const page = await checked("/v2/assistant/discussion", DiscussionPage, {conversation});
+  expect(page.items[0]?.error).toBe(chat.turn.error);
+});
+
+test("Pi foreground rolls back a failed dispatch and never retries after attempting a write", async () => {
+  const conversation = await piForeground();
+  let attempts = 0;
+  model = {async complete() {
+    if (++attempts === 1) return {content:"", tool_calls:[handoff("pi@missing")]};
+    throw brokenResponse();
+  }};
+  const chat = await client().assistantChat({conversation,request_id:requestId(),message:"Synthetic job"});
+  expect(attempts).toBe(2);
+  expect(chat.turn.status).toBe("failed");
+  expect(hub.modules.workStore.tasks()).toHaveLength(0);
 });

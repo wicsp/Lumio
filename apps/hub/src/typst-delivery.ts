@@ -3,12 +3,16 @@ import { conflict } from "./revisions.ts";
 import type { DeviceFiles } from "./device-files.ts";
 
 // On-demand guide. The model decides when to consult it; no natural-language routing.
+export const typstBuildInstructions = [
+  "Work on the requested device. Locate and verify the source notes and files there. Preserve earlier work. Use Typst 0.15+, zip and unzip.",
+    'Use an isolated source folder with main.typ, sources.md (evidence, input versions and presenter notes), and typst.json containing e.g. {"files":["main.typ","sources.md","data.csv","fonts/body.otf","fonts/OFL.txt"]}. List every dependency. Use relative paths, embedded or redistributable bundled fonts only. No remote packages or system fonts.',
+    "Run lumio runtime typst SOURCE NEW_DIRECTORY under a registered root (on Mac check ~/.local/bin and /opt/homebrew/bin). Use a distinct short edition directory name (letters, digits, dash or underscore), never overwrite. Review the rendered slides, counts, labels, font coverage and source claims. Return the exact *.lumio.json filename and changed scope.",
+];
 export const typstGuide = {
   format: "lumio-typst-1",
   instructions: [
-    "Use an authorized general Agent job on a device with Typst 0.15+, zip, unzip and a registered file source. A workspace JS script cannot run local tools. Check existing notes and device evidence, and preserve prior deliveries.",
-    'Use an isolated source folder with main.typ, sources.md (evidence, input versions and presenter notes), and typst.json containing e.g. {"files":["main.typ","sources.md","data.csv","fonts/body.otf","fonts/OFL.txt"]}. List every dependency. Use relative paths, embedded or redistributable bundled fonts only. No remote packages or system fonts.',
-    "Ask the device Agent to run lumio runtime typst SOURCE NEW_DIRECTORY under a registered root. Use a distinct short edition directory name (letters, digits, dash or underscore), never overwrite. Review the rendered slides, counts, labels, font coverage and source claims. Return the exact *.lumio.json filename and changed scope.",
+    "For new work use exec delegate with method=typst and a listed target. The device receives the current request and these build instructions. For a revision continue the existing task.",
+    ...typstBuildInstructions,
     "After the job finishes search scope=files for that unique .lumio.json name. If still indexing, wait for a later refresh. Read its file: ref and verify edition. Use write or edit with adopt:[that one file: ref] to retain both the PDF and editable ZIP. Do not paste guessed links. A changed file or failed build does not replace a delivery. Link the saved note to the user.",
   ],
 };
