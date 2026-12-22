@@ -322,7 +322,7 @@ export function writingTools(
         if (c.kind === "quote" && !input.message.includes(c.text))
           throw new HubError("INVALID", { key: "writing.quote_requires_user_text", args: [] });
         const kind = c.kind;
-        const label = text("writing." + kind);
+        const label = "**" + text("writing." + kind) + "**";
         const refs = [...new Set(c.sources ?? [])];
         const sources = refs.filter(ref=>!fileRef(ref));
         const citations = sources.map((id) => {
@@ -331,7 +331,13 @@ export function writingTools(
           return { id, revision: doc.revision };
         });
         const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
-        const content = kind === "quote" ? c.text : bindFiles(c.text, files, "replace" in c ? c.replace : undefined);
+        // The model may echo the generated attribution from a prior read.
+        // Only coalesce identical leading label lines, never quoted user text.
+        let content = kind === "quote" ? c.text : bindFiles(c.text, files, "replace" in c ? c.replace : undefined);
+        if (kind !== "quote") {
+          while (content.startsWith(label + "\n") || content.startsWith(label + "\r\n"))
+            content = content.slice(label.length).replace(/^\r?\n/, "");
+        }
         for (const ref of refs.filter(fileRef)) {
           if (content.includes("`" + ref + "`") || c.adopt?.includes(ref)) continue;
           // Cite the version read. Never convert files into note IDs or claim a backup exists.
@@ -340,7 +346,7 @@ export function writingTools(
         }
         for (const ref of new Set(c.adopt ?? [])) links.push(adopted.get(ref)!);
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
-        return { label: "**" + label + "**", body: ["**" + label + "**", content, ...links].join("\n"), origin };
+        return { label, body: [label, content, ...links].join("\n"), origin };
       };
       if (inputSave.op === "create") {
         if (containsSensitiveText(inputSave.title)) denied();
