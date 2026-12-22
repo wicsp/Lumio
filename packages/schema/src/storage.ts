@@ -23,7 +23,7 @@ export const RunLogEvent = z.strictObject({
 
 /** Hub 的跨模块协调数据。 */
 export const HubRef = z.strictObject({ module: z.literal("hub"), id: z.union([idOf("cap"), idOf("gln")]) });
-export const ArtifactOwner = z.union([ResourceRef, HubRef]);
+export const ArtifactOwner = z.union([ResourceRef, HubRef, z.strictObject({ module: z.literal("library"), id: idOf("act"), name: z.string().min(1).max(576) })]);
 
 /**
  * 托管文件（ADR 0025 第 5 节）：先写 staged，校验 sha256/size 后才改为 ready；

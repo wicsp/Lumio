@@ -28,6 +28,7 @@ import { INBOX_ROUTES } from "./inbox.ts";
 import { COLLECTION_ROUTES } from "./collections.ts";
 import { NOTICE_ROUTES } from "./notices.ts";
 import { ORIGINAL_CAPABILITY_NAME } from "@lumio/schema";
+import { retain } from "./library.ts";
 import { handleArtifacts } from "./artifacts.ts";
 import { isTaskProposalCapability } from "./capabilities.ts";
 import { updateRuntime } from "./runtime-updates.ts";
@@ -352,7 +353,8 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     if (route.operation === "knowledge.image-settings" || route.operation === "knowledge.image-upload") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
       if (route.operation === "knowledge.image-upload") server.timeout(request, 50);
-      return await modules.imageHosting.handle(request, id);
+      return await modules.imageHosting.handle(request, id, async (bytes,type) =>
+        "lumio:" + (await retain(modules.artifacts, identity.actor.id, "image."+type.split("/")[1], bytes)).id);
     }
     if (route.operation === "explorations.read" || route.operation === "explorations.command") {
       const response = await modules.explorations.handle(request, id, identity);

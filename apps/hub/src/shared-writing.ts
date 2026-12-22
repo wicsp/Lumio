@@ -1,3 +1,4 @@
+import { adoptFile } from "./library.ts";
 import { bindFiles } from "./file-citations.ts";
 import { deviceFiles } from "./device-files.ts";
 import {fileTools,readAttachment} from "./file-tools.ts";
@@ -264,7 +265,7 @@ export function writingTools(
     spec: {
       name: "writing__save",
       description:
-        "Save durable knowledge when appropriate, respect opt-outs and avoid duplicating background edits. Create an Idea with op=create, or edit read notes in one change group. Choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read this turn using note IDs or exact file: or attachment: refs. Keep guesses as hypothesis. Quote only exact user words. Protect credentials. A reference pane alone is not a target.",
+        "Save durable knowledge when appropriate, respect opt-outs and avoid duplicating background edits. Create an Idea with op=create, or edit read notes in one change group. Choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read this turn using note IDs or exact file: or attachment: refs. To keep a durable copy or embed an image set adopt to exact file:, attachment: or art_ refs. Keep guesses as hypothesis. Quote only exact user words. Protect credentials. A reference pane alone is not a target.",
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {
@@ -306,6 +307,13 @@ export function writingTools(
           documents.set(id, doc);
         }
       }
+      const adopted = new Map<string,string>();
+      const requested = new Set(contributions.flatMap(c => c.adopt ?? []));
+      if (requested.size > 4) return invalid();
+      for (const ref of requested) {
+        await check(ctx, ref.startsWith("art_") ? "execution.read" : "inbox.read");
+        adopted.set(ref, await adoptFile(hub,m,owner,conversation,ref,ctx.signal));
+      }
       const render = (
         c: Extract<WritingSave, { op: "create" }> | Extract<WritingSave, { op: "edit" }>["changes"][number],
         path: string,
@@ -323,11 +331,12 @@ export function writingTools(
         const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
         const content = kind === "quote" ? c.text : bindFiles(c.text, files, "replace" in c ? c.replace : undefined);
         for (const ref of refs.filter(fileRef)) {
-          if (content.includes("`" + ref + "`")) continue;
+          if (content.includes("`" + ref + "`") || c.adopt?.includes(ref)) continue;
           // Cite the version read. Never convert files into note IDs or claim a backup exists.
           const label = fileEvidence.get(ref)!.replace(/[\x00-\x1f`]/g," ").slice(0,576);
           links.push("`"+label+"` · `"+ref+"`");
         }
+        for (const ref of new Set(c.adopt ?? [])) links.push(adopted.get(ref)!);
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
         return { label: "**" + label + "**", body: ["**" + label + "**", content, ...links].join("\n"), origin };
       };

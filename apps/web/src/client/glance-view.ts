@@ -14,7 +14,7 @@ import { t } from "./i18n.ts";
 const MAX_CACHED = 24;
 const images = new Map<string, Promise<string | undefined>>();
 
-function dataUrl(blob: Blob): Promise<string> {
+export function dataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("unreadable"));

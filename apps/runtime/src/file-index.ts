@@ -5,6 +5,7 @@ import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import { extname, isAbsolute, join, sep } from "node:path";
 import { Database } from "bun:sqlite";
 import {
+  DEVICE_CONTENT_LIMIT,
   FileRoots,
   Inventory,
   type DeviceFileQuery,
@@ -15,13 +16,49 @@ import {
 
 const digest = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const textFile = /\.(?:md|txt|typ|csv|tsv|html?|json|bib|tex|rst|log|ya?ml|py|ts|js)$/i;
-const hashLimit = 8 * 1024 * 1024;
+const hashLimit = DEVICE_CONTENT_LIMIT;
+async function pdfBody(bytes: Buffer) {
+  const { getDocumentProxy } = await import("unpdf");
+  const pdf = await getDocumentProxy(Uint8Array.from(bytes));
+  let body = "",
+    partial = false;
+  try {
+    for (let page = 1; page <= pdf.numPages; page++) {
+      if (page > 120 || body.length >= 240000) {
+        partial = true;
+        break;
+      }
+      const sheet = await pdf.getPage(page);
+      try {
+        const items = (await sheet.getTextContent()).items;
+        const line = items
+          .map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : ""))
+          .join(" ")
+          .replace(/(?<=\p{Script=Han}) +(?=\p{Script=Han})/gu, "")
+          .trim();
+        if (line) body += "[" + page + "] " + line + "\n";
+        else partial = true;
+      } finally {
+        sheet.cleanup();
+      }
+    }
+    return { body: body.slice(0, 240000), partial: partial || body.length > 240000 || !body };
+  } finally {
+    await pdf.cleanup();
+  }
+}
 type Entry = FileHit & { body: string; path: string; physical: string; stamp: string };
 type Settings = ReturnType<typeof FileRoots.parse>;
 const signature = (v: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }) =>
   [v.dev, v.ino, v.size, v.mtimeMs, v.ctimeMs].join(":");
 
-async function inspect(path: string, source: string, base: string, previous?: Entry): Promise<Entry> {
+async function inspect(
+  path: string,
+  source: string,
+  base: string,
+  previous?: Entry,
+  capture?: (bytes: Buffer) => void,
+): Promise<Entry> {
   const s = await lstat(path);
   if (!s.isFile() || s.nlink !== 1 || (await realpath(path)) !== path) throw Error("unavailable");
   const name = path.slice(base.length + 1),
@@ -30,6 +67,7 @@ async function inspect(path: string, source: string, base: string, previous?: En
   if (previous?.stamp === stamp && previous.source === source && previous.name === name) return previous;
   const physical = s.dev + ":" + s.ino;
   let body = "",
+    partial = false,
     revision = digest(stamp),
     verification: FileHit["verification"] = "metadata";
   // Avoid hydrating sparse / cloud-only items and reading arbitrary large files.
@@ -47,8 +85,17 @@ async function inspect(path: string, source: string, base: string, previous?: En
       if (signature(await f.stat()) !== stamp) throw Error("changed");
       verification = "content";
       revision = digest(bytes);
-      if (textFile.test(name) && !bytes.subarray(0, 4096).includes(0))
+      if (capture) capture(bytes);
+      else if (/\.pdf$/i.test(name)) {
+        try {
+          ({ body, partial } = await pdfBody(bytes));
+        } catch {
+          partial = true;
+        }
+      } else if (textFile.test(name) && !bytes.subarray(0, 4096).includes(0)) {
         body = bytes.subarray(0, 64000).toString("utf8");
+        partial = bytes.length > 64000;
+      }
     } finally {
       await f.close();
     }
@@ -57,6 +104,7 @@ async function inspect(path: string, source: string, base: string, previous?: En
     source,
     name,
     physical,
+    ...(partial && { partial }),
     path,
     stamp,
     key: digest(JSON.stringify([source, base, physical])),
@@ -141,6 +189,7 @@ export class FileIndex {
             JSON.stringify(item),
           );
           stored += Buffer.byteLength(item.body);
+          if (item.partial) truncated = true;
           files++;
           bytes += item.bytes;
           if (item.verification === "content") {
@@ -205,7 +254,7 @@ export class FileIndex {
     if (!a || !valid()) return { id, state: "unavailable", hits: [] };
     const query = op.op === "search" ? op.query.normalize("NFKC").toLowerCase() : "";
     const rows =
-      op.op === "read"
+      op.op !== "search"
         ? a.db.query<{ row: string }, [string]>("SELECT row FROM files WHERE key=?").all(op.key)
         : a.db
             .query<
@@ -220,27 +269,44 @@ export class FileIndex {
       try {
         const base = await realpath(root.path);
         if (!cached.path.startsWith(base + sep)) throw Error("source changed");
-        const fresh = await inspect(cached.path, root.label, base, op.op === "search" ? cached : undefined);
+        let bytes: Buffer | undefined;
+        const fresh = await inspect(
+          cached.path,
+          root.label,
+          base,
+          op.op === "search" ? cached : undefined,
+          op.op !== "search"
+            ? (b) => {
+                bytes = b;
+              }
+            : undefined,
+        );
         if (
           !valid() ||
           fresh.key !== cached.key ||
-          fresh.revision !== (op.op === "read" ? op.revision : cached.revision)
+          fresh.revision !== cached.revision ||
+          fresh.revision !== (op.op !== "search" ? op.revision : cached.revision)
         )
           return { id, state: "changed", hits: [] };
-        const { stamp, path, physical, body, ...hit } = fresh;
+        const { stamp, path, physical, body, ...hit } = cached;
+        if (op.op === "content") {
+          if (!bytes || hit.verification !== "content") return { id, state: "unavailable", hits: [] };
+          return { id, state: "ok", hits: [hit], content: bytes.toString("base64") };
+        }
+        const offset = op.op === "read" ? (op.offset ?? 0) : 0;
         const at = Math.max(0, body.normalize("NFKC").toLowerCase().indexOf(query) - 80);
         hits.push({
           ...hit,
           ...(body && op.op === "search" ? { excerpt: body.slice(at, at + 400) } : {}),
           ...(body && op.op === "read"
-            ? { text: body.slice(0, 12000), partial: Buffer.byteLength(body.slice(0, 12000)) < hit.bytes }
+            ? { text: body.slice(offset, offset + 12000), partial: !!hit.partial || body.length > offset + 12000 }
             : {}),
         });
       } catch {
         return { id, state: "missing", hits: [] };
       }
     }
-    return { id, state: op.op === "read" && !hits.length ? "missing" : "ok", hits };
+    return { id, state: op.op !== "search" && !hits.length ? "missing" : "ok", hits };
   }
 }
 

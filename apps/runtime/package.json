@@ -12,6 +12,7 @@
     "@lumio/foundation": "workspace:*",
     "@lumio/platform": "workspace:*",
     "@lumio/schema": "workspace:*",
-    "@lumio/storage": "workspace:*"
+    "@lumio/storage": "workspace:*",
+    "unpdf": "3.1.0"
   }
 }

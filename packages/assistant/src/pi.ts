@@ -9,9 +9,9 @@ type Call = Pick<AssistantToolCall,"name"|"args">;
 type Entry = keyof typeof PiInputs;
 
 const descriptions: Record<Entry,string> = {
-  read: "Read workspace ref skills/, scripts/, scratch/ or full path. Use files:inventory for file counts, duplicates and available sources. Read returned file: or attachment: refs. Use view=file to inspect a note, cap_, job_, art_ or https URL without importing it. Read by ref: note ID before editing, cap_ import including available document, job_ result, task_ task, or prj_ project. Optional note view: original, links or evidence.",
+  read: "Read workspace ref skills/, scripts/, scratch/ or full path. Use files:inventory for file counts, duplicates and available sources. Read file: or attachment: refs, follow next_offset for more. PDFs use page numbers. Device images use vision on read only. If parsing is unavailable, offer a targeted Runtime task. Use art_ for saved results. Use view=file to inspect a note, cap_, job_, art_ or https URL without importing it. Read by ref: note ID before editing, cap_ import including available document, job_ result, task_ task, or prj_ project. Optional note view: original, links or evidence.",
   search: "Find notes, papers, device files and attachments. Optional scope=files for files only or workspace for skills/scripts. Use a short distinctive query.",
-  write: "Workspace: path, summary, content, samples for scripts, revision for replacement. Or create a note with title, kind, text. Use sources for note IDs and exact file: or attachment: references read this turn. Include the file reference when writing from a file. Quote only exact user words.",
+  write: "Workspace: path, summary, content, samples for scripts, revision for replacement. Or create a note with title, kind, text. Use sources for note IDs and exact file: or attachment: references read this turn. To permanently embed images or retain a deliverable, supply adopt:[exact file:, attachment: or art_ ref] in write or each edit change. This stores a copy, distinct from sources. Never invent IDs. Quote only exact user words.",
   edit: "Edit notes read this turn. Supply their exact revisions. One change per note. Cite file: or attachment: sources only after reading this turn. Replace an exact unique excerpt or omit replace to append. Reread after conflict.",
   exec: "Run one Lumio command with named JSON args. help lists commands. Use help with args {command} for one definition. No shell.",
 };
@@ -147,8 +147,8 @@ export function piCatalog(available:readonly AssistantTool[]) {
     const call=(internal:string,values:Input):Call=>byName.has(internal)?{name:internal,args:values}:invalid();
     switch(name) {
       case "read": {
-        const {ref,view}=PiInputs.read.parse(parsed.data);
-        if(view==="file" || (!view && /^(file:|attachment:|files:inventory$|art_)/.test(ref)))return call("files__read",{ref});
+        const {ref,view,offset}=PiInputs.read.parse(parsed.data);
+        if(view==="file" || (!view && /^(file:|attachment:|files:inventory$|art_)/.test(ref)))return call("files__read",{ref,...(offset!==undefined&&{offset})});
         if(!view && /^(skills|scripts|scratch)\//.test(ref))
           return ref.endsWith("/") ? call("workspace__list",{prefix:ref}) : call("workspace__read",{path:ref});
         if(view==="links"||view==="original") return call(view==="links"?"knowledge__note__links":"knowledge__original__show",{ref});

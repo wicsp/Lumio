@@ -250,7 +250,6 @@ export class KnowledgePane {
     if (id) this.onReadSubject(id);
   }
 
-  resume(): void { this.editor?.refreshImageSettings(); }
   liveRefresh(): void {
     void this.search(true);
     void this.refreshDetail();
@@ -713,7 +712,7 @@ export class KnowledgePane {
       this.linksRevision=doc.revision;
       const context=()=>writingContext(title.value,this.editor?.value??doc.document.body,this.editor?.position??0);
       this.editor=new NoteEditor({value:saver.body, imageOrigins:this.imageOrigins, imageUpload:{
-        settings:()=>this.client.imageHostingSettings(), queue: session.images,
+        queue: session.images,
       },change:(text,position,composing)=>{this.saver!.change(title.value,text);clearTimeout(this.saveTimer);if(!composing&&!this.saver!.error)this.saveTimer=setTimeout(()=>void this.saver?.save(),800);this.recommend(writingContext(title.value,text,position));},context:()=>this.recommend(context()),
         referenceContext:position=>writingContext(title.value,this.editor!.value,position),references:(query,position)=>this.client.noteReferences({source_id:note.note.id!,query,context:writingContext(title.value,this.editor!.value,position)}),linkContext:()=>this.linkContext,open:ref=>void this.followReference(ref),embed:(id,label,edit)=>aiNoteCard(this.client,id,label,{open:target=>void this.open(target),edit}),save:()=>{clearTimeout(this.saveTimer);if(!this.saver?.error)void this.saver?.save();},outlineChanged:()=>this.outline.refresh()});
       const titleChanged = (composing: boolean) => {

@@ -109,7 +109,14 @@ test("upload transports use validated image bytes, bounded note access and allow
       return fetch(new URL("/v2/knowledge/notes/" + id + "/images", hub.server.url), { method: "POST", headers: { Authorization: "Bearer " + token }, body: data });
     };
     const uploadImage = async () => ImageUploadResult.parse(await (await upload(file)).json());
-    expect((await upload(file)).status).toBe(400);
+    const [local, again] = await Promise.all([uploadImage(),uploadImage()]);
+    expect(local.url).toMatch(/^lumio:art_/);
+    expect(local.url).toBe(again.url);
+    const target = new URL("/v2/execution/artifacts/"+local.url.slice(6)+"/content?include_private=true&library=1",hub.server.url);
+    expect((await fetch(target)).ok).toBe(false);
+    const copy = await fetch(target,{headers:{Authorization:"Bearer "+token}});
+    expect(copy.headers.get("Content-Type")).toBe("image/png");
+    expect(Buffer.from(await copy.arrayBuffer())).toEqual(png);
     await configure({
       destination: { kind: "s3", label: "R2", endpoint: "https://example.r2.cloudflarestorage.com", bucket: "bucket", region: "auto", virtual_hosted: false, prefix: "笔记", public_base: preview_origins[0]! },
       credentials: { kind: "s3", access_key_id: "testkey", secret_access_key: secret },

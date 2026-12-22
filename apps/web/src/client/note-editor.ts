@@ -62,7 +62,7 @@ class RichPreview extends WidgetType {
         const element: HTMLElement = h(this.block ? "div" : "span", { class: "note-rich-preview markdown", tabindex: "0", "aria-label": this.label });
         element.innerHTML = this.html;
         element.addEventListener("click", event => activatePreview(event, () => this.edit(event)));
-        element.addEventListener("keydown", event => { if (event.key === "Enter" && !(event.target as Element).closest("[data-device-file]")) activatePreview(event, () => this.edit(event)); });
+        element.addEventListener("keydown", event => { if (event.key === "Enter" && !(event.target as Element).closest("[data-device-file],[data-library-file]")) activatePreview(event, () => this.edit(event)); });
         element.addEventListener("mouseover", event => { const link = (event.target as Element).closest<HTMLElement>("[data-note]"); if (link) this.preview?.(link); });
         element.addEventListener("focusin", event => { const link = (event.target as Element).closest<HTMLElement>("[data-note]"); if (link) this.preview?.(link); });
         return element;
@@ -192,7 +192,6 @@ export class NoteEditor {
         return; this.callbackMuted = true; this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, selection: { anchor: 0 } }); this.callbackMuted = false; this.options.outlineChanged?.(); }
     setReadOnly(locked: boolean): void { this.view.dispatch({ effects: this.lock.reconfigure(EditorState.readOnly.of(locked)) }); }
     focus(position = this.position): void { this.view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position) }); this.view.focus(); }
-    refreshImageSettings(): void { void this.images?.refreshSettings(); }
     destroy(): void {
         this.images?.dispose();
         this.active = false; clearTimeout(this.outlineTimer); this.queryGeneration++; this.hideCard(); this.view.destroy();
@@ -246,10 +245,10 @@ export class NoteEditor {
             const html = renderMath(formula.tex, formula.display, text.slice(formula.from, formula.to));
             if (html) preview(formula.from, formula.to, html, false, t("Edit formula"));
         }
-        if (this.options.imageOrigins?.size) for (const match of text.matchAll(/!\[/g)) {
+        for (const match of text.matchAll(/!\[/g)) {
             if (escapedAt(text, match.index) || isBlocked(match.index)) continue;
             const image = markdownImageAt(text, match.index);
-            if (!image || previews.some(range => image.from < range.to && image.to > range.from)) continue;
+            if (!image || (!this.options.imageOrigins?.size && !image.url.startsWith("lumio:art_")) || previews.some(range => image.from < range.to && image.to > range.from)) continue;
             const html = renderInline(text.slice(image.from, image.to), this.options.imageOrigins);
             preview(image.from, image.to, html, false, t("Edit image link"));
         }

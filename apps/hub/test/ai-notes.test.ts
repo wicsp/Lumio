@@ -203,6 +203,19 @@ test("job tokens supply their own source and task deletion returns a deduplicate
       media_type: "application/vnd.lumio.runlog+jsonl", created: event.time,
     });
     await f.hub.modules.artifacts.publish(artifact, (async function* () { yield bytes; })());
+    const { adoptFile } = await import("../src/library.ts");
+    const store = f.hub.modules.artifacts;
+    const adopt = (ref:string)=>adoptFile(f.hub.store,f.hub.modules,f.owner.actor.id,"test",ref);
+    await expect(adopt(artifact)).rejects.toThrow();
+    const pdf = Buffer.from("%PDF-1.5 synthetic deliverable");
+    const delivery = "art_00000000000000000000000002";
+    store.stage({...store.get(artifact),id:delivery,key:delivery+".bin",private:false,size:pdf.length,
+      media_type:"application/pdf",status:"staged",sha256:createHash("sha256").update(pdf).digest("hex")});
+    await store.publish(delivery,(async function*(){yield pdf;})());
+    const link = await adopt(delivery);
+    const retained = /lumio:(art_[A-Z0-9]{26})/.exec(link)![1]!;
+    expect(retained).not.toBe(delivery);
+    expect(store.get(retained).owner).toMatchObject({id:f.owner.actor.id,module:"library"});
     expect(await f.resource(event.id, f.agent.token)).toEqual({ id: event.id, status: "unavailable" });
     expect(await f.resource(event.id, f.owner.token, "?include_private=true")).toEqual({
       id: event.id, status: "visible", title: "status", timestamp: event.time, parent: job,
@@ -213,6 +226,7 @@ test("job tokens supply their own source and task deletion returns a deduplicate
     const args = { task: task.task.id, expected_revision: taskRevision }, requestId = randomUUID();
     const deletion = await f.command("work.task.delete", args, requestId);
     expect(deletion).toMatchObject({ kind: "trashed", knowledge_references: 1 });
+    expect(await Bun.file(await store.path(retained)).text()).toBe(pdf.toString());
     expect(await f.resource(task.task.id)).toEqual({ id: task.task.id, status: "trashed" });
     const replacement = await f.note(update, { note: saved.note.id, expected_revision: saved.revision, derived_from: [], body: "No anchors" });
     expect(replacement.status).toBe(200);

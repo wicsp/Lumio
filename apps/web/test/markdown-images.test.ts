@@ -32,3 +32,12 @@ test("drops on an existing image insert a new line without splitting its Markdow
   expect(updated).toBe(original + "\n" + added + "\nRemaining text");
   expect(updated.slice(change.next)).toBe("Remaining text");
 });
+
+test("library media render by strict id only, without exposing access URLs",()=>{
+  const id = "art_00000000000000000000000001";
+  const html=renderMarkdown("![figure](lumio:"+id+")\n[paper](lumio:"+id+")");
+  expect(html).toContain('data-library-image="'+id+'"');
+  expect(html.split("data-library-file=")).toHaveLength(3);
+  expect(html).not.toContain("src=");
+  expect(renderMarkdown("![figure](lumio:"+id+"?external)")).not.toContain("data-library");
+});

@@ -99,7 +99,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
   let managedAdmission = true;
   let fileChannel = false;
   const files = new FileSource(config.stateDir);
-  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", file-search-v1, reading, reading_split"
+  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", file-search-v1, file-content-v1, reading, reading_split"
     + (accounts && process.platform === "darwin" ? ", reading_codex" : "")
     + (apiReader ? ", reading_api" : "")) + `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
     + (projectOperations?.entries.length ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")

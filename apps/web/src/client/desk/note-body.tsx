@@ -35,7 +35,7 @@ export function NoteBody({ client, id, title, value, imageOrigins, onChange, lin
     );
     const view = new NoteEditor({
       value: latest.current.value, imageOrigins: latest.current.imageOrigins,
-      imageUpload: { settings: () => client.imageHostingSettings(), queue },
+      imageUpload: { queue },
       change: (text, _position, composing) => latest.current.onChange(text, composing),
       linkContext: () => latest.current.linkContext,
       open: reference => latest.current.open(reference),
