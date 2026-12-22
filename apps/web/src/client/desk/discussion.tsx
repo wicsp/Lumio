@@ -155,6 +155,7 @@ function Timeline({
   const [error, fail] = useState<unknown>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<string>();
+  const [saveFailed, setSaveFailed] = useState<string>();
   const pane = useRef<HTMLDivElement>(null);
   const latest = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
@@ -331,13 +332,17 @@ function Timeline({
         </button>
         <div className="pd-disc-answer"><Markdown text={entry.content} /></div>
         {entry.typst === "pending" ? (
+          <div>
           <button className="btn btn-small" disabled={!!saving} onClick={async () => {
             setSaving(entry.job);
+            setSaveFailed(undefined);
             try {
               await session.client.publishTypst(entry.job);
               await load();
-            } catch (e) { fail(e); } finally { setSaving(undefined); }
+            } catch { setSaveFailed(entry.job); } finally { setSaving(undefined); }
           }}>{saving === entry.job ? t("Saving…") : t("Save PDF and source")}</button>
+          {saveFailed === entry.job && <p role="alert">{t("Delivery not saved. Check device availability, manifest and file versions before retrying.")}</p>}
+          </div>
         ) : entry.typst && <div className="pd-disc-answer">
           <button className="btn btn-small" data-library-file={entry.typst.pdf}>{t("Preview PDF")}</button>{" "}
           <button className="btn btn-small" data-note={entry.typst.note}>{t("Open delivery note")}</button>{" "}

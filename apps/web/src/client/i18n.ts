@@ -2113,6 +2113,7 @@ export const ZH: Record<string, string> = {
   "Save PDF and source": "保存 PDF 和源码包",
   "Open delivery note": "打开交付笔记",
   "Download source": "下载源码包",
+  "Delivery not saved. Check device availability, manifest and file versions before retrying.": "保存未成功。请确认设备在线，清单、PDF 和源码包版本一致，再重试保存。",
   "Full screen": "全屏放映",
   "Recent results": "最近交付",
   "Delivered · ready to continue": "已交付 · 可继续",

@@ -1153,7 +1153,11 @@ test("Typst handoff saves a verified pair once, survives retry and leaves the ta
       part.hit.name = part.hit.name.replaceAll("V1","V2");
       part.hit.key = sha(part.hit.name);
     }
-    parts[0]!.bytes = Buffer.from(JSON.stringify({...receipt,edition:"V2"}));
+    parts[0]!.bytes = Buffer.from(JSON.stringify({
+      edition:"V2", pdf:"V2.pdf", source_zip:"V2.zip", pdf_sha256:receipt.pdf,
+      zip_sha256:receipt.zip, title:"Synthetic export", inputs:[{file:"external record"}],
+    }));
+    parts[0]!.hit.bytes = parts[0]!.bytes.length;
     parts[0]!.hit.revision = sha(parts[0]!.bytes);
     await api("/v1/runtime/ack", { accepted: [revision.spec.id] }, runtime);
     await api("/v1/runtime/results", {job:revision.spec.id, lease:revision.spec.lease, status:"done",

@@ -10,7 +10,7 @@
 个人文件可分布在多个 Runtime。已授权的个人助手按需使用同一人的资料，保留凭据、身份与外部授权边界。参见 [ADR 0135](adr/0135-owner-files.md)、[按需读取与采用](adr/0137-device-reading-and-retention.md)和[分布式文件计划](tasks/distributed-files.md)。
 Typst 文稿和演示由设备构建，按版本保存 PDF 与可编辑源码包。见 [Typst 交付](design/typst.md)和 [ADR 0138](adr/0138-typst-delivery.md)。前台委派与模型重试见 [ADR 0139](adr/0139-foreground-handoff.md)。
 
-普通任务在一轮交付后可直接继续，Typst 成果由 Hub 验证并保存。见 [ADR 0140](adr/0140-open-delivery.md)。
+普通任务在一轮交付后可直接继续，Typst 成果由 Hub 验证并保存。见 [ADR 0140](adr/0140-open-delivery.md) 和 [ADR 0141](adr/0141-exported-typst-pair.md)。
 
 ## 0. 目标与非目标
 
