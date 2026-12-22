@@ -1,24 +1,26 @@
 import { useEffect, useRef } from "react";
+import type { NoteLinkContext } from "../utils/markdown.ts";
 import type { Client } from "../api.ts";
 import { NoteImageQueue } from "../note-image-queue.ts";
 import { NoteEditor } from "../note-editor.ts";
 import { writingContext } from "../note-text.ts";
 
-export function NoteBody({ client, id, title, value, imageOrigins, onChange, open, save, imagePending }: {
+export function NoteBody({ client, id, title, value, imageOrigins, onChange, linkContext, open, save, imagePending }: {
   client: Client;
   id: string;
   title: string;
   value: string;
   imageOrigins: ReadonlySet<string>;
   onChange(value: string, composing: boolean): void;
+  linkContext: NoteLinkContext;
   open(reference: string): void;
   save(): void;
   imagePending?(pending: boolean): void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<NoteEditor | null>(null);
-  const latest = useRef({ title, value, imageOrigins, onChange, open, save, imagePending });
-  latest.current = { title, value, imageOrigins, onChange, open, save, imagePending };
+  const latest = useRef({ title, value, imageOrigins, onChange, linkContext, open, save, imagePending });
+  latest.current = { title, value, imageOrigins, onChange, linkContext, open, save, imagePending };
 
   useEffect(() => {
     const element = host.current;
@@ -35,6 +37,7 @@ export function NoteBody({ client, id, title, value, imageOrigins, onChange, ope
       value: latest.current.value, imageOrigins: latest.current.imageOrigins,
       imageUpload: { settings: () => client.imageHostingSettings(), queue },
       change: (text, _position, composing) => latest.current.onChange(text, composing),
+      linkContext: () => latest.current.linkContext,
       open: reference => latest.current.open(reference),
       save: () => latest.current.save(),
       context: () => {},
