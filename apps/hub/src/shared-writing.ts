@@ -134,7 +134,7 @@ export function writingTools(
         await check(ctx,"inbox.read");
         const ref="attachment:"+row.digest;
         if(content.text?.trim()) fileEvidence.set(ref,row.name);
-        return {...content,ref};
+        return {...content,ref,save_hint:"Use kind=interpretation for attachment facts. Pass adopt:[ref] to save a downloadable copy or embed this image."};
       },
     });
   }
@@ -318,7 +318,9 @@ export function writingTools(
         c: Extract<WritingSave, { op: "create" }> | Extract<WritingSave, { op: "edit" }>["changes"][number],
         path: string,
       ) => {
-        if (containsSensitiveText(c.text) || (c.kind === "quote" && !input.message.includes(c.text))) denied();
+        if (containsSensitiveText(c.text)) denied();
+        if (c.kind === "quote" && !input.message.includes(c.text))
+          throw new HubError("INVALID", { key: "writing.quote_requires_user_text", args: [] });
         const kind = c.kind;
         const label = text("writing." + kind);
         const refs = [...new Set(c.sources ?? [])];

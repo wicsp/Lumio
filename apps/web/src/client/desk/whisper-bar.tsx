@@ -1,6 +1,6 @@
 import {drafts} from "../drafts.ts";
 import {speechKey,type Utterance,workLabel,quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
-import { renderMarkdown } from "../utils/markdown.ts";
+import { noteLinkTarget, renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
 import {useMaterials,InputReceipts} from "./input-progress.tsx";
@@ -429,7 +429,8 @@ export function WhisperBar({
               const link = (event.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
               if (!link) return;
               event.preventDefault();
-              if (link.dataset.note) onPullRef({kind:"note",id:link.dataset.note}, "助手对话");
+              const id = noteLinkTarget(link.dataset);
+              if (id) onPullRef({kind:"note",id}, "助手对话");
               else onExpandChat();
             }}
             dangerouslySetInnerHTML={{__html:renderMarkdown(cue)}} />

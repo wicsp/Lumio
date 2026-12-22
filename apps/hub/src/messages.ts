@@ -185,6 +185,9 @@ export const en = {
   "native.wrong_runtime": "The session is not ready. Check its login, runtime connection, model, and permissions.",
 
   "work.blocked_dependencies": (tasks: unknown) => `Unfinished prerequisites: ${String(tasks)}`,
+  "writing.quote_requires_user_text": "quote must exactly match the current user message. Use interpretation for facts extracted from files.",
+  "index.note_receipt_only": "The model did not finish its reply. Confirmed note saves follow. Check any remaining work separately.",
+  "index.saved_note_link": "Open saved note",
   "writing.quote": "Your words",
   "writing.hypothesis": "Hypothesis · Organized by AI",
   "writing.interpretation": "AI interpretation",
@@ -1256,6 +1259,9 @@ export const zh: typeof en = {
   "native.wrong_runtime": "会话尚未就绪，请检查登录、执行器连接、模型和权限。",
 
   "work.blocked_dependencies": (tasks: unknown) => `前置未完成：${String(tasks)}`,
+  "writing.quote_requires_user_text": "quote 仅用于当前用户消息中的逐字原话。整理文件中的信息请用 interpretation。",
+  "index.note_receipt_only": "模型没能完成回复。以下笔记已确认保存，其他要求是否完成仍需核对。",
+  "index.saved_note_link": "打开已保存的笔记",
   "writing.quote": "你的原话",
   "writing.hypothesis": "猜想 · AI 整理",
   "writing.interpretation": "AI 解读",

@@ -404,7 +404,7 @@ export function NoteSheet({
                       onTouchEnd={captureFuzzySelection}
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body) }}
                       onClick={event => {
-                        const link = (event.target as Element).closest<HTMLElement>("[data-note]");
+                        const link = (event.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
                         if (!link) return;
                         event.preventDefault();
                         const targetNote = noteLinkTarget(link.dataset, linkContext);

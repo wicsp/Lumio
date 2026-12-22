@@ -8,7 +8,7 @@ import { markdownImageAt, previewImageUrl } from "./markdown-images.ts";
  * 相对 .md 链接与 wikilink 变成工作台内的跳转（data-note），不是浏览器导航。
  * `lumio:<ID>` 链接变成资源跳转（data-resource，ADR 0051），由工作台按可见性打开。
  */
-import { FileCitation, idOfLumioLink, type LinksResult } from "@lumio/schema";
+import { FileCitation, Id, KNOWLEDGE_ID_PREFIXES, idOfLumioLink, type LinksResult } from "@lumio/schema";
 import { t } from "../i18n.ts";
 import { mathAt, richBlocks, type RichBlock } from "./markdown-extra.ts";
 
@@ -37,7 +37,9 @@ function markdownFileTarget(raw: string) {
 export interface NoteLinkContext { path: string; links?: LinksResult }
 
 /** Only Markdown file links are relative. Their dataset already contains the decoded path. */
-export function noteLinkTarget({ note, relative }: Readonly<Record<string, string | undefined>>, context?: NoteLinkContext): string | undefined {
+export function noteLinkTarget({ note, relative, resource }: Readonly<Record<string, string | undefined>>, context?: NoteLinkContext): string | undefined {
+  if (!note && resource && Id.safeParse(resource).success &&
+      KNOWLEDGE_ID_PREFIXES.some(prefix => resource.startsWith(prefix + "_"))) return resource;
   if (!note || relative === undefined || !context) return note;
   const { path, links } = context;
   if (links?.note.path === path) {
