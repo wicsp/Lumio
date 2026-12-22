@@ -25,7 +25,7 @@ import {
 
 const id = "idea_00000000000000000000000004";
 type Calls = { name: string; args: Record<string, unknown> }[];
-async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = false) {
+async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = false, answer = "synthetic answer") {
   const root = await mkdtemp(join(tmpdir(), "lumio-version-")),
     vault = join(root, "vault");
   await cp(new URL("../../../fixtures/query-vault", import.meta.url), vault, { recursive: true });
@@ -64,7 +64,7 @@ async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = f
               ? JSON.stringify(draft)
               : system.startsWith("Draft only")
                 ? "preview text"
-                : "synthetic answer",
+                : answer,
             tool_calls: [],
           };
         },
@@ -916,7 +916,14 @@ test("maintenance splits a handwritten home, records all statements, preserves u
 test("20 continuous statements survive a restart and are consumed once, independent of memory pinning", async () => {
   const f = await fixture();
   try {
-    for (let i = 1; i <= 20; i++) await f.chat("observation " + i);
+    // Persist all 20 inputs before consumption. On slower hosts the real 1s
+    // timer can otherwise begin drafting at 12 and replan on the next input.
+    const timer = spyOn(f.hub.modules.noteMemory!, "drain").mockImplementation(() => undefined);
+    try {
+      for (let i = 1; i <= 20; i++) await f.chat("observation " + i);
+    } finally {
+      timer.mockRestore();
+    }
     f.draft(null);
     await f.restart();
     await f.drain();
@@ -1286,6 +1293,7 @@ test("the real search broker binds device file citations for background edits an
     const save = f.hub.modules.assistantStore.calls(chat.turn.id).at(-1)!;
     expect(save.status).toBe("succeeded");
     const created = (save.result as {items:{note:string}[]}).items[0]!.note;
+    expect(chat.messages.at(-1)?.content).toContain("](lumio:" + created + ")");
     expect((await f.doc(created)).document.body).toContain(expected);
   } finally { clearInterval(timer); await f.close(); }
 });
@@ -1430,4 +1438,40 @@ test("Typst adoption checks both siblings before retaining the pair", async () =
     expect(body).toContain("[V1.zip](lumio:art_");
     expect(body).toContain(ref);
   } finally {clearInterval(timer);await f.close();}
+});
+
+test("an explicit discussion-only receipt excludes this exchange from automatic notes without muting later ones", async () => {
+  const f = await fixture([async () => [{ name: "writing__hold", args: {} }]]);
+  try {
+    const first = AssistantChatResult.parse(await (await f.call("assistant/chat", {
+      conversation: f.main, request_id: randomUUID(), message: "Quartz experiment A",
+    })).json());
+    expect(f.hub.modules.assistantStore.calls(first.turn.id).some(c => c.name === "writing__hold" && c.status === "succeeded")).toBe(true);
+    f.draft({ mode: "always", topics: ["quartz"], title: "Quartz", body: "Synthetic decision" });
+    await f.drain();
+    expect((await f.catalog()).rules).toHaveLength(0);
+    await f.chat("Quartz experiment B");
+    await f.drain();
+    expect((await f.catalog()).rules).toHaveLength(1);
+    expect(f.requests.at(-1)?.messages.at(-1)?.content).not.toContain("Quartz experiment A");
+  } finally { await f.close(); }
+});
+
+test("the final answer links an applied edit locally even when the model guessed an external address", async () => {
+  let revision = "";
+  const f = await fixture([
+    async () => [{ name: "writing__read", args: { note: id } }],
+    async () => [{ name: "writing__save", args: {
+      op: "edit", changes: [{ note: id, revision, text: "Synthetic revision", kind: "interpretation" }],
+    }}],
+  ], false, "Report https://lumio.app/notes/" + id);
+  try {
+    revision = (await f.doc(id)).revision;
+    const chat = AssistantChatResult.parse(await (await f.call("assistant/chat", {
+      conversation: f.main, request_id: randomUUID(), message: "Add a synthetic observation.",
+    })).json());
+    const reply = chat.messages.at(-1)!.content;
+    expect(reply).not.toContain("https://lumio.app");
+    expect(reply.split("](lumio:" + id + ")")).toHaveLength(2);
+  } finally { await f.close(); }
 });

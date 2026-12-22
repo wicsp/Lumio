@@ -136,6 +136,20 @@ export interface AssistantContext {
   };
 }
 
+function savedNoteIds(calls: readonly AssistantToolCall[]) {
+  const saved = new Set<string>();
+  for (const call of calls) {
+    if (call.name !== "writing__save" || call.status !== "succeeded") continue;
+    const items = (call.result as { items?: unknown } | undefined)?.items;
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      const note = KnowledgePassage.shape.id.safeParse(item?.note);
+      if (item?.state === "applied" && note.success) saved.add(note.data);
+    }
+  }
+  return saved;
+}
+
 /** Assistant owns its conversations and loop, and knows other modules only as injected tools. */
 export class AssistantService {
   private msg(key: string, ...args: unknown[]): string { return this.context.text?.(key, ...args) ?? key.replace(/\$\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])); }
@@ -772,16 +786,7 @@ export class AssistantService {
           // A malformed final summary must not replay writes or obscure their receipts.
           if (!summarize || signal.aborted || state.idea || managedCapture ||
               !(error instanceof AssistantError) || error.code !== "INVALID") throw error;
-          const saved = new Set<string>();
-          for (const call of this.store.calls(state.id)) {
-            if (call.name !== "writing__save" || call.status !== "succeeded") continue;
-            const items = (call.result as { items?: unknown } | undefined)?.items;
-            if (!Array.isArray(items)) continue;
-            for (const item of items) {
-              const note = KnowledgePassage.shape.id.safeParse(item?.note);
-              if (item?.state === "applied" && note.success) saved.add(note.data);
-            }
-          }
+          const saved = savedNoteIds(this.store.calls(state.id));
           if (!saved.size) throw error;
           const links = [...saved].map(id => "[" + this.msg("index.saved_note_link") + "](lumio:" + id + ")");
           return { content: [this.msg("index.note_receipt_only"), ...links].join("\n\n"), tool_calls: [] };
@@ -816,7 +821,19 @@ export class AssistantService {
         if (!quiet && !response.tool_calls.length && !response.content.trim()) throw new AssistantError("INVALID", { key: "index.model_returned_an_empty_reply_check_model_configuration", args: [] });
         const noteOnly = !!state.idea && !response.tool_calls.length && response.content.trim() === "[NOTE_ONLY]";
         if ((state.idea || managedCapture) && !noteOnly && !response.tool_calls.length) emit({ type: "token", turn: state.id, delta: response.content });
-        const reply = AssistantMessage.parse({ id: this.context.id("amsg"), conversation: state.conversation, turn: state.id, role: "assistant", content: managedCapture && response.tool_calls.length ? "" : response.content, created: this.time() });
+        let content = managedCapture && response.tool_calls.length ? "" : response.content;
+        if (!quiet && !state.idea && !managedCapture && !response.tool_calls.length) {
+          for (const id of savedNoteIds(this.store.calls(state.id))) {
+            const target = "lumio:" + id;
+            const link = "[" + this.msg("index.saved_note_link") + "](" + target + ")";
+            // Normalize only a verified receipt, never infer an ID from model text.
+            const url = new RegExp("https?://lumio[.]app/notes/" + id + "(?![a-zA-Z0-9_/?#-])", "g");
+            content = content.replace(url, (match, offset) =>
+              content.slice(offset - 2, offset) === "](" ? target : link);
+            if (!content.includes("](" + target + ")")) content += "\n\n" + link;
+          }
+        }
+        const reply = AssistantMessage.parse({ id: this.context.id("amsg"), conversation: state.conversation, turn: state.id, role: "assistant", content, created: this.time() });
         if (!quiet && !noteOnly) this.store.transaction(() => {
           this.store.putMessage(reply);
           if (anchors.length) this.store.putMessageAnchors(reply.id, anchors);

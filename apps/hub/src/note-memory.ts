@@ -222,6 +222,10 @@ export class NoteMemory {
       !this.modules.assistantMain.isMain(owner, input.message.conversation)
     )
       return;
+    // The foreground model signals a discussion-only input through a persisted
+    // tool receipt. Apply it also when a late job returns after restart.
+    if (this.modules.assistantStore.calls(input.turn.id)
+      .some(call => call.name === "writing__hold" && call.status === "succeeded")) return;
     const desk = focus?.scene?.desk ?? input.desk;
     // Keep the stable home ID even if the temporary desk closes while a job runs.
     const original = this.db

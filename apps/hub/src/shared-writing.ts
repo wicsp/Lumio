@@ -96,6 +96,20 @@ export function writingTools(
   };
   const fileEvidence = new Map<string,string>();
   const tools: AssistantTool[] = fileTools(hub,m,input,owner,conversation,turn,check,fileEvidence,(id)=>read(id));
+  let held = false;
+  tools.push({
+    effect: "write",
+    spec: {
+      name: "writing__hold",
+      description: "Exclude only this input and its delayed findings from automatic note updates. Does not undo prior edits.",
+      input_schema: { type: "object", properties: {}, additionalProperties: false },
+    },
+    execute: async (_, ctx) => {
+      await check(ctx, "knowledge.document");
+      held = true;
+      return { automatic_notes: "excluded", scope: "this_input" };
+    },
+  });
   const slots = hub.db
     .query<{ slot: number }, [string, string, string]>(
       "SELECT slot FROM desk_files WHERE owner=? AND request=? AND conversation=? ORDER BY slot",
@@ -269,6 +283,7 @@ export function writingTools(
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {
+      if (held) return denied();
       const parsed = WritingSave.safeParse(raw);
       if (!parsed.success)
         throw new ToolInputError(describeInput(parsed.error.issues, WritingSave.toJSONSchema({ io: "input" }), raw));

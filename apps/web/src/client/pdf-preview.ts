@@ -82,6 +82,8 @@ export function previewPdf(blob: Blob, name: string, save: () => void) {
     previous.onclick = () => void show(-1);
     next.onclick = () => void show(1);
     dialog.addEventListener("keydown", (e) => {
+      // Keep Escape native to the modal and shortcuts out of the desk underneath.
+      e.stopPropagation();
       if (busy) return;
       if (e.target === search) {
         if (e.key === "Enter") {
