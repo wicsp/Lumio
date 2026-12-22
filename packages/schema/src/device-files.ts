@@ -2,6 +2,7 @@ import { z } from "zod";
 import { idOf, Sha256, Timestamp } from "./common.ts";
 
 export const DEVICE_FILES_FEATURE = "file-search-v1";
+export const FileCitation = z.string().regex(/^(?:file:act_[0-9A-HJKMNP-TV-Z]{26}:[a-f0-9]{64}:[a-f0-9]{64}|attachment:[a-f0-9]{64})$/);
 const label = z.string().regex(/^[\p{L}\p{N}_-]{1,48}$/u);
 const count = z.number().int().nonnegative().safe();
 export const FileRoots = z

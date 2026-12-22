@@ -11,8 +11,8 @@ type Entry = keyof typeof PiInputs;
 const descriptions: Record<Entry,string> = {
   read: "Read workspace ref skills/, scripts/, scratch/ or full path. Use files:inventory for file counts, duplicates and available sources. Read returned file: or attachment: refs. Use view=file to inspect a note, cap_, job_, art_ or https URL without importing it. Read by ref: note ID before editing, cap_ import including available document, job_ result, task_ task, or prj_ project. Optional note view: original, links or evidence.",
   search: "Find notes, papers, device files and attachments. Optional scope=files for files only or workspace for skills/scripts. Use a short distinctive query.",
-  write: "Workspace: path, summary, content, samples for scripts, revision for replacement. Or create a note with title, kind, text. Cite only sources read this turn. Quote only exact user words.",
-  edit: "Edit notes read this turn. Supply their exact revisions. One change per note. Replace an exact unique excerpt or omit replace to append. Reread after conflict.",
+  write: "Workspace: path, summary, content, samples for scripts, revision for replacement. Or create a note with title, kind, text. Use sources for note IDs and exact file: or attachment: references read this turn. Include the file reference when writing from a file. Quote only exact user words.",
+  edit: "Edit notes read this turn. Supply their exact revisions. One change per note. Cite file: or attachment: sources only after reading this turn. Replace an exact unique excerpt or omit replace to append. Reread after conflict.",
   exec: "Run one Lumio command with named JSON args. help lists commands. Use help with args {command} for one definition. No shell.",
 };
 // Function providers expect a top-level object. Keep validation in the

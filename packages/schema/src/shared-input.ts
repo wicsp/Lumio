@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { Id, idOf, RequestId, Timestamp } from "./common.ts";
+import { FileCitation } from "./device-files.ts";
 import { KnowledgeRevision } from "./knowledge-editing.ts";
 
 export const WritingRead = z.strictObject({ note: Id, evidence:z.literal(true).optional() });
 const contribution = z.strictObject({
   kind: z.enum(["quote", "hypothesis", "interpretation", "decision"]),
   text: z.string().trim().min(1).max(16000),
-  sources: z.array(Id).max(8).optional(),
+  sources: z.array(z.union([Id, FileCitation])).max(8).optional(),
 });
 export const WritingSave = z.discriminatedUnion("op", [
   contribution.extend({ op: z.literal("create"), title: z.string().trim().min(1).max(200) }),

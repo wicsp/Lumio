@@ -54,6 +54,7 @@ export function fileTools(
     ctx: Parameters<AssistantTool["execute"]>[1],
     op: "inbox.read" | "execution.read" | "knowledge.document",
   ) => Promise<void>,
+  evidence: Map<string, string>,
   note: (id: string) => Promise<{ revision: string; document: { note: { title: string; type: string } } }>,
 ): AssistantTool[] {
   const files = deviceFiles(hub);
@@ -79,6 +80,10 @@ export function fileTools(
       if (device && key && revision) {
         const result = await files.run(owner, { op: "read", key, revision }, device, ctx.signal);
         await check(ctx, "inbox.read");
+        const hit = result.files.find(
+          (file) => file.ref === ref && file.verification === "content" && file.text?.trim(),
+        );
+        if (hit) evidence.set(ref, hit.name);
         return result.coverage.length ? result : { state: "unavailable" };
       }
       if (/^https?:\/\//i.test(ref)) {
@@ -143,7 +148,10 @@ export function fileTools(
         >("SELECT name,bytes,capture FROM desk_files WHERE owner=? AND conversation=? AND digest=? ORDER BY created DESC LIMIT 1")
         .get(owner, conversation, digest);
       if (!row) return denied();
-      return readAttachment(m, owner, row, 0, ctx.signal);
+      const content = await readAttachment(m, owner, row, 0, ctx.signal);
+      await check(ctx, "inbox.read");
+      if (content.text?.trim()) evidence.set(ref, row.name);
+      return { ...content, ref };
     },
   };
   return [
