@@ -2136,3 +2136,11 @@ body:has(.dock-launcher:not([hidden])) .pane:not([hidden]) .thread-dock:not([hid
 }
 
 .revision-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+
+button.device-file-link {
+  display: inline; padding: 0; border: 0; background: none; font: inherit; color: var(--pd-crimson, var(--blue));
+  text-decoration: underline; text-underline-offset: .18em; text-decoration-thickness: 1px;
+  overflow-wrap: anywhere; cursor: pointer; text-align: start;
+}
+button.device-file-link::after { content: " ↗"; font-size: .8em; }
+.device-file-text { font: 14px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

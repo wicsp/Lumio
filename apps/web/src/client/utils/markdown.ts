@@ -8,7 +8,7 @@ import { markdownImageAt, previewImageUrl } from "./markdown-images.ts";
  * 相对 .md 链接与 wikilink 变成工作台内的跳转（data-note），不是浏览器导航。
  * `lumio:<ID>` 链接变成资源跳转（data-resource，ADR 0051），由工作台按可见性打开。
  */
-import { idOfLumioLink, type LinksResult } from "@lumio/schema";
+import { FileCitation, idOfLumioLink, type LinksResult } from "@lumio/schema";
 import { t } from "../i18n.ts";
 import { mathAt, richBlocks, type RichBlock } from "./markdown-extra.ts";
 
@@ -102,6 +102,10 @@ export function renderRichBlock(block: RichBlock, source: string, imageOrigins?:
   return `<div class="markdown-table" tabindex="0" role="region" aria-label="${escapeHtml(t("Table"))}"><table><thead><tr>${block.header.map((value, index) => cell(value, index, "th")).join("")}</tr></thead><tbody>${block.rows.map(row => `<tr>${row.map((value, index) => cell(value, index, "td")).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
+// Keep the original portable pair of Markdown code spans intact in the source.
+export const fileCitationPattern = /`([^`\n]{1,576})` · `(file:act_[A-Za-z0-9:]{1,180})`/g;
+const citationAt = new RegExp(fileCitationPattern.source, "y");
+
 export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): string {
   let out = "";
   for (let i = 0; i < text.length;) {
@@ -120,6 +124,15 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
         : '<span class="img-placeholder">[' + escapeHtml(t("Image: {0}", image.alt || t("Untitled"))) + ']</span>';
       i = image.to;
       continue;
+    }
+    if (text[i] === "`") {
+      citationAt.lastIndex = i;
+      const pair = citationAt.exec(text);
+      if (pair && FileCitation.safeParse(pair[2]).success) {
+        out += `<button type="button" class="device-file-link" data-device-file="${escapeHtml(pair[2]!)}" title="${escapeHtml(t("Preview cited file"))}">${escapeHtml(pair[1]!)}</button>`;
+        i = citationAt.lastIndex;
+        continue;
+      }
     }
     INLINE.lastIndex = i;
     const m = INLINE.exec(text);
