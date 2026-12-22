@@ -35,3 +35,12 @@ test("do not rebase wiki links, resolved note paths, or targets without a source
   expect(noteLinkTarget({ note: resolved.path }, { path })).toBe(resolved.path);
   expect(noteLinkTarget(rendered("[假设](研究假设.md)"))).toBe(target);
 });
+
+test("assistant links to saved notes open a note, while jobs and adopted files keep their own actions", () => {
+  const html = renderMarkdown("[Read](lumio:" + id + ")");
+  const resource = html.match(/data-resource="([^"]+)"/)?.[1];
+  expect(noteLinkTarget({resource})).toBe(id);
+  expect(noteLinkTarget({resource:"idea_untrusted"})).toBeUndefined();
+  expect(noteLinkTarget({resource:id.replace("idea_", "job_")})).toBeUndefined();
+  expect(noteLinkTarget({resource:id.replace("idea_", "art_")})).toBeUndefined();
+});

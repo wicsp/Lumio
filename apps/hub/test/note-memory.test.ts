@@ -25,7 +25,7 @@ import {
 
 const id = "idea_00000000000000000000000004";
 type Calls = { name: string; args: Record<string, unknown> }[];
-async function fixture(plan: (() => Promise<Calls>)[] = []) {
+async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = false) {
   const root = await mkdtemp(join(tmpdir(), "lumio-version-")),
     vault = join(root, "vault");
   await cp(new URL("../../../fixtures/query-vault", import.meta.url), vault, { recursive: true });
@@ -51,6 +51,10 @@ async function fixture(plan: (() => Promise<Calls>)[] = []) {
       assistantModel: {
         async complete(request) {
           requests.push(request);
+          if (malformedSummary && !request.tools.length && !plan.length) {
+            const { AssistantError } = await import("@lumio/assistant");
+            throw new AssistantError("INVALID",{key:"ai.invalid",args:[]});
+          }
           if (plan.length && request.tools.length)
             return { content: "", tool_calls: (await plan.shift()!()).map((v, i) => ({ ...v, id: "id" + i })) };
           const system = request.messages[0]!.content;
@@ -1336,4 +1340,22 @@ test("device image vision is lazy, version cached and a note can retain it after
     const id = /lumio:(art_[A-Z0-9]{26})/.exec(body)![1]!;
     expect(Buffer.from(await Bun.file(await f.hub.modules.artifacts.path(id)).arrayBuffer())).toEqual(bytes);
   } finally {clearInterval(timer);vision.mockRestore();await f.close();}
+});
+
+test("a malformed last model response shows only verified note receipts without repeating the write",async()=>{
+  const plans: (()=>Promise<Calls>)[] = [async()=>[{name:"writing__save",args:{
+    op:"create",kind:"interpretation",title:"Saved example",text:"Lab sample."
+  }}]];
+  for (let i=0;i<10;i++) plans.push(async()=>[{name:"writing__read",args:{note:id}}]);
+  const f = await fixture(plans,true);
+  try {
+    const result=AssistantChatResult.parse(await (await f.call("assistant/chat",{
+      conversation:f.main,request_id:randomUUID(),message:"Keep the lab sample."
+    })).json());
+    const saves=f.hub.modules.assistantStore.calls(result.turn.id).filter(call=>call.name==="writing__save");
+    expect(saves).toHaveLength(1);
+    const note=(saves[0]!.result as {items:{note:string}[]}).items[0]!.note;
+    expect(result.turn.status).toBe("done");
+    expect(result.messages.at(-1)?.content).toContain("(lumio:"+note+")");
+  } finally { await f.close(); }
 });

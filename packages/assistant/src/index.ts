@@ -1,7 +1,7 @@
 import type { AssistantTool } from "./assistant-tool.ts";
 export type { AssistantTool } from "./assistant-tool.ts";
 import {
-  AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantConversationDetail,
+  KnowledgePassage, AssistantChatRequest, AssistantChatResult, AssistantConversation, AssistantConversationDetail,
   AssistantMessage, AssistantMessagePage, type AssistantMessagePageQuery, ASSISTANT_MESSAGE_PAGE_SIZE, AssistantTurn, AssistantToolCall, AssistantMemory,
   AssistantModelRequest, AssistantModelResponse, AssistantEvent, Actor, ASSISTANT_REASONING_DELTA_LIMIT,
   AssistantMemoryCommandRequest, AssistantMemoryCommandResult, TrashItem, TRASHED_REASON, TRASH_RETENTION_DAYS,
@@ -768,6 +768,23 @@ export class AssistantService {
               emit({ type: "reasoning", turn: state.id, delta: text.slice(offset, offset + ASSISTANT_REASONING_DELTA_LIMIT) });
             }
           },
+        }).catch((error: unknown) => {
+          // A malformed final summary must not replay writes or obscure their receipts.
+          if (!summarize || signal.aborted || state.idea || managedCapture ||
+              !(error instanceof AssistantError) || error.code !== "INVALID") throw error;
+          const saved = new Set<string>();
+          for (const call of this.store.calls(state.id)) {
+            if (call.name !== "writing__save" || call.status !== "succeeded") continue;
+            const items = (call.result as { items?: unknown } | undefined)?.items;
+            if (!Array.isArray(items)) continue;
+            for (const item of items) {
+              const note = KnowledgePassage.shape.id.safeParse(item?.note);
+              if (item?.state === "applied" && note.success) saved.add(note.data);
+            }
+          }
+          if (!saved.size) throw error;
+          const links = [...saved].map(id => "[" + this.msg("index.saved_note_link") + "](lumio:" + id + ")");
+          return { content: [this.msg("index.note_receipt_only"), ...links].join("\n\n"), tool_calls: [] };
         }));
         if(addition)this.context.delivered?.(state.id,addition.seq);
         signal.throwIfAborted();

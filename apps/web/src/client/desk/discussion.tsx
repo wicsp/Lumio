@@ -5,7 +5,7 @@ import { X, ArrowDown, CornerDownLeft, ChevronRight, Clock3 } from "lucide-react
 import type { DiscussionItem, DiscussionPage, Job, MainInputReceipt, ResourceRef } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { t, lang } from "../i18n.ts";
-import { renderMarkdown } from "../utils/markdown.ts";
+import { noteLinkTarget, renderMarkdown } from "../utils/markdown.ts";
 import type { DeskDecision, DeskModel, PaperRef } from "./state.ts";
 import { pendingInputs } from "../main-outbox.ts";
 import { useResource } from "./resources.ts";
@@ -434,7 +434,8 @@ function Timeline({
           remember(box);
         }}
         onClick={(e) => {
-          const note = (e.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
+          const link = (e.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
+          const note = link && noteLinkTarget(link.dataset);
           if (note) {
             e.preventDefault();
             p.openRef({ kind: "note", id: note }, t("Discussion"));
