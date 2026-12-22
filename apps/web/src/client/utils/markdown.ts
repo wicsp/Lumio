@@ -118,6 +118,12 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
     if (text[i] === "\\" && /[\\`*{}[\]()#+\-.!_$|>【】]/.test(text[i + 1] ?? "")) { out += escapeHtml(text[i + 1]!); i += 2; continue; }
     const image = text.startsWith("![", i) ? markdownImageAt(text, i) : undefined;
     if (image) {
+      const stored = idOfLumioLink(image.url);
+      if (stored?.startsWith("art_")) {
+        out += `<button type="button" class="device-file-link" data-library-file="${escapeHtml(stored)}"><img class="note-image" data-library-image="${escapeHtml(stored)}" alt="${escapeHtml(image.alt || t("Untitled"))}" decoding="async"></button>`;
+        i = image.to;
+        continue;
+      }
       const src = previewImageUrl(image.url, imageOrigins);
       out += src
         ? '<img class="note-image" src="' + escapeHtml(src) + '" alt="' + escapeHtml(image.alt) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
@@ -146,7 +152,8 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
     else if (m[6] !== undefined) {
       const resource = idOfLumioLink(m[6].trim());
       const external = resource ? undefined : safeExternalUrl(m[6]); const file = external || resource ? undefined : markdownFileTarget(m[6]);
-      if (resource) out += `<a href="#" class="resource-link" data-resource="${escapeHtml(resource)}">${escapeHtml(m[5]!)}</a>`;
+      if (resource?.startsWith("art_")) out += `<button type="button" class="device-file-link" data-library-file="${escapeHtml(resource)}">${escapeHtml(m[5]!)}</button>`;
+      else if (resource) out += `<a href="#" class="resource-link" data-resource="${escapeHtml(resource)}">${escapeHtml(m[5]!)}</a>`;
       else if (external) out += `<a href="${escapeHtml(external)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(m[5]!)}</a>`;
       else if (file?.local) out += `${escapeHtml(m[5]!)} (${escapeHtml(t("Local file"))} <code>${escapeHtml(file.path)}</code>)`;
       else if (file) out += `<a href="#" class="note-link" data-note="${escapeHtml(file.path)}" data-relative>${escapeHtml(m[5]!)}</a>`;

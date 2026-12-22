@@ -27,6 +27,16 @@ export async function handleArtifacts(request: Request, identity: Identity, stor
       if (!id) throw new HubError("NOT_FOUND", { key: "artifacts.file_endpoint_not_found", args: [] });
       artifact = modules.artifacts.get(id);
     }
+    if (artifact.owner.module === "library" || url.searchParams.has("library")) {
+      if (request.method !== "GET" || artifact.owner.module !== "library" || identity.actor.role !== "human" ||
+          identity.actor.id !== artifact.owner.id || !includePrivate || artifact.status !== "ready")
+        throw new HubError("NOT_FOUND", { key: "artifacts.file_not_found_or_private_content_was_not_explicitly_requested", args: [] });
+      if (!path.endsWith("/content")) return Response.json(artifact, {headers:{"Cache-Control":"no-store"}});
+      return new Response(Bun.file(await modules.artifacts.path(artifact.id)), {headers:{
+        "Content-Type": artifact.media_type, "Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
+        "Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(artifact.owner.name.split("/").at(-1)!.trim()).replaceAll("'","%27"),
+      }});
+    }
     if (artifact.owner.module !== "execution" || !artifact.owner.id.startsWith("job_")) throw new HubError("INVALID", { key: "artifacts.execution_archives_must_belong_to_a_job", args: [] });
     const job = new Jobs(store).get(artifact.owner.id);
     if (request.method === "POST" || request.method === "PUT") {

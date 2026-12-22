@@ -1,4 +1,5 @@
 /** Restore a verified human login; logout/401 clears credentials and module data. */
+import { mountLibrary } from "./library.ts";
 import { previewFile } from "./file-preview.ts";
 import { ApiClientError } from "@lumio/api-client";
 import { createSession, errorText, LoginError, type Session } from "./api.ts";
@@ -13,6 +14,7 @@ import { webInterface, type WebInterface } from "./browser-preferences.ts";
 import type { MountedWorkbench, ReactFrontend, SetInterface } from "./frontend.ts";
 
 export class App {
+  private libraryDispose?: () => void;
   private session?: Session;
   private pending?: Session;
   private view?: MountedWorkbench;
@@ -89,6 +91,7 @@ export class App {
     return true;
   }
   private reset(): void {
+    this.libraryDispose?.(); this.libraryDispose = undefined;
     this.generation++; this.view?.dispose(); this.view = undefined;
     this.connectDispose?.(); this.connectDispose = undefined;
     this.pending?.close(); this.pending = undefined; this.session?.close(); this.session = undefined; this.login = undefined;
@@ -109,6 +112,8 @@ export class App {
     this.langPending = false;
     this.view?.dispose();
     this.root.replaceChildren();
+    this.libraryDispose?.();
+    this.libraryDispose = mountLibrary(this.root,this.session.client);
     this.view = this.frontend
       ? this.frontend.mountWorkbench(this.root, this.session, this.humans, () => this.logout(), this.changeInterface)
       : new WorkbenchView(this.root, this.session, this.humans, () => this.logout(), () => this.takePending(), this.changeInterface);

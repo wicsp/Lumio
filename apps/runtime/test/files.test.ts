@@ -53,3 +53,61 @@ test("registered read-only files: dedup, unicode lookup, move, edit, expiry and 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("device PDF search uses page text and transfers bytes only on an exact content request", async () => {
+  const stream = "BT /F1 14 Tf 20 100 Td (Lumio fixture) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 200 200] /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Length " + stream.length + " >>\nstream\n" + stream + "\nendstream",
+  ];
+  let body = "%PDF-1.4\n",
+    xref = "xref\n0 6\n0000000000 65535 f \n";
+  objects.forEach((s, i) => {
+    xref += String(body.length).padStart(10, "0") + " 00000 n \n";
+    body += i + 1 + " 0 obj\n" + s + "\nendobj\n";
+  });
+  const bytes = Buffer.from(
+    body + xref + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + body.length + "\n%%EOF\n",
+  );
+
+  const root = await mkdtemp(join(tmpdir(), "device-pdf-"));
+  try {
+    await Bun.write(join(root, "report.pdf"), bytes);
+    await Bun.write(join(root, "broken.pdf"), "not pdf");
+    await Bun.write(join(root, "large.md"), "a".repeat(12000) + "tail");
+    const files = new FileSource(root);
+    const owner = "act_00000000000000000000000001";
+    await files.index.scan(FileRoots.parse({ owner, roots: [{ path: root, label: "lab" }] }));
+    const report = files.index.report!;
+    expect(report.truncated).toBe(true);
+    const query = async (operation: unknown) =>
+      DeviceFileReply.parse(
+        await files.index.answer(
+          DeviceFileQuery.parse({
+            id: crypto.randomUUID(),
+            operation,
+            owner,
+            revision: report.revision,
+            expires: new Date(Date.now() + 30000).toISOString(),
+          }),
+        ),
+      );
+    const result = await query({ op: "search", query: "Lumio fixture" });
+    expect(result.content).toBeUndefined();
+    const { key, revision, excerpt } = result.hits[0]!;
+    expect(excerpt).toContain("[1] Lumio fixture");
+    expect((await query({ op: "read", key, revision })).hits[0]?.text).toContain("[1] Lumio fixture");
+    expect((await query({ op: "content", key, revision })).content).toBe(bytes.toString("base64"));
+    const large = (await query({ op: "search", query: "large.md" })).hits[0]!;
+    expect(
+      (await query({ op: "read", key: large.key, revision: large.revision, offset: 12000 })).hits[0]?.text,
+    ).toBe("tail");
+    await Bun.write(join(root, "report.pdf"), "updated");
+    expect((await query({ op: "content", key, revision })).state).toBe("changed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -7,6 +7,7 @@ export const WritingRead = z.strictObject({ note: Id, evidence:z.literal(true).o
 const contribution = z.strictObject({
   kind: z.enum(["quote", "hypothesis", "interpretation", "decision"]),
   text: z.string().trim().min(1).max(16000),
+  adopt: z.array(z.union([FileCitation, idOf("art")])).min(1).max(4).optional().describe("Keep independent copies in this note, embedding images. Exact file:, attachment: or art_ refs only."),
   sources: z.array(z.union([Id, FileCitation])).max(8).optional(),
 });
 export const WritingSave = z.discriminatedUnion("op", [

@@ -1222,7 +1222,7 @@ test("writing cites the exact file read this turn without injecting file refs in
     const request_id = randomUUID();
     const file = { name:"sample.md", index:0, request_id, data:Buffer.from("The venue is West Lake.").toString("base64") };
     const ref = "attachment:" + (await import("@lumio/storage")).revisionHash(file.data);
-    const save = {name:"writing__save",args:{op:"create",kind:"interpretation",title:"Meeting notes",text:"West Lake.",sources:[ref]}};
+    const save = {name:"writing__save",args:{op:"create",kind:"interpretation",title:"Meeting notes",text:"West Lake.",sources:[ref],adopt:[ref]}};
     expect((await f.call("desk/material", file)).ok).toBe(true);
     plan.push(async()=>[{name:"capture__read_attachment",args:{index:0}}], async()=>[save]);
     const result = AssistantChatResult.parse(await (await f.call("assistant/chat",{conversation:f.main,message:"Read and cite my file",request_id})).json());
@@ -1232,6 +1232,11 @@ test("writing cites the exact file read this turn without injecting file refs in
     const doc=(await f.doc(note)).document;
     expect(doc.body).toContain(ref);
     expect(doc.frontmatter.derived_from).not.toContain(ref);
+    const saved = /lumio:(art_[A-Z0-9]{26})/.exec(doc.body)![1]!;
+    const item = f.hub.modules.artifacts.get(saved);
+    expect(item.owner.module).toBe("library");
+    f.hub.store.db.query("DELETE FROM desk_files WHERE request=?").run(request_id);
+    expect(await Bun.file(await f.hub.modules.artifacts.path(saved)).text()).toBe("The venue is West Lake.");
     plan.push(async()=>[save]);
     const next = AssistantChatResult.parse(await (await f.call("assistant/chat",{conversation:f.main,message:"New turn",request_id:randomUUID()})).json());
     expect(f.hub.modules.assistantStore.calls(next.turn.id)[0]?.status).toBe("failed");
@@ -1279,4 +1284,56 @@ test("the real search broker binds device file citations for background edits an
     const created = (save.result as {items:{note:string}[]}).items[0]!.note;
     expect((await f.doc(created)).document.body).toContain(expected);
   } finally { clearInterval(timer); await f.close(); }
+});
+
+test("device image vision is lazy, version cached and a note can retain it after revocation", async () => {
+  const { deviceFiles } = await import("../src/device-files.ts");
+  const { createHash } = await import("node:crypto");
+  const { FileHeartbeat } = await import("@lumio/schema");
+  const plan: (()=>Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  const vision = spyOn(f.hub.modules.inbox,"attachmentDescription").mockResolvedValue("Blue curve");
+  const broker = deviceFiles(f.hub.store);
+  const device = "act_00000000000000000000000003";
+  const scanned = new Date().toISOString();
+  const content = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf+QAAAAASUVORK5CYII=";
+  const bytes = Buffer.from(content,"base64");
+  const inventory = {owner:f.actor.id,roots:["Lab"],revision:"d".repeat(64),scanned,
+    files:1,bytes:bytes.length,hashed:1,types:[],unreadable:0,truncated:false,duplicateFiles:0,duplicateBytes:0};
+  const hit = {source:"Lab",name:"chart.png",key:"b".repeat(64),revision:createHash("sha256").update(bytes).digest("hex"),
+    modified:scanned, verification:"content",bytes:bytes.length};
+  const ref = ["file",device,hit.key,hit.revision].join(":");
+  const heartbeat = FileHeartbeat.parse({inventory,replies:[]});
+  broker.sync(device,heartbeat);
+  expect(await broker.content(f.actor.id,ref)).toBeUndefined();
+  broker.sync(device,heartbeat,true);
+  let loads = 0;
+  const timer = setInterval(()=>{
+    const q = broker.sync(device,heartbeat,true);
+    if (!q) return;
+    const binary = q.operation.op === "content";
+    if (binary) loads++;
+    broker.sync(device,FileHeartbeat.parse({inventory,replies:[{id:q.id,state:"ok",hits:[hit],...(binary&&{content})}]}),true);
+  },10);
+  try {
+    const read = {name:"files__read",args:{ref}};
+    plan.push(async()=>[{name:"files__search",args:{query:"chart"}}],
+      async()=>{expect(vision).not.toHaveBeenCalled();return [read];},async()=>[read],
+      async()=>[{name:"writing__save",args:{op:"create",title:"Lab chart",kind:"interpretation",text:"The curve",adopt:[ref]}}]);
+    const chat = AssistantChatResult.parse(await (await f.call("assistant/chat",{
+      conversation:f.main,request_id:randomUUID(),message:"Read my chart twice and keep the image."
+    })).json());
+    const calls = f.hub.modules.assistantStore.calls(chat.turn.id);
+    expect(calls.map(c=>c.status)).toEqual(Array(4).fill("succeeded"));
+    expect(vision).toHaveBeenCalledTimes(1);
+    expect(loads).toBe(2);
+    clearInterval(timer);
+    broker.sync(device,{inventory:null,replies:[]},true);
+    expect(await broker.content(f.actor.id,ref)).toBeUndefined();
+    const note = (calls.at(-1)!.result as {items:{note:string}[]}).items[0]!.note;
+    const body = (await f.doc(note)).document.body;
+    expect(body).toContain("![Lab / chart.png](lumio:art_");
+    const id = /lumio:(art_[A-Z0-9]{26})/.exec(body)![1]!;
+    expect(Buffer.from(await Bun.file(await f.hub.modules.artifacts.path(id)).arrayBuffer())).toEqual(bytes);
+  } finally {clearInterval(timer);vision.mockRestore();await f.close();}
 });

@@ -331,10 +331,10 @@ export function createClient(options: { url: string; token?: string; language?: 
     executionRoutine(id: string) { return request(`/v2/execution/routines/${validate(idOf("rtn"), id)}`, {}, ExecutionRoutine); },
     jobArtifacts(id: string, query: QueryOptions = {}) { return request(`/v2/execution/jobs/${validate(idOf("job"), id)}/artifacts`, queryParams(query), StoredArtifact.array()); },
     artifact(id: string, query: QueryOptions = {}) { return request(`/v2/execution/artifacts/${validate(idOf("art"), id)}`, queryParams(query), StoredArtifact); },
-    async artifactContent(id: string, query: QueryOptions = {}): Promise<Response> {
+    async artifactContent(id: string, query: QueryOptions & { library?: boolean } = {}): Promise<Response> {
       const path = `/v2/execution/artifacts/${validate(idOf("art"), id)}/content`; let status: number | undefined;
       try {
-        const url = new URL(`${base}${path}`); for (const [key, value] of Object.entries(queryParams(query))) url.searchParams.set(key, value);
+        const url = new URL(`${base}${path}`); if (query.library) url.searchParams.set("library","1"); for (const [key, value] of Object.entries(queryParams(query))) url.searchParams.set(key, value);
         const response = await fetcher(url, { headers: { ...(options.language ? { "Accept-Language": options.language } : {}), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}) }, redirect: "error" });
         status = response.status;
         if (!response.ok) throw new ApiClientError(ApiError.parse(await response.json()).error, status);

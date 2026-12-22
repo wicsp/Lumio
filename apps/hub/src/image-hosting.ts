@@ -52,7 +52,7 @@ async function readBounded(body: ReadableStream<Uint8Array> | null, limit: numbe
   }
 }
 
-function imageType(bytes: Buffer): ImageUploadResult["media_type"] | undefined {
+export function imageType(bytes: Buffer): ImageUploadResult["media_type"] | undefined {
   if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) && bytes.toString("ascii", 12, 16) === "IHDR") return "image/png";
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length >= 13 && /^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6))) return "image/gif";
@@ -263,7 +263,7 @@ export class ImageHosting {
     });
   }
 
-  async handle(request: Request, id: string | undefined): Promise<Response> {
+  async handle(request: Request, id: string | undefined, local?: (bytes: Buffer, type: string) => Promise<string>): Promise<Response> {
     if (request.method === "GET") return Response.json(this.view(), { headers: noStore });
     if (request.method === "PUT") {
       let input: ImageHostingUpdate;
@@ -272,13 +272,17 @@ export class ImageHosting {
       return Response.json(await this.update(input), { headers: noStore });
     }
     const { destination, credentials, preview_origins } = this.record;
-    if (!destination) throw error("image-hosting.disabled");
+    if (!destination && !local) throw error("image-hosting.disabled");
     const note = Id.safeParse(id);
     if (!note.success || !this.config.vault) throw error("image-hosting.note");
     assertNoteVisible(this.store.db, note.data);
     try { await readKnowledgeDocument(this.config.vault, note.data, { stateDir: this.config.stateDir }); }
     catch { throw error("image-hosting.note"); }
     const image = await uploadedImage(request);
+    if (!destination) {
+      const url = await local!(image.bytes,image.media_type);
+      return Response.json(ImageUploadResult.parse({url,media_type:image.media_type,size:image.bytes.length}),{status:201,headers:noStore});
+    }
     const signal = AbortSignal.any([request.signal, this.closing.signal, AbortSignal.timeout(25000)]);
     const key = formatKey(destination.prefix, image.media_type);
     let url: URL;

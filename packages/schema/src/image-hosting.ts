@@ -81,7 +81,7 @@ export const ImageHostingRecord = z.strictObject({ ...shared, revision: version,
 export type ImageHostingRecord = z.infer<typeof ImageHostingRecord>;
 
 export const ImageUploadResult = z.strictObject({
-  url: imageUrl,
+  url: z.union([imageUrl, z.string().regex(/^lumio:art_[0-9A-HJKMNP-TV-Z]{26}$/)]),
   media_type: z.enum(IMAGE_UPLOAD_TYPES),
   size: z.number().int().min(1).max(IMAGE_UPLOAD_MAX_BYTES),
 });

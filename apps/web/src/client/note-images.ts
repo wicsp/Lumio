@@ -1,13 +1,12 @@
 import { StateEffect, StateField, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
-import { IMAGE_UPLOAD_MAX_BYTES, type ImageHostingSettings } from "@lumio/schema";
+import { IMAGE_UPLOAD_MAX_BYTES } from "@lumio/schema";
 import { errorText } from "./api.ts";
 import { h } from "./dom.ts";
 import { t } from "./i18n.ts";
 import type { NoteImageQueue, PendingNoteImage } from "./note-image-queue.ts";
 
 export interface NoteImageUpload {
-  settings(): Promise<ImageHostingSettings>;
   queue: NoteImageQueue;
 }
 
@@ -59,34 +58,11 @@ class LocalImagePreview extends WidgetType {
 export class NoteImages {
   readonly element: HTMLElement;
   private readonly status = h("span", { class: "field-hint", role: "status" });
-  private readonly settings = h("a", { class: "btn btn-small", href: "#settings/data", hidden: true }, t("Configure image hosting"));
-  private enabled = false;
-  private settingsError?: string;
   private disposed = false;
-  private settingsRequest = 0;
   private disconnect?: () => void;
 
   constructor(private readonly upload: NoteImageUpload, private readonly editor: () => EditorView) {
-    this.element = h("div", { class: "note-image-controls" }, this.settings, this.status);
-    void this.refreshSettings();
-  }
-
-  async refreshSettings(): Promise<void> {
-    if (this.disposed) return;
-    const request = ++this.settingsRequest;
-    try {
-      const settings = await this.upload.settings();
-      if (this.disposed || request !== this.settingsRequest) return;
-      this.enabled = !!settings.destination;
-      this.settingsError = undefined;
-      if (this.enabled) this.settings.hidden = true;
-      this.status.textContent = "";
-    } catch (cause) {
-      if (!this.disposed && request === this.settingsRequest) {
-        this.settingsError = errorText(cause);
-        if (!this.settings.hidden) this.status.textContent = this.settingsError;
-      }
-    }
+    this.element = h("div", { class: "note-image-controls" }, this.status);
   }
 
   connect(): void {
@@ -137,11 +113,6 @@ export class NoteImages {
     if (!files.length || this.disposed) return false;
     const view = this.editor();
     if (view.state.readOnly) return false;
-    if (!this.enabled) {
-      this.settings.hidden = false;
-      this.status.textContent = this.settingsError ?? "";
-      return false;
-    }
     if (files.some(file => !file.size || file.size > IMAGE_UPLOAD_MAX_BYTES)) {
       this.status.textContent = t("Each image must be between 1 byte and 10 MiB.");
       return true;
