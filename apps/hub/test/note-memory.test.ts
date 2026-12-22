@@ -1359,3 +1359,32 @@ test("a malformed last model response shows only verified note receipts without 
     expect(result.messages.at(-1)?.content).toContain("(lumio:"+note+")");
   } finally { await f.close(); }
 });
+
+test("echoed attribution lines coalesce on append and replacement, exact quotes stay intact",async()=>{
+  const { text, withLanguage } = await import("../src/messages.ts");
+  const plan: (()=>Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const labels = (kind:string) => (["en","zh"] as const).map(lang=>withLanguage(lang,()=>"**"+text("writing."+kind)+"**"));
+    const save = async (kind:string, body:string, replace?:string)=>{
+      plan.push(async()=>[{name:"writing__read",args:{note:id}}],async()=>[{
+        name:"writing__save",args:{op:"edit",changes:[{
+          note:id,revision:(await f.doc(id)).revision,kind,text:body,replace
+        }]}
+      }]);
+      await f.chat(body);
+      return (await f.doc(id)).document.body;
+    };
+    const seed = await save("interpretation","Baseline");
+    const label = labels("interpretation").find(l=>seed.includes(l))!;
+    expect(label).toBeDefined();
+    const first = await save("interpretation",label+"\n"+label+"\nCalibration record");
+    expect(first).toContain(label+"\nCalibration record");
+    expect(first).not.toContain(label+"\n"+label);
+    const next = await save("interpretation",label+"\nNew version",label+"\nCalibration record");
+    expect(next).toContain(label+"\nNew version");
+    expect(next).not.toContain(label+"\n"+label);
+    const quote = labels("quote").join("\n")+"\nLiteral sample";
+    expect(await save("quote",quote)).toContain(quote);
+  } finally {await f.close();}
+});
