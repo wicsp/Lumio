@@ -97,3 +97,11 @@ test("one Pi surface distinguishes file views, unified search and device-only se
   expect(c.resolve("search",{query:"开题"}).name).toBe("knowledge__note__search");
   expect(c.resolve("search",{scope:"files",query:"开题"}).name).toBe("files__search");
 });
+
+test("Pi write accepts exact file versions but no paths or incomplete file refs",()=>{
+  const ref = "file:act_00000000000000000000000001:"+"b".repeat(64)+":"+"a".repeat(64);
+  const args = {title:"Result",text:"West Lake",kind:"interpretation",sources:[ref]};
+  expect(PiInputs.write.parse(args)).toMatchObject({sources:[ref]});
+  for (const source of [ref.slice(0,-1),"/tmp/file","file:../../private"])
+    expect(PiInputs.write.safeParse({...args,sources:[source]}).success).toBe(false);
+});

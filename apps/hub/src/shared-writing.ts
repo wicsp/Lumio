@@ -2,6 +2,7 @@ import {fileTools,readAttachment} from "./file-tools.ts";
 import { isDeepStrictEqual } from "node:util";
 import { text } from "./messages.ts";
 import {
+  FileCitation,
   CaptureReceiptQuery,
   KnowledgeOriginal,
   ORIGINAL_CAPABILITY_NAME,
@@ -90,7 +91,8 @@ export function writingTools(
       denied();
     for (const id of evidence.ids) if ((await m.resources.resolve(id, agent)).status !== "visible") denied();
   };
-  const tools: AssistantTool[] = fileTools(hub,m,input,owner,conversation,check, (id)=>read(id));
+  const fileEvidence = new Map<string,string>();
+  const tools: AssistantTool[] = fileTools(hub,m,input,owner,conversation,check,fileEvidence,(id)=>read(id));
   const slots = hub.db
     .query<{ slot: number }, [string, string, string]>(
       "SELECT slot FROM desk_files WHERE owner=? AND request=? AND conversation=? ORDER BY slot",
@@ -120,12 +122,16 @@ export function writingTools(
         if (!slots.includes(index) || decide(human.actor, { operation: "inbox.read" }).result !== "allow") denied();
         const row = hub.db
           .query<
-            { name: string; bytes: Uint8Array; capture: string|null },
+            { name: string; bytes: Uint8Array; digest:string; capture: string|null },
             [string, string, string, number]
-          >("SELECT name,bytes,capture FROM desk_files WHERE owner=? AND request=? AND conversation=? AND slot=?")
+          >("SELECT name,bytes,capture,digest FROM desk_files WHERE owner=? AND request=? AND conversation=? AND slot=?")
           .get(owner, input.request_id, conversation, index);
         if (!row) return denied();
-        return readAttachment(m,owner,row,offset,ctx.signal);
+        const content=await readAttachment(m,owner,row,offset,ctx.signal);
+        await check(ctx,"inbox.read");
+        const ref="attachment:"+row.digest;
+        if(content.text?.trim()) fileEvidence.set(ref,row.name);
+        return {...content,ref};
       },
     });
   }
@@ -256,7 +262,7 @@ export function writingTools(
     spec: {
       name: "writing__save",
       description:
-        "Save durable knowledge when appropriate, respect opt-outs and avoid duplicating background edits. Create an Idea with op=create, or edit read notes in one change group. Choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read with writing__read or knowledge__original__show in this turn. Keep guesses as hypothesis. Quote only exact user words. Protect credentials. A reference pane alone is not a target.",
+        "Save durable knowledge when appropriate, respect opt-outs and avoid duplicating background edits. Create an Idea with op=create, or edit read notes in one change group. Choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read this turn using note IDs or exact file: or attachment: refs. Keep guesses as hypothesis. Quote only exact user words. Protect credentials. A reference pane alone is not a target.",
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {
@@ -271,7 +277,12 @@ export function writingTools(
       // A verified original proves a citation, never permission to edit its note.
       // Keep this separate from writing__read even across multiple saves in this turn.
       const contributions = inputSave.op === "edit" ? inputSave.changes : [inputSave];
-      const sources = new Set(contributions.flatMap(c => c.sources ?? []));
+      const fileRef = (value: string) => FileCitation.safeParse(value).success;
+      const sources = new Set<string>();
+      for (const ref of contributions.flatMap(c => c.sources ?? [])) {
+        if (!fileRef(ref)) sources.add(ref);
+        else if (!fileEvidence.has(ref)) throw new HubError("CONFLICT", { key:"editing.read_source", args:[] });
+      }
       const documents = new Map(reads);
       const missing = [...sources].filter(id => !documents.has(id));
       if (missing.length) {
@@ -298,13 +309,19 @@ export function writingTools(
         if (containsSensitiveText(c.text) || (c.kind === "quote" && !input.message.includes(c.text))) denied();
         const kind = c.kind;
         const label = text("writing." + kind);
-        const sources = [...new Set(c.sources ?? [])];
+        const refs = [...new Set(c.sources ?? [])];
+        const sources = refs.filter(ref=>!fileRef(ref));
         const citations = sources.map((id) => {
           const doc = documents.get(id) ?? conflict();
           if (targets.has(id)) conflict();
           return { id, revision: doc.revision };
         });
         const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
+        for (const ref of refs.filter(fileRef)) {
+          // Cite the version read. Never convert files into note IDs or claim a backup exists.
+          const label = fileEvidence.get(ref)!.replace(/[\x00-\x1f`]/g," ").slice(0,180);
+          links.push("`"+label+"` · `"+ref+"`");
+        }
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
         return { label: "**" + label + "**", body: ["**" + label + "**", c.text, ...links].join("\n"), origin };
       };
@@ -323,7 +340,7 @@ export function writingTools(
               kind: "idea",
               title: inputSave.title,
               tags: [],
-              derived_from: [source, ...(inputSave.sources ?? [])],
+              derived_from: [source, ...sources],
             },
             body,
           },

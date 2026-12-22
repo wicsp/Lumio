@@ -19,6 +19,7 @@ import {
   RevisionResult,
   VersionPage,
   KnowledgeDocument,
+  AssistantChatResult,
   type AssistantModelRequest,
 } from "@lumio/schema";
 
@@ -1212,4 +1213,27 @@ test("owner can version an asset note through normal document reads",async()=>{
     expect((await f.page(asset)).versions[0]?.before?.body).toBe(doc.document.body);
     expect((await f.doc(asset)).document.body).toContain("October");
   }finally{await f.close();}
+});
+
+test("writing cites the exact file read this turn without injecting file refs into note IDs", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const request_id = randomUUID();
+    const file = { name:"sample.md", index:0, request_id, data:Buffer.from("The venue is West Lake.").toString("base64") };
+    const ref = "attachment:" + (await import("@lumio/storage")).revisionHash(file.data);
+    const save = {name:"writing__save",args:{op:"create",kind:"interpretation",title:"Meeting notes",text:"West Lake.",sources:[ref]}};
+    expect((await f.call("desk/material", file)).ok).toBe(true);
+    plan.push(async()=>[{name:"capture__read_attachment",args:{index:0}}], async()=>[save]);
+    const result = AssistantChatResult.parse(await (await f.call("assistant/chat",{conversation:f.main,message:"Read and cite my file",request_id})).json());
+    const calls=f.hub.modules.assistantStore.calls(result.turn.id);
+    expect(calls.map(c=>c.status)).toEqual(["succeeded","succeeded"]);
+    const note=(calls.at(-1)!.result as {items:{note:string}[]}).items[0]!.note;
+    const doc=(await f.doc(note)).document;
+    expect(doc.body).toContain(ref);
+    expect(doc.frontmatter.derived_from).not.toContain(ref);
+    plan.push(async()=>[save]);
+    const next = AssistantChatResult.parse(await (await f.call("assistant/chat",{conversation:f.main,message:"New turn",request_id:randomUUID()})).json());
+    expect(f.hub.modules.assistantStore.calls(next.turn.id)[0]?.status).toBe("failed");
+  } finally {await f.close();}
 });
