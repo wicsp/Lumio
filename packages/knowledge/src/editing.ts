@@ -4,7 +4,7 @@ import { parseDocument } from "yaml";
 import { isDeepStrictEqual } from "node:util";
 import { posix } from "node:path";
 import { parseFrontmatter } from "./frontmatter.ts";
-export const EDITABLE_KNOWLEDGE_TYPES = ["paper", "source", "idea", "experiment", "post", "ai-note"] as const;
+export const EDITABLE_KNOWLEDGE_TYPES = ["paper", "source", "idea", "experiment", "post", "ai-note", "asset"] as const;
 export function editableMetadata(data: Record<string, unknown>, type: string): boolean {
     return (EDITABLE_KNOWLEDGE_TYPES as readonly string[]).includes(type) && data.type === type && Entity.safeParse(data).success;
 }

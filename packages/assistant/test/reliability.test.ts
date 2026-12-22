@@ -108,7 +108,7 @@ test("unknown writes survive the next turn as unknown and are not silently repla
   expect(writes).toBe(1);
 });
 
-test("clarification never resurrects revoked source history or private tool reads", async () => {
+test("owner history preserves the exchange without raw private tool output or revoked sources", async () => {
   let input: AssistantModelRequest | undefined;
   const f = scenario({ async complete(request) {
     input = request;
@@ -116,7 +116,7 @@ test("clarification never resurrects revoked source history or private tool read
     return reply("Synthetic answer");
   } }, [tool("private_read", "read", async (_args, context) => { context.record?.({ private_read: true }); return { text: "PRIVATE_FIXTURE" }; })]);
   await f.chat("Private read"); await f.chat("Say it plainly");
-  expect(data(input!).preceding_turn).toBeNull();
+  expect(data(input!).preceding_turn).not.toBeNull();
   expect(JSON.stringify(input)).not.toContain("PRIVATE_FIXTURE");
   await f.chat("REVOKED_FIXTURE", task); f.hide();
   await f.chat("What is this?", task);
@@ -331,7 +331,7 @@ test("main chat discovers and invokes a project update with the real capability 
   ]);
 });
 
-test("indirect private reads stay redacted and cannot unlock a later write", async () => {
+test("personal reads stay redacted without disabling an already authorized write", async () => {
   let step = 0, writes = 0;
   const inputs: AssistantModelRequest[] = [];
   const f = scenario({ async complete(input) {
@@ -342,11 +342,11 @@ test("indirect private reads stay redacted and cannot unlock a later write", asy
   } }, [...extraTools(), { ...tool("personal__read", "read", async () => ({ secret: "fixture" })), ownerPrivate: true },
     tool("work__project__update", "write", async () => { writes++; return {}; })]);
   const result = await f.chat("Check my schedule");
-  expect(inputs[1]!.tools.map(t => t.name)).toEqual(["personal__read"]);
-  expect(writes).toBe(0);
+  expect(inputs[1]!.tools.map(t => t.name)).toEqual(inputs[0]!.tools.map(t => t.name));
+  expect(writes).toBe(1);
   expect(f.store.calls(result.turn.id)).toMatchObject([
     { name: "personal__read", status: "succeeded", args: {}, result: undefined, private_read: true },
-    { status: "failed" },
+    { name:"work__project__update",status:"succeeded" },
   ]);
   expect(result.messages.some(message => message.content.includes("secret"))).toBe(false);
 });

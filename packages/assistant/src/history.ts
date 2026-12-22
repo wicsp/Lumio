@@ -91,7 +91,8 @@ export function boundedHistory(entries: readonly HistoryEntry[], limit: number, 
     if (item.entry.status !== "done" || item.entry.calls.some(call => call.status !== "succeeded") || !completePairs(item.entry.messages)) continue;
     // Past public lookups are already reflected in the answer. Keep the
     // exchange without replaying old tool calls or provider continuation.
-    if (item.entry.calls.length && item.entry.calls.every(call => call.name === "web__search" || call.name === "time__now")) {
+    if (item.entry.calls.some(call => call.private_read) ||
+        (item.entry.calls.length && item.entry.calls.every(call => call.name === "web__search" || call.name === "time__now"))) {
       const [user] = item.entry.messages;
       const reply = item.entry.messages.at(-1);
       if (user?.role !== "user" || reply?.role !== "assistant" || reply.tool_calls?.length) continue;

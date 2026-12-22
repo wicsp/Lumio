@@ -1270,7 +1270,8 @@ export class NativeAssistant {
       id: callId,
       turn: active.turn,
       name: tool?.spec.name ?? input.tool,
-      args: tool?.transient ? {} : args,
+      args: tool?.transient || tool?.ownerPrivate ? {} : args,
+      ...(tool?.ownerPrivate ? { private_read: true } : {}),
       status: "running",
       capability: tool?.capability ?? def?.name,
       created: new Date().toISOString(),
@@ -1282,16 +1283,14 @@ export class NativeAssistant {
       const execute = async () => {
         if (!foreground || !tool || foreground.actor !== this.hub.assistantActor().id)
           throw problem("native.forbidden", "FORBIDDEN");
-        // This restriction belongs to the trusted executor, never to the model's arguments.
-        const context: Parameters<typeof tool.execute>[1] & { sharedOnly: true } = {
-          sharedOnly: true,
+        const context: Parameters<typeof tool.execute>[1] = {
           actor: foreground.actor, owner: s.owner, request: callId, signal: active.signal,
           record: metadata => { call = { ...call, ...metadata }; this.modules.assistantStore.putCall(call); },
         };
         const values = args as Record<string, unknown>;
         const result = await this.modules.research.actions.execute(active.turn, "fast", callId, tool, values,
           () => tool.execute(values, context));
-        if (call.private_read) throw problem("native.forbidden", "FORBIDDEN");
+        // Native owner reads retain their audit marker.
         return { result: (await foreground.readRecall(callId)) ?? result, change: call.change };
       };
       const outcome = foreground ? await execute() : def
@@ -1304,7 +1303,7 @@ export class NativeAssistant {
         }) };
       if (write) active.failedLookups?.clear();
       const payload = JSON.stringify(outcome.result ?? null);
-      const content = tool?.transient || name === "history__recall" ? '{"transient":true}' : payload;
+      const content = tool?.ownerPrivate || tool?.transient || name === "history__recall" ? '{"transient":true}' : payload;
       const result = JSON.parse(content);
       this.ai.db.transaction(() => {
         this.ai.db

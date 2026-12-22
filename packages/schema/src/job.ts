@@ -267,7 +267,9 @@ export const RoutineSpec = z.strictObject({
 });
 
 /** 执行器每次轮询时报告的状态（同时也是心跳）。 */
+import { DeviceFileQuery, FileHeartbeat } from "./device-files.ts";
 export const RuntimeHeartbeat = z.strictObject({
+  files: FileHeartbeat.optional(),
   routine_offers: z.array(RoutineOffer).optional(),
   running: z.array(idOf("job")),
   queued: z.array(idOf("job")),
@@ -278,6 +280,7 @@ export const RuntimeHeartbeat = z.strictObject({
 
 /** Hub 对轮询的回复：新指派的活、要取消的活、当前全部例行任务计划。 */
 export const RuntimeSync = z.strictObject({
+  file_query: DeviceFileQuery.optional(),
   jobs: z.array(JobSpec),
   cancel: z.array(idOf("job")),
   routines: z.array(RoutineSpec),

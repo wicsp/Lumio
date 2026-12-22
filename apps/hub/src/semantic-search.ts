@@ -2,6 +2,7 @@ import { type AIConnection, type AIProfile, type SearchHit, type SearchResult } 
 import { embeddingNamespace, fuseSearch, pendingEmbeddings, saveEmbeddings, semanticHits, unitVector } from "@lumio/storage";
 
 import type { HubConfig } from "./config.ts";
+import { containsSensitiveText } from "@lumio/foundation";
 import { boundedText } from "./bounded-body.ts";
 
 type Provider = { namespace: string; endpoint: string; model: string; key?: string };
@@ -53,7 +54,8 @@ export class SemanticSearch {
         const provider = this.provider(owner);
         if (!provider || (this.retryAt.get(provider.namespace) ?? 0) > Date.now()) continue;
         try {
-          const documents = await pendingEmbeddings(this.config.vault, options, provider.namespace, 8);
+          const documents = (await pendingEmbeddings(this.config.vault, options, provider.namespace, 32, true))
+            .filter(doc => !containsSensitiveText(doc.text)).slice(0, 8);
           if (!documents.length) continue;
           const vectors = await this.embed(provider, documents.map(doc => doc.text), 20_000);
           if (this.provider(owner)?.namespace !== provider.namespace || this.signal.aborted) continue;
@@ -64,17 +66,17 @@ export class SemanticSearch {
     } finally { this.indexing = false; }
   }
 
-  async hits(owner: string, query: string, type: SearchHit["note"]["type"] | undefined, limit: number): Promise<SearchHit[]> {
-    const provider = query.trim() ? this.provider(owner) : undefined;
+  async hits(owner: string, query: string, type: SearchHit["note"]["type"] | undefined, limit: number, includeAssets=false): Promise<SearchHit[]> {
+    const provider = query.trim() && !containsSensitiveText(query) ? this.provider(owner) : undefined;
     if (!provider || this.signal.aborted || (this.retryAt.get(provider.namespace) ?? 0) > Date.now()) return [];
     try {
       const [vector] = await this.embed(provider, [query.slice(0, 6_000)], 4_000);
       if (this.provider(owner)?.namespace !== provider.namespace) return [];
-      return await semanticHits(this.config.vault, { stateDir: this.config.stateDir }, provider.namespace, vector!, type, limit);
+      return await semanticHits(this.config.vault, { stateDir: this.config.stateDir }, provider.namespace, vector!, type, limit, includeAssets);
     } catch { return []; }
   }
 
-  async search(owner: string, lexical: SearchResult, type: SearchHit["note"]["type"] | undefined, limit: number): Promise<SearchResult> {
-    return fuseSearch(lexical, await this.hits(owner, lexical.query, type, Math.max(30, limit)), limit);
+  async search(owner: string, lexical: SearchResult, type: SearchHit["note"]["type"] | undefined, limit: number, includeAssets=false): Promise<SearchResult> {
+    return fuseSearch(lexical, await this.hits(owner, lexical.query, type, Math.max(30, limit),includeAssets), limit);
   }
 }

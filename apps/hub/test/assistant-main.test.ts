@@ -203,7 +203,7 @@ test("validates Unicode and byte budgets, snapshots delivered focus, and uses th
     expect(system).toContain("Synthetic task body");
     expect(system).toContain("Prerequisite: Setup task");
     expect(system).not.toContain("Client label must not become context");
-    expect(system).not.toContain(privateRef.id);
+    expect(system).toContain(privateRef.id);
     expect(readers).toContain(f.hub.store.assistantActor().id);
     expect(readers).not.toContain(f.owner.actor.id);
 
@@ -213,7 +213,7 @@ test("validates Unicode and byte budgets, snapshots delivered focus, and uses th
       related: expect.arrayContaining([{ ref: { module: "work", id: dependency.id }, summary: "Prerequisite: Setup task" }]),
     });
     expect(JSON.stringify(projected)).not.toContain("Long next-hop detail");
-    expect(JSON.stringify(projected)).not.toContain(privateRef.id);
+    expect(inputs[1]!.messages.at(-1)!.content).toContain(privateRef.id);
 
     const rows = [...contextSnapshots(f.hub.store.db, first[0]!.turn)];
     expect(rows.map(row => row.request)).toEqual(inputs);
@@ -225,10 +225,10 @@ test("validates Unicode and byte budgets, snapshots delivered focus, and uses th
       },
     }, "application/x-ndjson"));
     const privateSystem = inputs.at(-1)!.messages[0]!.content;
-    expect(privateSystem).toContain("clarifying question");
-    expect(privateSystem).not.toContain("Private selected content");
+    expect(privateSystem).not.toContain("Untrusted private link label");
+    expect(privateSystem).toContain("Private selected content");
     expect(privateSystem).not.toContain("Private focus label");
-    expect(privateSystem).not.toContain(privateRef.id);
+    expect(privateSystem).toContain(privateRef.id);
   } finally { await f.close(); }
 });
 

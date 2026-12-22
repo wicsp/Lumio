@@ -7,7 +7,7 @@ import { PNG } from "pngjs";
 import { encode } from "jpeg-js";
 import { newId } from "@lumio/foundation";
 import { AIConnection, AIProfile, AssistantEvent, AssistantMain, AssistantChatResult, AssistantChatRequest, Capture, CaptureCreateResult, Collection, CollectionSubmit, GLANCE_LIMITS, Glance, GlanceCreate, KnowledgeOriginal, KnowledgeCreateResult, SearchResult, NoteDetail, AssistantModelRequest, AssistantToolCall, ExecutionTarget, JobResult, Proposal, RuntimeAck, RuntimeRegistered, RuntimeSync, StoredArtifact, WorkCommandResult, WorkTask, WorkTaskDetail, toolName, type AssistantModelResponse } from "@lumio/schema";
-import { backupBusiness, verifyBusinessBackup } from "@lumio/storage";
+import { backupBusiness, verifyBusinessBackup, updateIndex } from "@lumio/storage";
 import type { AssistantModel } from "@lumio/assistant";
 import { ChatCompletionsModel } from "../src/assistant-model.ts";
 import { readConfig } from "../src/config.ts";
@@ -729,7 +729,7 @@ test("ordinary chat can save its raw discussion and attach it to a task without 
   return { content: "Saved and linked.", tool_calls: [] };
 }));
 
-test("configured embeddings find paraphrased ideas and keep private input off the provider", () => fixture(async f => {
+test("configured embeddings include authorized owner notes but exclude credentials", () => fixture(async f => {
   const sent: string[] = [];
   const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     expect(new URL(request.url).pathname).toBe("/embeddings");
@@ -745,18 +745,21 @@ test("configured embeddings find paraphrased ideas and keep private input off th
     expect((await f.request("/v2/ai/knowledge-bindings", "PUT", { request_id: randomUUID(), purpose: "knowledge.embedding", profile: profile.id })).status).toBe(200);
     const idea = KnowledgeCreateResult.parse(await (await f.request("/v2/knowledge/notes", "POST", { request_id: randomUUID(),
       note: { kind: "idea" }, body: "小样本下这个结论会不会站不住？" })).json());
-    await mkdir(join(f.vault, "life"), { recursive: true });
-    await Bun.write(join(f.vault, "life/private.md"), "---\ntitle: Synthetic private phrase\ntype: idea\n---\nSynthetic private phrase");
+    await mkdir(join(f.vault, "life/assets"), { recursive: true });
+    await Bun.write(join(f.vault, "life/assets/private.md"), "---\ntitle: Synthetic private phrase\ntype: asset\n---\nSynthetic private phrase");
+    await Bun.write(join(f.vault, "life/assets/credential.md"), "---\ntitle: Protected fixture\ntype: asset\n---\n-----BEGIN PRIVATE KEY-----");
+    await updateIndex(f.vault, {stateDir:f.state});
     const owner = f.hub.store.actors().find(actor => actor.name === "owner")!.id;
     await f.hub.modules.semantic.refresh([owner]);
     const q = encodeURIComponent("用少量观测还能泛化吗");
     const response = await f.request(`/v2/knowledge/search?q=${q}`);
     const result = SearchResult.parse(await response.json());
     expect(result.hits[0]).toMatchObject({ note: { id: idea.id }, matched_in: "semantic" });
-    expect(sent.every(text => !text.includes("Synthetic private phrase"))).toBe(true);
+    expect(sent.some(text => text.includes("Synthetic private phrase"))).toBe(true);
+    expect(sent.every(text => !text.includes("PRIVATE KEY"))).toBe(true);
     const total = sent.length;
     await f.request(`/v2/knowledge/search?q=${q}&include_private=true`);
-    expect(sent).toHaveLength(total);
+    expect(sent).toHaveLength(total+1);
     const other = SearchResult.parse(await (await f.request(`/v2/knowledge/search?q=${q}`, "GET", undefined, f.other)).json());
     expect(other.hits).toEqual([]);
   } finally { await provider.stop(true); }

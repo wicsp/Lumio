@@ -130,6 +130,7 @@ export const V2_ROUTES = [
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/conversations\/(conv_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/assistant/conversations/<id>" },
   { operation: "assistant.main", method: "POST", pattern: /^\/v2\/assistant\/main$/, path: "/v2/assistant/main" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/reading$/,path:"/v2/desk/reading" },
+  { operation: "desk.read", method: "POST", pattern: /^\/v2\/desk\/files$/,path:"/v2/desk/files" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/inputs$/,path:"/v2/desk/inputs" },
   { operation: "desk.read", method: "GET", pattern: /^\/v2\/desk\/material$/,path:"/v2/desk/material" },
   { operation: "desk.write", method: "POST", pattern: /^\/v2\/desk\/material$/,path:"/v2/desk/material" },
@@ -210,7 +211,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         : id ? await modules.readings.get(owner, id) : await modules.readings.list(owner);
       return Response.json(receipt, { headers: { "Cache-Control": "no-store" } });
     }
-    if(["/v2/desk/reading","/v2/desk/material","/v2/desk/inputs"].includes(route.path)){
+    if(["/v2/desk/reading","/v2/desk/material","/v2/desk/inputs","/v2/desk/files"].includes(route.path)){
       try{return await modules.shared.handle(request,identity)}
       catch(e){if(e instanceof SyntaxError||e instanceof TypeError||e instanceof Error&&e.name==="ZodError")throw new HubError("INVALID",{key:"editing.invalid",args:[]});throw e}
     }

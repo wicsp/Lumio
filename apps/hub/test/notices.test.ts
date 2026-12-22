@@ -364,9 +364,9 @@ test("rules, capture and Watchdog use the durable notice pipeline with graded fa
     await f.hub.modules.notices.drain();
     const silent = await f.list("?level=silent");
     expect(silent.notices).toHaveLength(1);
-    expect(silent.notices[0]?.findings).toEqual([finding]);
+    expect(silent.notices[0]?.findings).toEqual([finding,hidden]);
     expect((await f.list()).notices.some(notice => notice.level === "silent")).toBe(false);
-    expect(requests.at(-1)?.state).toEqual({ event_kind: "watchdog", structured_summary: { status: "report", count: 1 } });
+    expect(requests.at(-1)?.state).toEqual({ event_kind: "watchdog", structured_summary: { status: "report", count: 2 } });
 
     level = "important"; confidence = 0.55;
     f.hub.modules.notices.watchdog("synthetic-low-confidence", [finding]);

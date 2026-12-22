@@ -12,6 +12,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import { HUB_GIT_DELIVERY_FEATURE, AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE, ProjectDeliveryDeviceProbe, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, RuntimeConcurrency, RuntimeAck, RuntimeRegistered, RuntimeRegistration, RuntimeSync } from "@lumio/schema";
 import type { RuntimeConfig } from "./config.ts";
 import { detectEngines } from "./engines.ts";
+import { FileSource } from "./file-index.ts";
+import { DEVICE_FILES_FEATURE } from "@lumio/schema";
 import { Queue } from "./queue.ts";
 import { RuntimeJobActivity } from "./job-activity.ts";
 import { jobEngineCapabilities } from "./job-engine-config.ts";
@@ -95,7 +97,9 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
     await readFile(concurrencyFile, "utf8").then(value => JSON.parse(value)).catch(() => undefined));
   if (savedConcurrency.success) concurrency = { override: savedConcurrency.data, effective: executor.setConcurrency(savedConcurrency.data) };
   let managedAdmission = true;
-  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", reading, reading_split"
+  let fileChannel = false;
+  const files = new FileSource(config.stateDir);
+  const projectFeatures = () => (projectOperations?.dedicated ? "" : ", file-search-v1, reading, reading_split"
     + (accounts && process.platform === "darwin" ? ", reading_codex" : "")
     + (apiReader ? ", reading_api" : "")) + `, ${AGENT_ADMISSION_FEATURE}, ${RUNTIME_CONCURRENCY_FEATURE}`
     + (projectOperations?.entries.length ? `, ${PROJECT_OPERATIONS_FEATURE}` : "")
@@ -197,6 +201,7 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
           activity.disable();
           const features = response.headers.get("X-Lumio-Features")?.split(",").map(value => value.trim()) ?? [];
           activityNegotiated = features.includes(JOB_ACTIVITY_FEATURE);
+          fileChannel=features.includes(DEVICE_FILES_FEATURE);
           setupNegotiated = features.includes(PROJECT_DELIVERY_SETUP_FEATURE);
           accountNegotiated = activityNegotiated && !!accounts && features.includes(JOB_ACCOUNT_FEATURE);
           nextActivityRegistration = 0;
@@ -213,7 +218,13 @@ async function runRuntimeInstance(config: RuntimeConfig, options: {
           archives.retryNow(); archiveWake.notify();
         } else {
           const report = updater?.heartbeat();
-          const sync = await post("/v1/runtime/sync", { ...queue.heartbeat(), ...(managedAdmission ? { routine_offers: plans.offers(now()) } : {}), ...(report ? { update: report } : {}), ...(concurrency ? { concurrency } : {}) }, RuntimeSync);
+          const fileState = fileChannel ? await files.heartbeat() : undefined;
+          const sync = await post("/v1/runtime/sync", { ...queue.heartbeat(), ...(fileState && {files:fileState}), ...(managedAdmission ? { routine_offers: plans.offers(now()) } : {}), ...(report ? { update: report } : {}), ...(concurrency ? { concurrency } : {}) }, RuntimeSync);
+          if(fileChannel){
+            await files.accepted(sync.file_query);
+            if(sync.file_query) delay=0;
+            else if(fileState?.inventory) delay=Math.min(1,delay);
+          }
           if (!managedAdmission && sync.max_concurrent !== undefined) {
             if (concurrency?.override !== sync.max_concurrent) await privateFile(concurrencyFile, JSON.stringify(sync.max_concurrent));
             concurrency = { override: sync.max_concurrent, effective: executor.setConcurrency(sync.max_concurrent) };

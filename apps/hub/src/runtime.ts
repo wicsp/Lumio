@@ -1,4 +1,5 @@
-import { HUB_GIT_DELIVERY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
+import { deviceFiles } from "./device-files.ts";
+import { DEVICE_FILES_FEATURE, HUB_GIT_DELIVERY_FEATURE, MANAGED_GIT_FEATURE, PROJECT_DELIVERY_SETUP_FEATURE, PROJECT_OPERATIONS_FEATURE } from "@lumio/schema";
 import { AGENT_ADMISSION_FEATURE, JOB_ACCOUNT_FEATURE, JOB_ACTIVITY_FEATURE, PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, JobResult, RuntimeAck, RuntimeHeartbeat, RuntimeInfo, RuntimeRegistration, RuntimeSync, type Job } from "@lumio/schema";
 import { Jobs, type RoutineHooks } from "./jobs.ts";
 import type { authorize } from "./authorize.ts";
@@ -21,7 +22,7 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
     if (operation === "runtime.register") {
       const registration = RuntimeRegistration.safeParse(body);
       if (!registration.success) throw new HubError("INVALID", { key: "runtime.invalid_runtime_registration", args: [] });
-      const supported = features.filter(feature => feature === JOB_ACTIVITY_FEATURE || feature === JOB_ACCOUNT_FEATURE || feature === PROJECT_DELIVERY_SETUP_FEATURE || feature === HUB_GIT_DELIVERY_FEATURE);
+      const supported = features.filter(feature => feature === DEVICE_FILES_FEATURE || feature === JOB_ACTIVITY_FEATURE || feature === JOB_ACCOUNT_FEATURE || feature === PROJECT_DELIVERY_SETUP_FEATURE || feature === HUB_GIT_DELIVERY_FEATURE);
       const extensions = (["reading", "reading_split", "reading_codex", "reading_api", PROJECT_WORKTREE_FEATURE, RUNTIME_CONCURRENCY_FEATURE, AGENT_ADMISSION_FEATURE, MANAGED_GIT_FEATURE,
         PROJECT_DELIVERY_SETUP_FEATURE, HUB_GIT_DELIVERY_FEATURE] as const).filter(feature => features.includes(feature));
       const declared = [...new Set([...(registration.data.features ?? []), ...extensions])];
@@ -116,6 +117,10 @@ export async function handleRuntime(request: Request, operation: "runtime.regist
       }
       if (features.includes("job-access")) {
         sync.access = sync.jobs.flatMap(spec => { const access = store.issueJobAccess(spec, now); return access ? [access] : []; });
+      }
+      if (runtime && features.includes(DEVICE_FILES_FEATURE) && heartbeat.files) {
+        const query = deviceFiles(store).sync(identity.actor.id,heartbeat.files);
+        if(query) sync.file_query=query;
       }
       return Response.json(RuntimeSync.parse(sync));
     })();

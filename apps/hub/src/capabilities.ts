@@ -1,3 +1,6 @@
+import {deviceFiles} from "./device-files.ts";
+import {attachmentHits} from "./file-tools.ts";
+import {containsSensitiveText} from "@lumio/foundation";
 import { CoreError } from "@lumio/foundation";
 import type { SemanticSearch } from "./semantic-search.ts";
 import type { AiNotes } from "./ai-notes.ts";
@@ -73,13 +76,13 @@ export class Capabilities {
     this.knowledge = config.vault ? new KnowledgeService(new FileKnowledgeRepository(config.vault, { stateDir: config.stateDir })) : undefined;
   }
   async execute(name: string, raw: unknown, identity: Identity, requestId?: string, options: CapabilityOptions = {}): Promise<CapabilityResult> {
-    return this.invoke(name, raw, identity, requestId, options.includePrivate, false, options.chronologicalJobs, options.conversation);
+    return this.invoke(name, raw, identity, requestId, options.includePrivate, identity.actor.role==="agent" && identity.actor.id===this.store.assistantActor().id, options.chronologicalJobs, options.conversation);
   }
   tools(researchTurn?: string): AssistantTool[] {
     return CAPABILITIES.map(def => ({
       spec: { name: toolName(def.name), description: assistantToolDescription(def), input_schema: def.args.toJSONSchema() },
       capability: def.name, effect: def.kind,
-      execute: async (args, context: Parameters<AssistantTool["execute"]>[1] & { sharedOnly?: boolean }) => {
+      execute: async (args, context: Parameters<AssistantTool["execute"]>[1]) => {
         const actor = this.store.assistantActor();
         if (actor.id !== context.actor) throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
         const humanOwner = this.store.actors().some(value => value.id === context.owner && value.role === "human");
@@ -90,9 +93,18 @@ export class Capabilities {
           conversation = humanOwner && turn ? this.modules.resources.conversationSource(context.owner, turn) : undefined;
           if (!conversation) throw new HubError("FORBIDDEN", { key: "knowledge.ai_note_source_unavailable", args: [] });
         }
-        const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner && !context.sharedOnly, false, conversation, humanOwner ? context.owner : undefined,
+        const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner, false, conversation, humanOwner ? context.owner : undefined,
           humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true, researchTurn);
         context.record?.({ capability: def.name, change: outcome.change, private_read: outcome.private_read });
+        if (humanOwner && def.name==="knowledge.note.search" && !args.type && typeof args.query==="string" &&
+            args.query.trim() && args.query.length<=512 && !containsSensitiveText(args.query)) {
+          const devices=deviceFiles(this.store);
+          const origin=this.modules.assistantStore.call(context.request);
+          const conversation=origin && this.modules.resources.conversationSource(context.owner,origin.turn)?.conversation;
+          const attachments=conversation ? attachmentHits(this.store,context.owner,conversation,args.query) : [];
+          const extra=await devices.run(context.owner,{op:"search",query:args.query.trim()},undefined,context.signal);
+          if(extra.coverage.length||attachments.length)return {...outcome.result as object,...extra,attachments};
+        }
         return outcome.result;
       },
     }));
@@ -196,7 +208,7 @@ export class Capabilities {
         const owner = semanticOwner ?? (identity.actor.role === "human" ? identity.actor.id : undefined);
         const type = args.type as NonNullable<Parameters<KnowledgeService["search"]>[1]>["type"];
         const limit = (args.limit as number | undefined) ?? 20;
-        const semantic = !includePrivate && owner && this.modules.semantic;
+        const semantic = owner && this.modules.semantic;
         const search = (privateNotes: boolean) => this.knowledge!.search(String(args.query), {
           includePrivate: privateNotes, type, limit: semantic ? Math.max(30, limit) : limit,
         });
@@ -207,7 +219,7 @@ export class Capabilities {
           privateRead = lexical.total !== shared.total || JSON.stringify(lexical.hits) !== JSON.stringify(shared.hits);
           if (privateRead) this.store.audit(identity, name, "allow", undefined, "private-read");
         }
-        const ranked = semantic && !privateRead ? await semantic.search(owner!, lexical, type, limit)
+        const ranked = semantic ? await semantic.search(owner!, lexical, type, limit, humanConversation || includePrivate)
           : { ...lexical, hits: lexical.hits.slice(0, limit) };
         return { result: def.result.parse(ranked), ...(privateRead ? { private_read: true } : {}) };
       }

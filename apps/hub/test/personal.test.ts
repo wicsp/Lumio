@@ -418,11 +418,12 @@ test("owner workbench and saved Capture share one chat, authorization, and CalDA
     for (const message of workbench.messages) {
       if (message.role === "tool") expect(message.content).toBe('{"transient":true}');
     }
-    expect(JSON.stringify(seen.get("saved notice")?.messages)).not.toContain("workbench notice");
+    // ADR 0135: owner history includes turns that used personal tools, without replaying tool payloads.
+    expect(JSON.stringify(seen.get("saved notice")?.messages)).toContain("workbench notice");
   }, input => {
     const previous = input.messages.at(-1)!;
     if (previous.role === "tool") {
-      expect(input.tools.every(tool => tool.name.startsWith("personal_"))).toBe(true);
+      expect(input.tools.some(tool => !tool.name.startsWith("personal_"))).toBe(true);
       return reply("Calendar request processed.");
     }
     seen.set(previous.content, input);

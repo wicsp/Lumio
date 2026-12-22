@@ -10,6 +10,9 @@ type Factory = (row: Row, previous: (offset?: number) => Promise<string | undefi
 type Role = ActionReceipt["role"];
 const workActions = new Set(["work__task__create", "work__task__plan__set", "work__task__dispatch"]);
 const permitted = new Set([
+  "files__read",
+  "files__search",
+  "capture__read_attachment",
   "knowledge__note__search",
   "knowledge__note__show",
   "knowledge__note__links",
@@ -196,7 +199,6 @@ export class ResearchActions {
         owner: row.owner,
         request,
         signal: abort.signal,
-        sharedOnly: true,
       };
       const value = await this.execute(turn, "research", command.call, tool, args, async () =>
         tool.execute(args, ctx),

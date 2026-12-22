@@ -187,7 +187,7 @@ export function sourceRefs(turn: HistoricalTurn) {
 }
 
 export function recallSources(history: readonly HistoricalTurn[], other: AssistantMessage[][], index = false) {
-  return [...history.filter(t => (index || t.status === "done") && !t.calls.some(c => c.private_read))
+  return [...history.filter(t => (index || t.status === "done"))
     .map(t => ({ records: t.records, status: t.status, refs: discussedRefs(t, true) })),
     ...other.map(records => ({ records, refs: unique(records.flatMap(m => referencedIds(m.content))) }))];
 }

@@ -505,7 +505,7 @@ export function WhisperBar({
       )}
       <InputReceipts session={session} revision={materials.revision} busy={busy} open={id=>onPullRef({kind:id.startsWith("task_")?"task":"note",id},t("Recent inputs"))} chat={onExpandChat} notify={onCue}/>
       {materials.chips}
-      {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("Text files enter shared knowledge. PDF and image files are stored privately.")}</span>}
+      {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("The assistant can read attached text, PDFs and images.")}</span>}
       {replyTarget&&<div className="pd-disc-target">
         <span>{replyTarget.route?.kind==="fast"?t("Steer fast reply"):replyTarget.route?.kind==="research"?t("Steer research"):replyTarget.route?t("Wait for result"):t("Replying to")} · {replyTarget.label.slice(0,70)}</span>
         <button type="button" aria-label={t("Clear reply target")} onClick={clearReply}>×</button>

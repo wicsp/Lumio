@@ -14,12 +14,12 @@ function fail(code: string): never { throw new CoreError(code, { key: "write.fil
 async function indexed(root: string, id: string, options: IndexOptions & {readOnly?:boolean}): Promise<NoteRow> {
     return (options.readOnly ? readIndex : withIndex)(root, options, db => { const rows = db.query<NoteRow, [
         string
-    ]>("SELECT * FROM notes WHERE id=?").all(id); if (rows.length !== 1 || rows[0]!.private)
+    ]>("SELECT * FROM notes WHERE id=?").all(id); if (rows.length !== 1)
         fail("NOTE_NOT_EDITABLE"); return rows[0]!; });
 }
 async function bytesAt(root: string, path: string): Promise<Buffer> {
     const file = await vaultFileAt(root, path);
-    if (!file || file.private)
+    if (!file)
         fail("UNSAFE_NOTE_PATH");
     return readFile(file.path);
 }

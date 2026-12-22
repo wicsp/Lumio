@@ -1014,21 +1014,24 @@ test("authorized terminal findings trigger ordinary maintenance once, never expo
   }
 });
 
-test("a later correction during inference supersedes the pending split before publication", async () => {
+test("three corrections during inference survive restart and supersede the pending split", async () => {
   const f = await fixture();
   try {
     await f.edit(id, "Unchanged.");
     await speakOnPage(f, "Propose two separate requirements.");
     f.draft({ create: { title: "Wrong", body: "not allowed" }, edits: [{ index: 0, text: "{{new}}" }] });
     f.beforeDraft(async () => {
+      await speakOnPage(f, "Keep just one requirement.");
+      await speakOnPage(f, "Actually, revise only the heading.");
       await speakOnPage(f, "No, leave my notes untouched.");
     });
     await f.drain();
     expect((await f.doc(id)).document.body).toBe("Unchanged.");
     f.beforeDraft(async () => {});
+    await f.restart();
     f.draft(null);
     await f.drain();
-    expect(JSON.parse(f.requests.at(-1)!.messages[1]!.content).exchanges).toHaveLength(2);
+    expect(JSON.parse(f.requests.at(-1)!.messages[1]!.content).exchanges).toHaveLength(4);
     expect((await f.doc(id)).document.body).toBe("Unchanged.");
   } finally {
     await f.close();
@@ -1185,4 +1188,28 @@ test("Pi binding survives restart, rejects stale edits, and only labels a contri
   } finally {
     await f.close();
   }
+});
+
+test("N0 committed foreground decisions do not produce another draft after restart",async()=>{
+  const plan: (() => Promise<Calls>)[]=[];
+  const f=await fixture(plan);
+  try{
+    plan.push(async()=>[{name:"writing__save",args:{op:"create",kind:"decision",title:"N0",text:"One version only."}}]);
+    await f.chat("Keep this decision.");
+    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events WHERE event=message").get()).toEqual({state:"foreground"});
+    await f.restart();
+    const count=f.requests.length;
+    await f.drain();
+    expect(f.requests.length).toBe(count);
+  }finally{await f.close();}
+});
+test("owner can version an asset note through normal document reads",async()=>{
+  const f=await fixture();
+  try{
+    const asset="ast_00000000000000000000000007";
+    const doc=await f.doc(asset);
+    expect((await f.edit(asset,"Subscription renews in October.")).ok).toBe(true);
+    expect((await f.page(asset)).versions[0]?.before?.body).toBe(doc.document.body);
+    expect((await f.doc(asset)).document.body).toContain("October");
+  }finally{await f.close();}
 });

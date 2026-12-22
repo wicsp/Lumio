@@ -220,12 +220,6 @@ export class NoteMemory {
       !this.modules.assistantMain.isMain(owner, input.message.conversation)
     )
       return;
-    const accepted = this.modules.assistantStore.inputs.command(
-      owner,
-      { action: "list", conversation: input.message.conversation, request_id: input.turn.request_id },
-      this.now().toISOString(),
-    ).items[0];
-    if (accepted?.attachments) return;
     const desk = focus?.scene?.desk ?? input.desk;
     // Keep the stable home ID even if the temporary desk closes while a job runs.
     const original = this.db
@@ -246,6 +240,12 @@ export class NoteMemory {
         .get(this.root, owner, job ?? message)
     )
       return;
+    // An applied foreground version is the receipt for this input, not a second writing request.
+    const written = !job && this.modules.revisions!.journal.linked(message,owner)
+      .some(row => {
+        const origin = JSON.parse(row.origin);
+        return origin.source === message && origin.writer === "ai" && !origin.maintenance;
+      });
     // New work supersedes a delayed idle review. Never put future review
     // rows in the same batch as live statements, or delay a new statement.
     this.db
@@ -255,8 +255,8 @@ export class NoteMemory {
       .run(this.root, owner, scope);
     this.db
       .query(
-        `INSERT OR IGNORE INTO note_maintenance_events(root,owner,scope,conversation,event,message,job,summary,at)
-      VALUES(?,?,?,?,?,?,?,?,?)`,
+        `INSERT OR IGNORE INTO note_maintenance_events(root,owner,scope,conversation,event,message,job,summary,at,state,batch)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         this.root,
@@ -268,6 +268,8 @@ export class NoteMemory {
         job ?? null,
         summary ?? null,
         this.now().getTime(),
+        written ? "foreground" : "pending",
+        written ? message : null,
       );
   }
 
@@ -324,13 +326,13 @@ export class NoteMemory {
   }
 
   private async ordinary(owner: string, agent: Identity, id: string) {
-    if (!id.startsWith("idea_") || this.rules(owner).some((r) => r.note === id && r.locked)) return;
+    if (!(id.startsWith("idea_") || id.startsWith("ast_")) || this.rules(owner).some((r) => r.note === id && r.locked)) return;
     const human = this.hub.recoveryIdentity(owner);
     if (!(await this.allowed(owner, agent, [id])) || !(await this.allowed(owner, human, [id]))) return;
     const doc = await this.doc(id);
     if (
       doc.document.note.id !== id ||
-      doc.document.note.type !== "idea" ||
+      !["idea","asset"].includes(doc.document.note.type) ||
       containsSensitiveText(doc.document.note.title) ||
       containsSensitiveText(doc.document.body)
     )
@@ -350,7 +352,7 @@ export class NoteMemory {
 
   private async related(owner: string, agent: Identity, scope: string, ids: string[], query: string) {
     const refs = new Set([scope, ...ids]);
-    const direct = [...refs].filter((id) => /^(idea|pap|src|exp)_/.test(id)).slice(0, 4);
+    const direct = [...refs].filter((id) => /^(idea|pap|src|exp|ast)_/.test(id)).slice(0, 4);
     for (const id of direct) {
       if (!(await this.allowed(owner, agent, [id]))) continue;
       const graph = await this.modules.capabilities
@@ -484,6 +486,32 @@ export class NoteMemory {
       !this.modules.signal.aborted &&
       this.modules.assistantMain.isMain(owner, conversation) &&
       !!this.db.query("SELECT 1 FROM note_memory_jobs" + where).get(...key);
+    const inputs=this.modules.assistantStore.inputs;
+    const accepted=inputs.highWater(conversation);
+    const active = () => this.modules.assistantStore.latestTurn(conversation)?.status === "running" ||
+      inputs.command(owner,{action:"list",conversation,pending:true},this.now().toISOString()).items.some(i=>i.status==="waiting");
+    if(active()){
+      this.db.query("UPDATE note_memory_jobs SET due=?"+where).run(now+2500,...key);
+      return;
+    }
+    const head = () => this.db.query<{seq:number;message:string;state:string},[string,string,string]>(
+      "SELECT seq,message,state FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND event=message ORDER BY seq DESC LIMIT 1"
+    ).get(this.root,owner,scope);
+    const newer=head();
+    const decision=newer?.seq??0;
+    const currentDecision=()=>(head()?.seq??0)===decision && inputs.highWater(conversation)===accepted && !active();
+    // A prepared group is recovered through its version journal. An unpublished
+    // plan is disposable and must be rebuilt after another decision.
+    const reset = () => this.db.transaction(()=>{
+      this.db.query("UPDATE note_maintenance_events SET batch=NULL,state='pending' WHERE root=? AND owner=? AND scope=? AND batch=? AND state!='foreground'").run(...key);
+      this.db.query("DELETE FROM note_memory_jobs"+where).run(...key);
+    })();
+    const saved = job.plan ? JSON.parse(job.plan) : undefined;
+    const partial = saved?.group && this.modules.revisions!.journal.maintenanceGroup(owner,saved.group).length;
+    if(saved && !partial && saved.decision!==decision){reset();return;}
+    if(!partial && newer?.state==="foreground" && rows.every(r=>r.seq<newer.seq)){
+      done("superseded");return;
+    }
     const ids: string[] = [];
     for (const id of JSON.parse(job.messages) as string[]) if (await this.allowed(owner, identity, [id])) ids.push(id);
     if (!ids.length) {
@@ -515,6 +543,11 @@ export class NoteMemory {
     const findings = [];
     for (const row of rows)
       if (ids.includes(row.message) && row.job && row.summary && (await this.allowed(owner, identity, [row.job]))) {
+        // Results for superseded inputs remain available in the delivery record.
+        const source=this.db.query<{seq:number},[string,string,string]>(
+          "SELECT seq FROM note_maintenance_events WHERE root=? AND owner=? AND event=?"
+        ).get(this.root,owner,row.message);
+        if(newer && source && source.seq<newer.seq && !ids.includes(newer.message)) continue;
         const job = this.hub.executionStore.get(row.job);
         if (!job || !FinalJobStatus.safeParse(job.status).success || job.status === "cancelled") continue;
         const task = job.spec.source?.task;
@@ -634,6 +667,10 @@ export class NoteMemory {
         ),
       );
       stage("response");
+      if(!currentDecision()){
+        if(review) done("superseded"); else reset();
+        return;
+      }
       if (!current() || response.tool_calls.length || response.content.length > 25000) return;
       if (pending()[0]?.seq !== ahead[0]?.seq && rows.length >= 12 && job.attempts === 0) {
         // Re-evaluate a full batch once with fresher correction context.
@@ -716,9 +753,10 @@ export class NoteMemory {
           model: selected.settings.model,
         };
       }
-      if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify(draft), ...key).changes)
+      if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify({...draft,decision}), ...key).changes)
         return;
     }
+    if(!partial && !currentDecision()){reset();return;}
     stage("commit");
     if ("type" in draft) {
       const { sources, group, plan } = draft;
@@ -726,6 +764,7 @@ export class NoteMemory {
       const prepared = journal.batch(owner, group);
       const guard = async () => {
         if (
+          !currentDecision() ||
           !shared() ||
           !current() ||
           this.decide(actor, { operation: "assistant.memory.command" }).result !== "allow" ||
@@ -799,6 +838,7 @@ export class NoteMemory {
       if (
         this.decide(identity.actor, { operation: "knowledge.ai-note", command: operation.op }).result !== "allow" ||
         this.decide(actor, { operation: "assistant.memory.command" }).result !== "allow" ||
+        !currentDecision() ||
         !(await this.allowed(owner, identity, [...sources, ...draft.policy.resources])) ||
         !current() ||
         (draft.note &&

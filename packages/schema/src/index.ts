@@ -398,3 +398,5 @@ export * from "./workspace.ts";
 import { WorkspaceCommands } from "./workspace.ts";
 import { PiHelp, PiInputs } from "./pi.ts";
 export * from "./pi.ts";
+
+export * from "./device-files.ts";

@@ -1,5 +1,5 @@
 import { ReadingFeed, ReadingCommand, ReadingUpdate, ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
-import {DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
+import {DeviceFileRequest,DeviceFileResult,DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
 import { GitHubAccountView, GitHubAccountCommand, GitHubProjectSelection, InstanceGitHubCommand, InstanceGitHubView, ProjectDeliverySetupCommand, ProjectDeliverySetupView, ProjectOperationRequest, ProjectOperationReceipt, ProjectOperationSettings, ProjectOperationPolicyUpdate, ProjectDeploymentView } from "@lumio/schema";
 import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, ApprovalSummaryResult } from "@lumio/schema";
@@ -224,6 +224,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     sharedReading(note:string){return request("/v2/desk/reading",{note:validate(Id,note)},SharedReading)},
     submitMaterial(file:DeskFile){return request("/v2/desk/material",{},InputItem,validate(DeskFile,file))},
     deskFile(id:string,index:number){return request("/v2/desk/material",{request:id,index:String(index)},DeskFile)},
+    deviceFiles(input:DeviceFileRequest){return request("/v2/desk/files",{},DeviceFileResult,validate(DeviceFileRequest,input))},
     inputProgress(){return request("/v2/desk/inputs",{},InputProgress)},
     retryCollection(id:string){return request(`/v2/collections/${validate(idOf("col"),id)}/retry`,{},Collection,{})},
     retentionInventory(){return request("/v2/knowledge/versions",{view:"inventory"},RetentionInventory)},

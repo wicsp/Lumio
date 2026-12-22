@@ -86,3 +86,14 @@ test("workspace paths are distinct from notes and command discovery stays scoped
     commands:["workspace list","workspace read","workspace save","workspace run"],
   });
 });
+
+test("one Pi surface distinguishes file views, unified search and device-only search", () => {
+  const c = piCatalog(["files__read","files__search","knowledge__note__search"].map(name=>({
+    effect:"read" as const,spec:{name,description:name,input_schema:{}},execute:async()=>({})
+  })));
+  for(const ref of ["files:inventory","attachment:"+"a".repeat(64),"art_00000000000000000000000001"])
+    expect(c.resolve("read",{ref})).toEqual({name:"files__read",args:{ref}});
+  expect(c.resolve("read",{ref:"https://example.com",view:"file"}).name).toBe("files__read");
+  expect(c.resolve("search",{query:"开题"}).name).toBe("knowledge__note__search");
+  expect(c.resolve("search",{scope:"files",query:"开题"}).name).toBe("files__search");
+});

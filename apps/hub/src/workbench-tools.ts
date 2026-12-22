@@ -166,7 +166,7 @@ export class WorkbenchTools {
     if (action.action === "show" && action.panel.kind === "search") {
       const returned = [...context.returnedTools].flatMap(([id, content]) => {
         const source = this.assistant.call(id);
-        return source?.turn === turn && source.status === "succeeded" && !source.private_read ? searchCards(content) : [];
+        return source?.turn === turn && source.status === "succeeded" ? searchCards(content) : [];
       });
       if (!action.panel.results.every(card => returned.some(value =>
         card.url === value.url && card.title === value.title && (card.snippet === undefined || card.snippet === value.snippet)))) {
