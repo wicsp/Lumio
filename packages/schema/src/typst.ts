@@ -47,3 +47,18 @@ export const TypstDelivery = z
   })
   .refine((d) => TypstInputs.safeParse({ files: d.inputs.map((f) => f.path) }).success);
 export type TypstDelivery = z.infer<typeof TypstDelivery>;
+
+// An exported pair is a file receipt, not an assertion about reproducible compilation.
+// Ignore descriptive metadata. Never accept paths or a malformed versioned manifest.
+export const TypstFilePair = z.union([
+  TypstDelivery,
+  z.object({
+    format: z.never().optional(),
+    edition: TypstEdition,
+    pdf: z.string(),
+    source_zip: z.string(),
+    pdf_sha256: Sha256,
+    zip_sha256: Sha256,
+  }).refine(d => d.pdf === d.edition + ".pdf" && d.source_zip === d.edition + ".zip")
+    .transform(d => ({ edition: d.edition, pdf: d.pdf_sha256, zip: d.zip_sha256 })),
+]);
