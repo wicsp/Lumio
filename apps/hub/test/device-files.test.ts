@@ -73,3 +73,27 @@ test("desk PDF reads actual page text, without a remote extractor", async () => 
   );
   expect(await pdfText(bytes)).toContain("Lumio fixture");
 });
+
+test("citations keep different copies distinct, reject invented IDs and never guess between versions", async () => {
+  const {bindFiles, TurnFiles, citeFile} = await import("../src/file-citations.ts");
+  const records = new TurnFiles();
+  const device = "act_00000000000000000000000002";
+  const make = (name:string, key:string, revision:string) => ({
+    source:"lab", name, bytes:12, modified:new Date().toISOString(), verification:"content" as const,
+    ref:"file:"+device+":"+key+":"+revision, key, revision
+  });
+  const a = make("A/paper.typ", "a".repeat(64), "c".repeat(64));
+  const b = make("B/paper.typ", "b".repeat(64), a.revision);
+  records.record("alice","one",[a,b]);
+  expect(records.list("bob",["one"])).toEqual([]);
+  expect(records.list("alice",["two"])).toEqual([]);
+  const files = records.list("alice",["one"]);
+  const text = bindFiles("`A/paper.typ` {{file:1}} `paper.typ`",files);
+  expect(text).toEqual(citeFile(files[0]!)+" "+citeFile(files[1]!)+" `paper.typ`");
+  expect(bindFiles(text, files)).toBe(text);
+  expect(bindFiles("`lab / A/paper.typ`", [], text)).toBe(citeFile(files[0]!));
+  expect(()=>bindFiles("{{file:4}}",files)).toThrow();
+  expect(()=>bindFiles("`A/paper.typ` · `"+b.ref+"`",files)).toThrow();
+  records.record("alice","two",[make(a.name,a.key,"f".repeat(64))]);
+  expect(bindFiles("`A/paper.typ`", records.list("alice",["one","two"]))).toBe("`A/paper.typ`");
+});

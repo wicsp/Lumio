@@ -1,3 +1,4 @@
+import { TurnFiles } from "./file-citations.ts";
 import { randomUUID } from "node:crypto";
 import { type DeviceFileQuery, type DeviceFileReply, type FileHeartbeat, type Inventory } from "@lumio/schema";
 import type { HubStore } from "./store.ts";
@@ -16,6 +17,7 @@ export function deviceFiles(store: HubStore) {
 
 // Only inventory summaries survive restart. Never persist the search queue, queries or result bodies here.
 export class DeviceFiles {
+  readonly citations = new TurnFiles();
   private sources = new Map<string, Source>();
   private pending = new Map<string, Request>();
   constructor(private store: Pick<HubStore, "db">) {
@@ -104,7 +106,7 @@ export class DeviceFiles {
       });
     });
   }
-  async run(owner: string, operation: DeviceFileQuery["operation"], device?: string, signal?: AbortSignal) {
+  async run(owner: string, operation: DeviceFileQuery["operation"], device?: string, signal?: AbortSignal, turn?: string) {
     const sources = [...this.sources.values()].filter(
       (s) => s.inventory.owner === owner && (!device || s.device === device),
     );
@@ -137,6 +139,11 @@ export class DeviceFiles {
       if (prior) (prior.copies ??= []).push(hit.ref);
       else files.push(hit);
     }
-    return { coverage: results.map((r) => r.coverage), files: files.slice(0, 12) };
+    const visible = files.slice(0, 12);
+    if (turn) {
+      const refs = new Set(visible.flatMap(hit => [hit.ref, ...(hit.copies ?? [])]));
+      this.citations.record(owner, turn, hits.filter(hit => refs.has(hit.ref)));
+    }
+    return { coverage: results.map((r) => r.coverage), files: visible };
   }
 }

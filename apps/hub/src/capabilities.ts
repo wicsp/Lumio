@@ -102,7 +102,7 @@ export class Capabilities {
           const origin=this.modules.assistantStore.call(context.request);
           const conversation=origin && this.modules.resources.conversationSource(context.owner,origin.turn)?.conversation;
           const attachments=conversation ? attachmentHits(this.store,context.owner,conversation,args.query) : [];
-          const extra=await devices.run(context.owner,{op:"search",query:args.query.trim()},undefined,context.signal);
+          const extra=await devices.run(context.owner,{op:"search",query:args.query.trim()},undefined,context.signal,origin?.turn ?? researchTurn);
           if(extra.coverage.length||attachments.length)return {...outcome.result as object,...extra,attachments};
         }
         return outcome.result;

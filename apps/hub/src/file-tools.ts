@@ -50,6 +50,7 @@ export function fileTools(
   input: AssistantChatRequest,
   owner: string,
   conversation: string,
+  turn: string,
   check: (
     ctx: Parameters<AssistantTool["execute"]>[1],
     op: "inbox.read" | "execution.read" | "knowledge.document",
@@ -78,12 +79,12 @@ export function fileTools(
         };
       const [, device, key, revision] = /^file:(act_[A-Z0-9]{26}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(ref) ?? [];
       if (device && key && revision) {
-        const result = await files.run(owner, { op: "read", key, revision }, device, ctx.signal);
+        const result = await files.run(owner, { op: "read", key, revision }, device, ctx.signal, turn);
         await check(ctx, "inbox.read");
         const hit = result.files.find(
           (file) => file.ref === ref && file.verification === "content" && file.text?.trim(),
         );
-        if (hit) evidence.set(ref, hit.name);
+        if (hit) evidence.set(ref, hit.source + " / " + hit.name);
         return result.coverage.length ? result : { state: "unavailable" };
       }
       if (/^https?:\/\//i.test(ref)) {
@@ -169,7 +170,7 @@ export function fileTools(
         await check(ctx, "inbox.read");
         const { query } = FileSearch.parse(raw);
         if (containsSensitiveText(query)) return denied();
-        const result = await files.run(owner, { op: "search", query }, undefined, ctx.signal);
+        const result = await files.run(owner, { op: "search", query }, undefined, ctx.signal, turn);
         await check(ctx, "inbox.read");
         return { ...result, attachments: attachmentHits(hub, owner, conversation, query, input.request_id) };
       },
