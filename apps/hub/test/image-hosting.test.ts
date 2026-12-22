@@ -118,8 +118,9 @@ test("upload transports use validated image bytes, bounded note access and allow
     expect((await upload(file, "idea_00000000000000000000000000")).status).toBe(400);
     const tooLarge = new File([new Uint8Array(IMAGE_UPLOAD_MAX_BYTES + 1)], "large.png", { type: "image/png" });
     expect((await upload(tooLarge)).status).toBe(400);
-    expect((await upload(file, "ast_00000000000000000000000007")).status).toBe(400);
     expect(sent).toHaveLength(0);
+    expect((await upload(file, "ast_00000000000000000000000007")).status).toBe(201);
+    expect(sent.pop()?.[1].body).toEqual(png);
     const r2 = await uploadImage();
     const [s3Url, s3Input] = sent[0]!;
     expect(s3Input.method).toBe("PUT");

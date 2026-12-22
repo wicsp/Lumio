@@ -11,18 +11,18 @@ const exists = (db: Database) => !!db.query("SELECT 1 FROM sqlite_master WHERE t
 // Hosted AI cards belong to the source. Their index revisions are part of its embedding revision.
 const stamp = `CAST(n.mtime AS TEXT)||':'||n.size||':'||COALESCE((SELECT group_concat(rev,',') FROM
   (SELECT CAST(c.mtime AS TEXT)||':'||c.size AS rev FROM notes c WHERE c.host_path=n.path AND c.private=0 ORDER BY c.path)), '')`;
-const scope = "n.private=0 AND n.host_path IS NULL";
+const scope = "n.host_path IS NULL";
 
 export interface EmbeddingDocument { path: string; stamp: string; text: string }
 
-export async function pendingEmbeddings(root: string, options: IndexOptions, profile: string, limit: number): Promise<EmbeddingDocument[]> {
+export async function pendingEmbeddings(root: string, options: IndexOptions, profile: string, limit: number, includeAssets=false): Promise<EmbeddingDocument[]> {
   const pending = (db: Database) => {
     if (!exists(db)) return undefined;
     return db.query<{ path: string; stamp: string; text: string; card: string | null }, [string, number]>(`
       SELECT n.path, ${stamp} AS stamp, n.search_text AS text,
         (SELECT group_concat(c.search_text,char(10)) FROM notes c WHERE c.host_path=n.path AND c.private=0) AS card
       FROM notes n LEFT JOIN knowledge_vectors v ON v.path=n.path AND v.profile=?
-      WHERE ${scope} AND (v.stamp IS NULL OR v.stamp!=${stamp}) ORDER BY n.mtime DESC,n.path LIMIT ?
+      WHERE ${scope} ${includeAssets ? "" : "AND n.private=0"} AND (v.stamp IS NULL OR v.stamp!=${stamp}) ORDER BY n.mtime DESC,n.path LIMIT ?
     `).all(profile, limit).map(row => ({ path: row.path, stamp: row.stamp, text: [row.text, row.card].filter(Boolean).join("\n\n").slice(0, 6_000) }));
   };
   return await readIndex(root, options, pending).catch(() => undefined) ?? withIndex(root, options, db => {
@@ -42,7 +42,7 @@ export async function saveEmbeddings(root: string, options: IndexOptions, profil
   await withIndex(root, options, db => {
     db.exec(table);
     db.transaction(() => {
-      db.query("DELETE FROM knowledge_vectors WHERE path NOT IN (SELECT path FROM notes WHERE private=0 AND host_path IS NULL)").run();
+      db.query("DELETE FROM knowledge_vectors WHERE path NOT IN (SELECT path FROM notes WHERE host_path IS NULL)").run();
       const put = db.query(`INSERT INTO knowledge_vectors(profile,path,stamp,vector)
         SELECT ?,n.path,?,? FROM notes n WHERE n.path=? AND ${scope} AND ${stamp}=?
         ON CONFLICT(profile,path) DO UPDATE SET stamp=excluded.stamp,vector=excluded.vector`);
@@ -54,12 +54,12 @@ export async function saveEmbeddings(root: string, options: IndexOptions, profil
 export const embeddingNamespace = (...values: (string | number)[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 
 export async function semanticHits(root: string, options: IndexOptions, profile: string, query: Float32Array,
-  type: SearchHit["note"]["type"] | undefined, limit: number): Promise<SearchHit[]> {
+  type: SearchHit["note"]["type"] | undefined, limit: number, includeAssets=false): Promise<SearchHit[]> {
   return readIndex(root, options, db => {
     if (!exists(db)) return [];
     const rows = db.query<NoteRow & { vector: Uint8Array }, [string, string | null, string | null]>(`
       SELECT n.*,v.vector FROM knowledge_vectors v JOIN notes n ON n.path=v.path
-      WHERE v.profile=? AND ${scope} AND v.stamp=${stamp} AND (? IS NULL OR n.type=?)
+      WHERE v.profile=? AND ${scope} ${includeAssets ? "" : "AND n.private=0"} AND v.stamp=${stamp} AND (? IS NULL OR n.type=?)
     `).all(profile, type ?? null, type ?? null);
     return rows.flatMap(row => {
       if (row.vector.byteLength !== query.byteLength) return [];

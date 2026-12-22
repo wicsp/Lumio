@@ -49,7 +49,7 @@ export class KnowledgeAISettings {
       t("Sends saved screenshots to the selected service."), profile => toast(t(profile ? "Screenshot vision is on." : "Screenshots stay on this Hub.")));
     const vectors = this.config.profiles.filter(profile => profile.engine === "embedding" && !!byId.get(profile.connection)?.base_url);
     const embedding = this.field("knowledge.embedding", t("Semantic search"), vectors, byId, t("Full-text search"),
-      t("Enabling sends public note text and search queries to the selected service."),
+      t("Enabling sends note text (including personal assets) and search queries to the selected service."),
       profile => toast(t(profile ? "Semantic indexing will start in the background." : "Full-text search is active.")));
     clear(this.element, h("div", { class: "set-form-wrap" }, summary, vision,
       !profiles.length && h("a", { class: "btn btn-small knowledge-ai-field", href: "#settings/ai" }, t("Set up AI")),
@@ -67,7 +67,7 @@ export class KnowledgeAISettings {
     const form = h("form", { class: "form-stack" },
       h("label", { class: "field" }, h("span", { class: "field-label" }, t("Connection")), connection),
       h("label", { class: "field" }, h("span", { class: "field-label" }, t("Embedding model")), model),
-      h("p", { class: "field-hint" }, t("Enabling sends public note text and search queries to the selected service.")), button, message);
+      h("p", { class: "field-hint" }, t("Enabling sends note text (including personal assets) and search queries to the selected service.")), button, message);
     form.addEventListener("submit", event => {
       event.preventDefault();
       const name = model.value.trim();

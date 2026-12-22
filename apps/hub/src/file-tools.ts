@@ -1,0 +1,201 @@
+import { FileRead, FileSearch, type AssistantChatRequest } from "@lumio/schema";
+import type { AssistantTool } from "@lumio/assistant";
+import type { HubStore } from "./store.ts";
+import type { Inbox } from "./inbox.ts";
+import type { SqliteArtifacts } from "@lumio/storage";
+import { Id } from "@lumio/schema";
+import { denied } from "./revisions.ts";
+import { deviceFiles } from "./device-files.ts";
+import { containsSensitiveText } from "@lumio/foundation";
+import { getDocumentProxy } from "unpdf";
+
+type SharedModules = { inbox: Inbox; artifacts: SqliteArtifacts };
+
+export async function pdfText(bytes: Uint8Array) {
+  const doc = await getDocumentProxy(Uint8Array.from(bytes));
+  try {
+    let text = "";
+    for (let i = 1; i <= Math.min(doc.numPages, 120) && text.length < 240000; i++) {
+      const page = await doc.getPage(i);
+      const data = await page.getTextContent();
+      const body = data.items.flatMap((item) => ("str" in item ? [item.str] : [])).join(" ");
+      if (body.trim()) text += "\n[" + i + "] " + body;
+      page.cleanup();
+    }
+    return text.slice(0, 240000);
+  } finally {
+    await doc.cleanup();
+  }
+}
+
+export function attachmentHits(
+  hub: HubStore,
+  owner: string,
+  conversation: string,
+  query: string,
+  request?: string,
+) {
+  const rows = hub.db
+    .query<
+      { name: string; slot: number; digest: string; created: string },
+      [string, string, string, string | null]
+    >("SELECT name,slot,digest,created FROM desk_files WHERE owner=? AND conversation=? AND (instr(lower(name),lower(?))>0 OR request=?) ORDER BY created DESC LIMIT 8")
+    .all(owner, conversation, query, request ?? null);
+  return rows.map(({ digest, ...row }) => ({ ...row, ref: "attachment:" + digest }));
+}
+
+export function fileTools(
+  hub: HubStore,
+  m: SharedModules,
+  input: AssistantChatRequest,
+  owner: string,
+  conversation: string,
+  check: (
+    ctx: Parameters<AssistantTool["execute"]>[1],
+    op: "inbox.read" | "execution.read" | "knowledge.document",
+  ) => Promise<void>,
+  note: (id: string) => Promise<{ revision: string; document: { note: { title: string; type: string } } }>,
+): AssistantTool[] {
+  const files = deviceFiles(hub);
+  const inventory = () => files.inventory(owner);
+  const read: AssistantTool = {
+    effect: "read",
+    transient: true,
+    spec: {
+      name: "files__read",
+      description:
+        "Read a returned file: or attachment: reference. files:inventory returns authorized read-only inventories.",
+      input_schema: FileRead.toJSONSchema(),
+    },
+    async execute(raw, ctx) {
+      await check(ctx, "inbox.read");
+      const { ref } = FileRead.parse(raw);
+      if (ref === "files:inventory")
+        return {
+          devices: inventory(),
+          attachments: attachmentHits(hub, owner, conversation, "", input.request_id),
+        };
+      const [, device, key, revision] = /^file:(act_[A-Z0-9]{26}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(ref) ?? [];
+      if (device && key && revision) {
+        const result = await files.run(owner, { op: "read", key, revision }, device, ctx.signal);
+        await check(ctx, "inbox.read");
+        return result.coverage.length ? result : { state: "unavailable" };
+      }
+      if (/^https?:\/\//i.test(ref)) {
+        const url = URL.parse(ref);
+        if (!url || url.username || url.password || containsSensitiveText(ref)) return denied();
+        return { ref, source: "link", state: "unverified", actions: ["capture"] };
+      }
+      if (Id.safeParse(ref).success) {
+        if (ref.startsWith("cap_")) {
+          const item = m.inbox.collectionCapture(ref, owner);
+          if (item.triage === "discard") return denied();
+          return {
+            ref,
+            source: "capture",
+            revision: item.revision,
+            state: item.state,
+            note: item.entity?.id,
+            original: !!item.original,
+            actions: ["read"],
+          };
+        }
+        if (ref.startsWith("art_") || ref.startsWith("job_")) {
+          await check(ctx, "execution.read");
+          const item = ref.startsWith("art_") ? m.artifacts.get(ref) : undefined;
+          if (item && item.owner.module !== "execution") return denied();
+          const job = item?.owner.id ?? ref;
+          if (!hub.executionStore.get(job)) return denied();
+          const items = item ? [item] : m.artifacts.list({ module: "execution", id: job });
+          const files = items
+            .filter((x) => x.status === "ready")
+            .map(({ id, media_type, sha256, size }) => ({
+              ref: id,
+              source: "artifact",
+              job,
+              revision: sha256,
+              bytes: size,
+              type: media_type,
+              state: "ready",
+              actions: ["download"],
+            }));
+          if (item && !files.length) return denied();
+          return { ref, source: "execution", job, files };
+        }
+        await check(ctx, "knowledge.document");
+        const { revision, document } = await note(ref);
+        return {
+          ref,
+          source: "vault",
+          revision,
+          title: document.note.title,
+          type: document.note.type,
+          state: "ready",
+          actions: ["read"],
+        };
+      }
+      const digest = /^attachment:([a-f0-9]{64})$/.exec(ref)?.[1];
+      if (!digest) return denied();
+      const row = hub.db
+        .query<
+          { name: string; bytes: Uint8Array; capture: string | null },
+          [string, string, string]
+        >("SELECT name,bytes,capture FROM desk_files WHERE owner=? AND conversation=? AND digest=? ORDER BY created DESC LIMIT 1")
+        .get(owner, conversation, digest);
+      if (!row) return denied();
+      return readAttachment(m, owner, row, 0, ctx.signal);
+    },
+  };
+  return [
+    read,
+    {
+      effect: "read",
+      transient: true,
+      spec: {
+        name: "files__search",
+        description:
+          "Search devices and attachments. Results include coverage. A missing or offline device does not imply absence.",
+        input_schema: FileSearch.toJSONSchema(),
+      },
+      async execute(raw, ctx) {
+        await check(ctx, "inbox.read");
+        const { query } = FileSearch.parse(raw);
+        if (containsSensitiveText(query)) return denied();
+        const result = await files.run(owner, { op: "search", query }, undefined, ctx.signal);
+        await check(ctx, "inbox.read");
+        return { ...result, attachments: attachmentHits(hub, owner, conversation, query, input.request_id) };
+      },
+    },
+  ];
+}
+export async function readAttachment(
+  m: SharedModules,
+  owner: string,
+  row: { name: string; bytes: Uint8Array; capture: string | null },
+  offset: number,
+  signal?: AbortSignal,
+) {
+  const { name, bytes, capture } = row;
+  let body: string | undefined;
+  if (capture) {
+    if (m.inbox.collectionCapture(capture, owner).triage === "discard") return denied();
+    body = Buffer.from(bytes).toString("utf8");
+  } else if (/\.pdf$/i.test(name)) {
+    body = await pdfText(bytes).catch(() => undefined);
+    if (!body) return { name, unavailable: "pdf_text_unavailable" };
+  } else if (/\.(png|jpe?g)$/i.test(name)) {
+    body = await m.inbox.attachmentDescription(
+      owner,
+      Buffer.from(bytes),
+      /\.png$/i.test(name) ? "png" : "jpeg",
+      signal,
+    );
+    if (!body) return { name, unavailable: "vision_model_unavailable" };
+  }
+  if (body === undefined || containsSensitiveText(body)) return denied();
+  return {
+    name,
+    text: body.slice(offset, offset + 6000),
+    next_offset: offset + 6000 < body.length ? offset + 6000 : undefined,
+  };
+}

@@ -58,7 +58,7 @@ export function publicInput(
   const conversation = db.conversation(message.conversation);
   if (conversation?.owner !== owner || conversation.native_session) return;
   const turn = db.turn(message.turn);
-  if (!turn || turn.idea || (!userEvidence && db.calls(turn.id).some((c) => c.private_read))) return;
+  if (!turn || turn.idea) return;
   const receipt = db.receipt(owner, turn.request_id);
   if (receipt?.turn !== turn.id) return;
   const parsed = AssistantChatRequest.safeParse(JSON.parse(receipt.input));
@@ -228,7 +228,7 @@ export class Revisions {
         if (origin.maintenance) {
           if (
             process.env.LUMIO_SHARED_WRITING === "0" ||
-            process.env.LUMIO_NOTE_MEMORY === "0" ||
+            (process.env.LUMIO_NOTE_ORGANIZE ?? process.env.LUMIO_NOTE_MEMORY) === "0" ||
             this.decide(identity.actor, { operation: "assistant.memory.command" }).result !== "allow"
           )
             denied();

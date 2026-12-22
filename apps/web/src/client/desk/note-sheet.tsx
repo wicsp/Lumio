@@ -49,16 +49,15 @@ export function NoteSheet({
   onSpeak(text: string): void;
 }) {
   const { client } = session;
-  const note = useResource(`pd:note:${id}`, revision, () => client.show(id), true);
-  const links = useResource(`pd:links:${id}`, revision, () => client.links(id), true);
+  const note = useResource(`pd:note:${id}`, revision, () => client.show(id,{includePrivate:true}), true);
+  const links = useResource(`pd:links:${id}`, revision, () => client.links(id,{includePrivate:true}), true);
 
   const noteId = note.data?.note.id;
   const editable = Boolean(
     !isReference &&
     noteId &&
-    note.data?.frontmatter.private !== true &&
-    !note.data?.note.path.startsWith("life/") &&
-    ["paper", "source", "idea", "experiment", "post", "ai-note"].includes(note.data?.note.type ?? ""),
+
+    ["paper", "source", "idea", "experiment", "post", "ai-note", "asset"].includes(note.data?.note.type ?? ""),
   );
 
   const reading = useResource(editable && typeof client.sharedReading==="function" ? `pd:sources:${noteId}` : undefined, revision, () => client.sharedReading(noteId!), editable && !!client.sharedReading);

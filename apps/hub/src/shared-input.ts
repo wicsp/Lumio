@@ -1,5 +1,5 @@
 import {
-  AssistantTurn,
+  DeviceFileRequest, DeviceFileResult, AssistantTurn,
   WritingSave,
   CaptureCreate,
   DeskFile,
@@ -19,6 +19,7 @@ import {
   revisionHash,
   type VersionRow,
 } from "@lumio/storage";
+import {deviceFiles} from "./device-files.ts";
 import { extractKnowledgeLinks } from "@lumio/knowledge";
 import type { HubStore, Identity } from "./store.ts";
 import type { HubConfig } from "./config.ts";
@@ -293,7 +294,6 @@ export class SharedInput {
         const turn = AssistantTurn.parse(JSON.parse(row.record));
         const push = (item: InputItem) => add(turn.request_id, turn.created, item);
         for (const call of m.assistantStore.calls(turn.id)) {
-          if (call.private_read) continue;
           const result = call.result as
             | { capture?: string; items?: { note: string; state: string; kind?: string }[] }
             | undefined;
@@ -391,6 +391,16 @@ export class SharedInput {
     const reply = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
     if (pathname.endsWith("/reading")) return reply(await this.reading(Id.parse(p.get("note")), identity));
     if (this.decide(actor, { operation: "assistant.read" }).result !== "allow") denied();
+    if (pathname.endsWith("/files")) {
+      if(this.decide(actor,{operation:"inbox.read"}).result!=="allow")denied();
+      const command=DeviceFileRequest.parse(JSON.parse(await boundedText(request.body,4096)));
+      const broker=deviceFiles(this.hub);
+      if(command.op==="search" && containsSensitiveText(command.query))denied();
+      const data=command.op==="inventory"?{coverage:[],files:[]}:
+        await broker.run(actor.id,command.op==="read"?{op:"read",key:command.key,revision:command.revision}:command,
+          command.op==="read"?command.device:undefined,request.signal);
+      return reply(DeviceFileResult.parse({devices:broker.inventory(actor.id),...data}));
+    }
     if (pathname.endsWith("/inputs")) return reply(await this.progress(identity));
     if (request.method === "POST") {
       const raw = await boundedText(request.body, 11204096).catch(invalid);

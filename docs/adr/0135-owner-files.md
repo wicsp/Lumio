@@ -1,6 +1,6 @@
 # ADR 0135　个人资料访问、持续写作与设备文件检索
 
-状态：Accepted
+状态：Implemented
 
 ## 决策
 

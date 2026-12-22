@@ -221,7 +221,7 @@ test("private reads require the in-process tool closure and a human owner; each 
   expect(await hub.modules.assistant.memories(hub.store.authenticate(`Bearer ${human}`)!.actor.id)).toEqual([]);
 });
 
-test("task provenance omits preceding exchanges that accessed private notes", async () => {
+test("explicit discussion save retains owner statements after an audited personal read", async () => {
   const read = "Read the private fixture";
   const create = "Save this discussion as an Idea and create a public keyboard task.";
   const toolResponse = (name: string, args: Record<string, unknown>) => ({ content: "",
@@ -242,10 +242,10 @@ test("task provenance omits preceding exchanges that accessed private notes", as
   const result = WorkCommandResult.parse((await client().assistantTools(prior.conversation.id)).at(-1)?.result);
   if (result.kind !== "task") throw new Error("Expected a task");
   const note = await checked(`/v2/knowledge/notes/${result.task.references[0]?.id}`, NoteDetail);
-  expect(note.frontmatter.derived_from).toEqual([current.messages[0]!.id]);
+  expect(note.frontmatter.derived_from).toEqual([prior.messages[0]!.id,prior.messages.at(-1)!.id,current.messages[0]!.id]);
   expect(note.body).toContain(create);
-  expect(note.body).not.toContain(read);
-  expect(note.body).not.toContain("Synthetic private answer for provenance");
+  expect(note.body).toContain(read);
+  expect(note.body).toContain("Synthetic private answer for provenance");
 });
 
 test("update changes record nullable before fields; undo uses revision checks, survives retries and refuses conflicts", async () => {

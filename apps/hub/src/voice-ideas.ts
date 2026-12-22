@@ -66,7 +66,6 @@ export class VoiceIdeas {
     if (turn.idea && (await this.resources.resolve(turn.idea, agent)).status === "visible") {
       return { module: "knowledge", id: turn.idea, label: text("voice_idea.discussion") };
     }
-    if (this.assistant.calls(turn.id).some(item => item.private_read)) return;
 
     // A task needs a source, not a transcript of the preceding, possibly unrelated exchange.
     if (call?.name !== saveDiscussionTool) {
@@ -103,8 +102,7 @@ export class VoiceIdeas {
     const agent = { actor: this.store.assistantActor(), label: "assistant-tools" };
     const messages = [user];
     for (const message of previous) {
-      if (!message.turn || this.assistant.turn(message.turn)?.status !== "done"
-        || this.assistant.calls(message.turn).some(item => item.private_read)) break;
+      if (!message.turn || this.assistant.turn(message.turn)?.status !== "done") break;
       const answer = earlier.findLast(item => item.turn === message.turn && item.role === "assistant" && item.content.trim());
       const refs = [...(anchors.get(message.id) ?? []), ...(answer ? anchors.get(answer.id) ?? [] : [])];
       if (current.size ? !refs.some(ref => current.has(ref.id)) : refs.length > 0) break;
@@ -210,7 +208,7 @@ export class VoiceIdeas {
         const discussion = [];
         for (const item of following.slice(start)) {
           if (item.role === "user" && item.id !== message.id && !anchors.get(item.id)?.some(ref => ref.id === id.data)) break;
-          if ((item.role === "user" || item.role === "assistant") && item.turn && !self.assistant.calls(item.turn).some(call => call.private_read)) {
+          if ((item.role === "user" || item.role === "assistant") && item.turn) {
             discussion.push({ role: item.role, message: item.id, content: item.content.slice(0, 2000) });
           }
           if (discussion.length >= 12) break;

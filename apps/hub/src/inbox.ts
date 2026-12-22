@@ -250,6 +250,14 @@ export class Inbox {
     return this.state.binding(owner, "knowledge.embedding")?.profile;
   }
 
+  async attachmentDescription(owner:string,bytes:Buffer,format:string,signal?:AbortSignal) {
+    const profile=this.state.binding(owner,"knowledge.vision")?.profile ?? this.ai.defaultAssistantProfile(owner);
+    if(!profile)return;
+    const describe=this.options.vision ?? this.ai.describeImage.bind(this.ai);
+    const timeout=AbortSignal.any([this.stopping.signal,AbortSignal.timeout(30000),...(signal?[signal]:[])]);
+    return (await describe(owner,profile,{bytes,format},"",this.config.captureSummaryLanguage,timeout).catch(()=>undefined))?.body;
+  }
+
   visionEnabled(owner: string): boolean {
     return !!this.state.binding(owner, "knowledge.vision");
   }

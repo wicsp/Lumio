@@ -146,7 +146,7 @@ export class Resources {
       }
       if (!this.config.vault || !allowed("show", includePrivate)) return unavailable;
       assertNoteVisible(this.store.db, id);
-      const note = await noteById(this.config.vault, id, { stateDir: this.config.stateDir, includePrivate,readOnly:access.readOnly });
+      const note = await noteById(this.config.vault, id, { stateDir: this.config.stateDir, includePrivate: human || identity.actor.id===this.store.assistantActor().id,readOnly:access.readOnly });
       return note ? visible(note.title) : unavailable;
     } catch (cause) {
       if (cause instanceof Error && "reason" in cause && cause.reason === TRASHED_REASON && human) return { id, status: "trashed" };

@@ -259,17 +259,17 @@ export class VersionStore {
   }
   async read(note: string, original?: string) {
     const row = await withIndex(this.root, this.options, (db) => {
-      const matches = db.query<{ path: string }, [string]>("SELECT path FROM notes WHERE id=? AND private=0").all(note);
+      const matches = db.query<{ path: string }, [string]>("SELECT path FROM notes WHERE id=?").all(note);
       return matches.length === 1 ? matches[0] : undefined;
     });
     if (!row) return conflict();
     const file = await vaultFileAt(this.root, row.path);
-    if (!file || file.private) return conflict();
+    if (!file) return conflict();
     const bytes = await readFile(file.path);
     const { data } = parseFrontmatter(bytes);
     if (
       data.id !== note ||
-      data.private === true ||
+
       !editableMetadata(data, String(data.type)) ||
       !Buffer.from(bytes.toString()).equals(bytes)
     )
@@ -281,9 +281,9 @@ export class VersionStore {
   }
   async observe(path: string) {
     const file = await vaultFileAt(this.root, path);
-    if (!file || file.private) return;
+    if (!file) return;
     const { data } = parseFrontmatter(await readFile(file.path));
-    if (!Id.safeParse(data.id).success || data.private === true || !editableMetadata(data, String(data.type))) return;
+    if (!Id.safeParse(data.id).success ||  !editableMetadata(data, String(data.type))) return;
     const id = String(data.id),
       current = await this.read(id);
     const last = this.last(id, false);

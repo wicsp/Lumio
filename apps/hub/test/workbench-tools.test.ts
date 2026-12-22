@@ -343,7 +343,8 @@ test("passage panels are negotiated and check the tool actor's access to each so
     expect(ui(await stream(await f.chat(main, { workbench_passages: true })))[0]?.action)
       .toEqual({ action: "show", panel: { kind: "passages", sources: [passage] } });
     source = { ...passage, id: privateRef.id };
-    expect(ui(await stream(await f.chat(main, { workbench_passages: true })))).toHaveLength(0);
+    expect(ui(await stream(await f.chat(main, { workbench_passages: true })))[0]?.action)
+      .toEqual({action:"show",panel:{kind:"passages",sources:[source]}});
   } finally { await f.close(); }
 });
 
@@ -466,7 +467,7 @@ test("only the main chat receives workbench tools and an in-flight retry receive
   } finally { resume.resolve(); await f.close(); }
 });
 
-test("invalid routes, private notes and agent-denied references fail the entire action", async () => {
+test("invalid routes, missing notes and agent-denied references fail the entire action", async () => {
   let deniedProject: ResourceRef;
   const f = await fixture({ async complete(input) {
     return input.messages.at(-1)?.role === "tool" ? done : call(
@@ -474,7 +475,7 @@ test("invalid routes, private notes and agent-denied references fail the entire 
       tool("ui.navigate", { section: "execution", target: publicRef }),
       tool("ui.navigate", { section: "knowledge", target: publicRef, url: "https://example.test" }),
       tool("ui.clear", { action: "clear" }),
-      tool("ui.highlight", { refs: [publicRef, privateRef] }),
+      tool("ui.highlight", { refs: [publicRef, missingRef] }),
       tool("ui.show", { panel: { kind: "refs", refs: [publicRef, missingRef] } }),
       tool("ui.show", { panel: { kind: "dependency_graph", project: deniedProject } }),
     );
@@ -665,14 +666,16 @@ test("a foreground execution segment hands off the existing main, its focus, too
     const hits = await invoke("knowledge__note__search",{query:"English Index",type:"paper"});
     expect(hits).toMatchObject({total:2, hits:[{note:{id:publicRef.id}}]});
     expect(rank).toHaveBeenCalledTimes(1);
-    expect(await invoke("knowledge__note__search",{query:"privateonly"})).toMatchObject({hits:[]});
-    expect(await invoke("knowledge__note__show",{ref:"Private"})).toMatchObject({error:"NOTE_NOT_FOUND"});
-    expect(await invoke("knowledge__note__show",{ref:"Private"})).toMatchObject({hint:expect.stringContaining("Already checked")});
+    expect(await invoke("knowledge__note__search",{query:"privateonly"})).toMatchObject({hits:[{note:{id:privateRef.id}}]});
+    expect(await invoke("knowledge__note__show",{ref:"Private"})).toMatchObject({note:{id:privateRef.id}});
+    expect(await invoke("knowledge__note__show",{ref:"MissingFixture"})).toMatchObject({error:"NOTE_NOT_FOUND"});
+    expect(await invoke("knowledge__note__show",{ref:"MissingFixture"})).toMatchObject({hint:expect.stringContaining("Already checked")});
     expect(await invoke("knowledge__note__show",{ref:publicRef.id})).toMatchObject({note:{id:publicRef.id}});
     const stored = f.hub.modules.assistantStore.calls(packet.turn);
-    expect(stored.some(c=>c.private_read)).toBe(false);
+    expect(stored.some(c=>c.private_read)).toBe(true);
     expect(stored.filter(c=>c.status==="failed").map(c=>c.error)).toEqual(["NOTE_NOT_FOUND"]);
-    expect(JSON.stringify(stored)).not.toContain("私密发现");
+    expect(stored.filter(c=>c.private_read).map(c=>c.name)).toEqual(expect.arrayContaining(["knowledge__note__search","knowledge__note__show"]));
+    expect(stored.filter(c=>c.private_read).every(c=>c.status==="succeeded")).toBe(true);
     rank.mockRestore();
     const link = "https://arxiv.org/pdf/2401.12345";
     event(id, { type:"complete", status:"done", text:"First native answer "+link }, packet.turn);

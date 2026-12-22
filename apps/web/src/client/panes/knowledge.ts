@@ -38,10 +38,10 @@ function noteImageOrigins(): ReadonlySet<string> {
 }
 
 const TYPE_LABEL: Record<string, string> = translated({ paper: "Paper", idea: "Idea", experiment: "Experiment", source: "Source", post: "Post", asset: "Asset", "ai-note": "AI", project: "Old project", task: "Old task", routine: "Old routine" });
-const EDITABLE = new Set(["paper", "source", "idea", "experiment", "post", "ai-note"]);
+const EDITABLE = new Set(["paper", "source", "idea", "experiment", "post", "ai-note", "asset"]);
 
 function editableId(note: NoteDetail["note"]): string | undefined {
-  return EDITABLE.has(note.type) && !note.path.startsWith("life/") ? note.id : undefined;
+  return EDITABLE.has(note.type) ? note.id : undefined;
 }
 
 /**
@@ -81,15 +81,15 @@ export class KnowledgePane {
   private listPane = h("div", { class: "list-pane" });
   private filterHost = h("div", { class: "list-tools", role: "search" });
   private split = h("div", { class: "split" });
+  private fileMatches = h("div", {class:"set-rows", "aria-live":"polite"});
   private results = h("div", { class: "list-scroll" });
   private detail = h("section", { class: "detail-pane", "aria-live": "polite" });
   private outlineEntries: () => RailEntry[] = () => [];
   private outline = new SideRail(this.detail, () => this.outlineEntries(), t("Article outline"), "outline");
   private query = h("input", { type: "search", name: "q", "aria-label": t("Search notes"), placeholder: t("Search notes"), autocomplete: "off" });
   private type = "";
-  private includePrivate = false;
+  private readonly includePrivate = true;
   private typeButton = h("button", { type: "button", class: "filter-btn" });
-  private privateButton = h("button", { type: "button", class: "filter-btn", "aria-pressed": "false", title: t("Show notes marked private") });
   private generation = 0;
   private searchGeneration = 0;
   private searchSignature?: string;
@@ -147,12 +147,10 @@ export class KnowledgePane {
     private navigate?: Navigate, private onReadSubject?: (id: string) => void) {
     this.listButton.addEventListener("click", () => this.setGraphMode(false));
     this.graphButton.addEventListener("click", () => this.setGraphMode(true));
-    this.filterHost.append(h("label", { class: "search-box" }, icon("search"), this.query), this.typeButton, this.privateButton);
+    this.filterHost.append(h("label", { class: "search-box" }, icon("search"), this.query), this.typeButton);
     this.graphView = new KnowledgeGraphView(this.graphHost, this.client, reference => void this.open(reference));
     this.typeButton.addEventListener("click", () => this.pickType());
-    this.privateButton.addEventListener("click", () => this.togglePrivate());
     this.query.addEventListener("input", debounce(() => {
-      if (!this.includePrivate && this.query.value.trim()) observeAction(this.query, "search", "opened");
       void this.search();
     }, 220));
     this.detail.addEventListener("click", event => {
@@ -307,9 +305,6 @@ export class KnowledgePane {
   private renderFilters(): void {
     clear(this.typeButton, icon("down"), h("span", { class: "filter-label" }, this.type ? TYPE_LABEL[this.type] ?? this.type : t("All types")));
     this.typeButton.classList.toggle("is-set", !!this.type);
-    clear(this.privateButton, icon("lock"), this.includePrivate ? t("Incl. private") : t("Private"));
-    this.privateButton.classList.toggle("is-set", this.includePrivate);
-    this.privateButton.setAttribute("aria-pressed", String(this.includePrivate));
   }
 
   private pickType(): void {
@@ -317,18 +312,6 @@ export class KnowledgePane {
       { value: "", label: t("All types"), selected: !this.type },
       ...NOTE_TYPES.map(type => ({ value: type, label: TYPE_LABEL[type] ?? type, selected: this.type === type })),
     ], value => { this.type = value; this.renderFilters(); void this.search(); });
-  }
-
-  private async togglePrivate(): Promise<void> {
-    if (!(await this.beforeLeave()) || !this.active) return;
-    this.clearWriter();
-    this.returnPoint = this.restorePoint = undefined;
-    this.includePrivate = !this.includePrivate;
-    this.renderFilters();
-    // 关闭私密时：作废所有在途请求，清空列表与正文。
-    this.generation++; this.searchGeneration++; this.searchSignature = undefined;
-    clear(this.results); this.selected = undefined; this.showPlaceholder();
-    void this.search();
   }
 
   private showPlaceholder(): void {
@@ -350,11 +333,15 @@ export class KnowledgePane {
       if (!this.active || generation !== this.searchGeneration || includePrivate !== this.includePrivate) return;
       const hits = result.hits;
       const signature = JSON.stringify([result.query, hits, includePrivate, this.type]);
+      if(this.searchSignature===signature && quiet) return;
+      clear(this.fileMatches);
+      const query=this.query.value.trim();
+      if(!this.type && query.length<=512) void this.searchFiles(query);
       if (this.searchSignature === signature) return;
       this.searchSignature = signature;
-      if (!hits.length) { clear(this.results, empty(this.query.value.trim() ? t("No matching notes.") : t("No notes yet."))); return; }
+      if (!hits.length) { clear(this.results, this.fileMatches, empty(this.query.value.trim() ? t("No matching notes.") : t("No notes yet."))); return; }
       const terms = matchTerms(result.query);
-      clear(this.results, ...hits.map(hit => this.row(hit, terms)));
+      clear(this.results, this.fileMatches, ...hits.map(hit => this.row(hit, terms)));
       markSelected(this.results, this.selected);
     } catch (error) {
       if (!quiet && this.active && generation === this.searchGeneration) {
@@ -364,17 +351,52 @@ export class KnowledgePane {
     }
   }
 
+  private fileRequest = 0;
+  private async searchFiles(query:string) {
+    const request=++this.fileRequest;
+    const live=()=>this.active && !this.graphMode && !this.type && request===this.fileRequest && this.query.value.trim()===query;
+    try{
+      const result=await this.client.deviceFiles(query?{op:"search",query}:{op:"inventory"});
+      if(!live())return;
+      if(!query)for(const device of result.devices){
+        const details=h("details",{},h("summary",{class:"set-row"},device.roots.join(", ")+" · "+t("{0} files",device.files)),
+          h("p",{},t("{0} bytes · {1} exact duplicates ({2} bytes)",device.bytes,device.duplicateFiles,device.duplicateBytes)),
+          h("small",{},device.scanned+" · "+t("{0} hashed · {1} unreadable",device.hashed,device.unreadable)));
+        for(const item of device.types)details.append(h("p",{},item.type+" · "+t("{0} files",item.files)+" · "+item.bytes+" B"));
+        if(!device.online||device.truncated||device.unreadable)details.append(h("small",{},t("Incomplete file search")));
+        this.fileMatches.append(details);
+      }
+      for(const hit of result.files){
+        const device=hit.ref.split(":")[1]!;
+        const details=h("details",{},h("summary",{class:"set-row"},hit.source+" / "+hit.name),
+          h("small",{},hit.modified+" · "+hit.bytes+" B"));
+        const text=h("p",{},hit.excerpt??"");
+        details.append(text);
+        details.addEventListener("toggle",async()=>{
+          if(!details.open || !live())return;
+          try{
+            const read=await this.client.deviceFiles({op:"read",device,key:hit.key,revision:hit.revision});
+            const file=read.files[0];
+            if(live())text.textContent=file ? (file.text??t("Metadata only"))+(file.partial?" …":"") : t("File unavailable or changed");
+          } catch {if(live())text.textContent=t("File unavailable or changed");}
+        });
+        this.fileMatches.append(details);
+      }
+      for(const c of result.coverage)if(c.state!=="ok" || c.partial)
+        this.fileMatches.append(h("small",{},c.roots.join(", ")+" · "+t("Incomplete file search")+" · "+c.scanned));
+    } catch { if(query && live())this.fileMatches.textContent=t("Incomplete file search"); }
+  }
+
   private row(hit: SearchResult["hits"][number], terms: string[]): HTMLElement {
     const id = hit.note.id ?? hit.note.path;
     const openResult = () => {
-      if (!this.includePrivate) observeAction(this.results, "open-result", "opened");
       void this.open(id);
     };
     const row = h("div", { class: "row", "data-id": id, role: "button", tabindex: "0", onclick: openResult,
       onkeydown: (event: Event) => { if ((event as KeyboardEvent).key === "Enter") openResult(); } },
       h("span", { class: "type-tag" }, TYPE_LABEL[hit.note.type] ?? hit.note.type),
       h("span", { class: "row-main" }, h("span", { class: "row-title" }, highlightedText(hit.note.title, terms)), hit.snippet && h("span", { class: "row-sub" }, highlightedText(hit.snippet, terms))));
-    const deletable = editableId(hit.note);
+    const deletable = hit.note.type==="asset"?undefined:editableId(hit.note);
     return deletable ? deletableRow(row, hit.note.title, () => void this.deleteNote(deletable)) : row;
   }
 
@@ -409,7 +431,7 @@ export class KnowledgePane {
     const kindLabel = note.note.type === "source" && fm.kind === "video" ? t("Video") : note.note.type === "source" && fm.kind === "web" ? t("Web page") : TYPE_LABEL[note.note.type] ?? note.note.type;
     const attribution = [Array.isArray(fm.authors) ? fm.authors.filter(value => typeof value === "string").join(", ") : typeof fm.author === "string" ? fm.author : "", typeof fm.year === "number" ? String(fm.year) : typeof fm.site === "string" ? fm.site : ""].filter(Boolean).join(" · ");
     const body = h("div", { class: "markdown" });
-    body.innerHTML = renderMarkdown(note.body, note.note.path.startsWith("life/") ? undefined : this.imageOrigins); // renderMarkdown 已转义全部原文，只生成受控标签
+    body.innerHTML = renderMarkdown(note.body, this.imageOrigins); // renderMarkdown 已转义全部原文，只生成受控标签
     hydrateAiEmbeds(body, this.client, { open: id => void this.open(id) });
     const ai = note.note.type === "ai-note";
     const model = ai && typeof fm.model === "string" ? fm.model : "";
@@ -448,7 +470,7 @@ export class KnowledgePane {
     const items: Array<MenuItem & { run(): void }> = [
       { value: "graph", label: t("Graph"), icon: icon("graph"), run: () => this.openGraph(id ?? note.note.path, note.note.title) },
     ];
-    if (material && this.navigate && id && !note.note.path.startsWith("life/"))
+    if (material && this.navigate && id)
       items.push({ value: "task", label: t("Create task from source"), icon: icon("plus"),
         run: () => this.navigate?.("work", "tasks", sourceTaskIntent([{ module: "knowledge", id, label: note.note.title.slice(0, 200) }])) });
     if (id && editableId(note.note)) items.push({ value: "history", label: t("My saved edits"), icon: icon("file"),

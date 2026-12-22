@@ -7,9 +7,9 @@ import { KnowledgeSearchArgs } from "./capabilities.ts";
 export const PiInputs = {
   read: z.strictObject({
     ref: z.string().min(1).max(1024),
-    view: z.enum(["document", "original", "links", "evidence"]).optional(),
+    view: z.enum(["document", "original", "links", "evidence", "file"]).optional(),
   }),
-  search: z.union([KnowledgeSearchArgs, z.strictObject({scope:z.literal("workspace"),query:z.string().max(160)})]),
+  search: z.union([KnowledgeSearchArgs, z.strictObject({scope:z.literal("files"),query:z.string().trim().min(1).max(512)}), z.strictObject({scope:z.literal("workspace"),query:z.string().max(160)})]),
   write: z.union([WritingSave.options[0].omit({ op: true }), WorkspaceSave]),
   edit: WritingSave.options[1].omit({op:true}),
   exec: z.strictObject({
