@@ -8,6 +8,7 @@
 > 1.0 前契约变更默认允许破坏性更新。遇到既有数据需要调整时，PR 提供一次性离线处理步骤。长期兼容限于 Hub 接受当前与上一正式版本的 Runtime，以及 vault 手写 frontmatter 的宽容规则。
 
 个人文件可分布在多个 Runtime。已授权的个人助手按需使用同一人的资料，保留凭据、身份与外部授权边界。参见 [ADR 0135](adr/0135-owner-files.md)、[按需读取与采用](adr/0137-device-reading-and-retention.md)和[分布式文件计划](tasks/distributed-files.md)。
+Typst 文稿和演示由设备构建，按版本保存 PDF 与可编辑源码包。见 [Typst 交付](design/typst.md)和 [ADR 0138](adr/0138-typst-delivery.md)。
 
 ## 0. 目标与非目标
 

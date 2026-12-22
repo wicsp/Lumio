@@ -5,6 +5,8 @@ const locale = new AsyncLocalStorage<Language>();
 export const withLanguage = <T>(lang: Language, action: () => T): T => locale.run(lang, action);
 
 export const en = {
+  "typst.usage": "lumio runtime typst <source-directory> <new-edition-directory> · typst.json lists main.typ, sources.md and all dependencies. Requires Typst 0.15+, zip and unzip.",
+  "typst.failed": "Could not publish the Typst edition.",
   "update.current": "Current",
   "update.downloading": "Downloading",
   "update.staged": "Staged",
@@ -644,6 +646,8 @@ ${String(p0)}${String(p1)}`,
   "Run tailscale serve status to check": "Run tailscale serve status to check",
 };
 export const zh: typeof en = {
+  "typst.usage": "lumio runtime typst <源码目录> <新版本目录>。在 typst.json 的 files 数组中列出 main.typ、sources.md 及全部依赖。需要 Typst 0.15+、zip 和 unzip。",
+  "typst.failed": "未能发布本次 Typst 交付。",
   "update.current": "已是期望版本",
   "update.downloading": "下载中",
   "update.staged": "已暂存",

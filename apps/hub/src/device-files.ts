@@ -123,6 +123,16 @@ export class DeviceFiles {
       });
     });
   }
+  // Resolve the exact sibling before deduplication, then revalidate its bytes.
+  async sibling(owner:string,device:string,source:string,name:string,revision:string,signal?:AbortSignal){
+    const target=this.sources.get(device);
+    if (!target?.content || target.inventory.owner!==owner) return;
+    const found=await this.request(target,{op:"search",query:name.split("/").at(-1)!},signal);
+    const hit=found?.hits.find(h=>h.name===name && h.source===source && h.revision===revision && h.verification==="content");
+    if (found?.state!=="ok" || !hit) return;
+    const fresh=await this.content(owner,["file",device,hit.key,revision].join(":"),signal);
+    if (fresh?.hit.name===name && fresh.hit.source===source) return fresh.bytes;
+  }
   async content(owner: string, ref: string, signal?: AbortSignal) {
     if (!FileCitation.safeParse(ref).success || !ref.startsWith("file:")) return;
     const [, device, key, revision] = ref.split(":") as [string, string, string, string];
