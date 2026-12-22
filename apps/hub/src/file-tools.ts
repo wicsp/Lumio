@@ -7,6 +7,7 @@ import { Id } from "@lumio/schema";
 import { denied } from "./revisions.ts";
 import { deviceFiles } from "./device-files.ts";
 import { containsSensitiveText } from "@lumio/foundation";
+import { typstGuide } from "./typst-delivery.ts";
 import { imageType } from "./image-hosting.ts";
 import { getDocumentProxy } from "unpdf";
 
@@ -89,6 +90,7 @@ export function fileTools(
         if (files.descriptions.size > 64) files.descriptions.delete(files.descriptions.keys().next().value!);
         return value;
       };
+      if (ref === "typst:guide") return typstGuide;
       if (ref === "files:inventory")
         return {
           devices: inventory(),
@@ -121,6 +123,7 @@ export function fileTools(
           return { ...result, description, generated_by: "vision" };
         }
         if (hit?.text?.trim()) evidence.set(ref, hit.source + " / " + hit.name);
+        if (hit?.text && hit.name.endsWith(".lumio.json")) return {...result, save_hint:"Use adopt:[this manifest ref] on a note to keep the verified PDF and source ZIP together. See read typst:guide."};
         if (hit?.partial && hit.text?.length === 12000) return { ...result, next_offset: offset + 12000 };
         if (result.files.length && !hit?.text)
           return {

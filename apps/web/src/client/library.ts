@@ -54,6 +54,7 @@ export function mountLibrary(root: HTMLElement, client: Client) {
   });
   observer.observe(root, { subtree: true, childList: true });
   observe(root, true);
+  const previews = new Set<HTMLDialogElement>();
   const download = async (event: MouseEvent) => {
     const button = (event.target as Element).closest<HTMLButtonElement>("button[data-library-file]");
     const id = button?.dataset.libraryFile;
@@ -65,11 +66,20 @@ export function mountLibrary(root: HTMLElement, client: Client) {
       const blob = await res.blob();
       if (!active) return;
       const file = res.headers.get("Content-Disposition")?.split("UTF-8''")[1];
-      const anchor = document.createElement("a");
-      anchor.download = file ? decodeURIComponent(file) : id;
-      anchor.href = URL.createObjectURL(blob);
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
+      const name = file ? decodeURIComponent(file) : id;
+      const save = () => {
+        const anchor = document.createElement("a");
+        anchor.download = name;
+        anchor.href = URL.createObjectURL(blob);
+        anchor.click();
+        setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
+      };
+      if (blob.type !== "application/pdf") return save();
+      const { previewPdf } = await import("./pdf-preview.ts");
+      if (!active) return;
+      const dialog = previewPdf(blob, name, save);
+      previews.add(dialog);
+      dialog.addEventListener("close", () => previews.delete(dialog));
     } catch (cause) {
       if (active) toast(errorText(cause));
     }
@@ -77,6 +87,7 @@ export function mountLibrary(root: HTMLElement, client: Client) {
   root.addEventListener("click", download, true);
   return () => {
     active = false;
+    for (const dialog of previews) dialog.close();
     observer.disconnect();
     visible.disconnect();
     root.removeEventListener("click", download, true);

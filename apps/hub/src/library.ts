@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { newId } from "@lumio/foundation";
 import { IMAGE_UPLOAD_MAX_BYTES, type StoredArtifact } from "@lumio/schema";
 import { RUN_LOG_MEDIA_TYPE, revisionHash, type SqliteArtifacts } from "@lumio/storage";
+import { retainTypstPair } from "./typst-delivery.ts";
 import { imageType } from "./image-hosting.ts";
 import { denied, conflict } from "./revisions.ts";
 import { deviceFiles } from "./device-files.ts";
@@ -66,6 +67,9 @@ export async function adoptFile(
   if (ref.startsWith("file:")) {
     const file = await deviceFiles(hub).content(owner, ref, signal);
     if (!file) return conflict();
+    if (file.hit.name.endsWith(".lumio.json")) {
+      return retainTypstPair(deviceFiles(hub),owner,ref,file,(name,bytes)=>retain(m.artifacts,owner,name,bytes),signal);
+    }
     name = file.hit.source + " / " + file.hit.name;
     bytes = file.bytes;
   } else if (ref.startsWith("attachment:")) {

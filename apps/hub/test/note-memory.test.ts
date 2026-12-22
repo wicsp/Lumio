@@ -1388,3 +1388,46 @@ test("echoed attribution lines coalesce on append and replacement, exact quotes 
     expect(await save("quote",quote)).toContain(quote);
   } finally {await f.close();}
 });
+
+test("Typst adoption checks both siblings before retaining the pair", async () => {
+  const { deviceFiles } = await import("../src/device-files.ts");
+  const { createHash } = await import("node:crypto");
+  const { FileHeartbeat, TypstDelivery } = await import("@lumio/schema");
+  const { adoptFile } = await import("../src/library.ts");
+  const f = await fixture([]);
+  const broker = deviceFiles(f.hub.store);
+  const device = "act_00000000000000000000000003";
+  const scanned = new Date().toISOString();
+  const sha = (bytes: Buffer|string) => createHash("sha256").update(bytes).digest("hex");
+  const pdf = Buffer.from("%PDF-1.7"), zip = Buffer.from("PK\x03\x04package");
+  const receipt = TypstDelivery.parse({format:"lumio-typst-1",edition:"V1",compiler:"typst 0.15.1",
+    entry:"main.typ",pdf:sha(pdf),zip:sha(zip),inputs:["main.typ","sources.md"].map(path=>({path,sha256:sha(path)}))});
+  const parts = [Buffer.from(JSON.stringify(receipt)),pdf,zip].map((bytes,i)=>{
+    const name="V1/V1."+["lumio.json","pdf","zip"][i];
+    return {hit:{source:"Lab",name,key:sha(name),revision:sha(bytes),modified:scanned,verification:"content",bytes:bytes.length},bytes};
+  });
+  const inventory = {owner:f.actor.id,roots:["Lab"],revision:sha("inventory"),scanned,
+    files:3,bytes:1024,hashed:3,types:[],unreadable:0,truncated:false,duplicateFiles:0,duplicateBytes:0};
+  const heartbeat = FileHeartbeat.parse({inventory,replies:[]});
+  broker.sync(device,heartbeat,true);
+  let corrupt = true;
+  const timer = setInterval(()=>{
+    const q = broker.sync(device,heartbeat,true);
+    if (!q) return;
+    const op = q.operation;
+    const part = parts.find(p=>op.op==="search" ? p.hit.name.endsWith(op.query) : p.hit.key===op.key)!;
+    const content = (corrupt && part.bytes===zip ? Buffer.from("PK\x03\x04changed") : part.bytes).toString("base64");
+    broker.sync(device,FileHeartbeat.parse({inventory,replies:[{id:q.id,state:"ok",hits:[part.hit],...(op.op==="content"&&{content})}]}),true);
+  },10);
+  try {
+    const {key,revision}=parts[0]!.hit;
+    const ref=["file",device,key,revision].join(":");
+    const adopt=()=>adoptFile(f.hub.store,f.hub.modules,f.actor.id,f.main,ref);
+    await expect(adopt()).rejects.toThrow();
+    corrupt=false;
+    const body=await adopt();
+    expect(body).toContain("[V1.pdf](lumio:art_");
+    expect(body).toContain("[V1.zip](lumio:art_");
+    expect(body).toContain(ref);
+  } finally {clearInterval(timer);await f.close();}
+});

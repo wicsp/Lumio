@@ -24,6 +24,21 @@ import { trustBuildKey } from "./trust-build-key.ts";
 import { readFile } from "node:fs/promises";
 
 export async function run(args: string[]): Promise<void> {
+  if (args[0] === "typst") {
+    if (args.length !== 3 || args[1] === "--help") {
+      console.log(msg("typst.usage"));
+      if (args[1] !== "--help") process.exitCode = 1;
+      return;
+    }
+    try {
+      const { buildTypst } = await import("./typst.ts");
+      console.log(JSON.stringify(await buildTypst(args[1]!,args[2]!)));
+    } catch (cause) {
+      console.error(msg("typst.failed"), cause instanceof Error ? cause.message.slice(0,1600) : "");
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (args[0] === "update-check" || args[0] === "trust-build-key") {
     try {
       const { values, positionals } = parseArgs({ args: args.slice(1), allowPositionals: true, options: { "state-dir": { type: "string" }, file: { type: "string" } } });

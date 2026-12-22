@@ -1,0 +1,64 @@
+import { TypstDelivery, type StoredArtifact } from "@lumio/schema";
+import { conflict } from "./revisions.ts";
+import type { DeviceFiles } from "./device-files.ts";
+
+// On-demand guide. The model decides when to consult it; no natural-language routing.
+export const typstGuide = {
+  format: "lumio-typst-1",
+  instructions: [
+    "Use an authorized general Agent job on a device with Typst 0.15+, zip, unzip and a registered file source. A workspace JS script cannot run local tools. Check existing notes and device evidence, and preserve prior deliveries.",
+    'Use an isolated source folder with main.typ, sources.md (evidence, input versions and presenter notes), and typst.json containing e.g. {"files":["main.typ","sources.md","data.csv","fonts/body.otf","fonts/OFL.txt"]}. List every dependency. Use relative paths, embedded or redistributable bundled fonts only. No remote packages or system fonts.',
+    "Ask the device Agent to run lumio runtime typst SOURCE NEW_DIRECTORY under a registered root. Use a distinct short edition directory name (letters, digits, dash or underscore), never overwrite. Review the rendered slides, counts, labels, font coverage and source claims. Return the exact *.lumio.json filename and changed scope.",
+    "After the job finishes search scope=files for that unique .lumio.json name. If still indexing, wait for a later refresh. Read its file: ref and verify edition. Use write or edit with adopt:[that one file: ref] to retain both the PDF and editable ZIP. Do not paste guessed links. A changed file or failed build does not replace a delivery. Link the saved note to the user.",
+  ],
+};
+
+export async function retainTypstPair(
+  files: DeviceFiles,
+  owner: string,
+  ref: string,
+  file: { hit: { name: string; source: string }; bytes: Buffer },
+  save: (name: string, bytes: Buffer) => Promise<StoredArtifact>,
+  signal?: AbortSignal,
+) {
+  let receipt: unknown;
+  try {
+    receipt = JSON.parse(file.bytes.toString("utf8"));
+  } catch {
+    return conflict();
+  }
+  const parsed = TypstDelivery.safeParse(receipt);
+  if (!parsed.success) return conflict();
+  const { edition, pdf, zip } = parsed.data;
+  const { name, source } = file.hit;
+  if (name.split("/").at(-1) !== edition + ".lumio.json") return conflict();
+  const stem = name.slice(0, -".lumio.json".length);
+  const device = ref.split(":")[1]!;
+  const get = async (ext: string, revision: string) => {
+    const target = stem + ext;
+    const part = await files.sibling(owner, device, source, target, revision, signal);
+    if (!part) return conflict();
+    return part;
+  };
+  // Heartbeats carry at most one reply. Never hand out half an edition.
+  const document = await get(".pdf", pdf);
+  const archive = await get(".zip", zip);
+  if (document.subarray(0, 5).toString() !== "%PDF-" || archive.subarray(0, 4).toString("hex") !== "504b0304")
+    return conflict();
+  signal?.throwIfAborted();
+  const result = await save(edition + ".pdf", document);
+  const bundle = await save(edition + ".zip", archive);
+  return (
+    "[" +
+    edition +
+    ".pdf](lumio:" +
+    result.id +
+    ") · [" +
+    edition +
+    ".zip](lumio:" +
+    bundle.id +
+    ")\n`" +
+    ref +
+    "`"
+  );
+}
