@@ -8,7 +8,7 @@ import { markdownImageAt, previewImageUrl } from "./markdown-images.ts";
  * 相对 .md 链接与 wikilink 变成工作台内的跳转（data-note），不是浏览器导航。
  * `lumio:<ID>` 链接变成资源跳转（data-resource，ADR 0051），由工作台按可见性打开。
  */
-import { idOfLumioLink } from "@lumio/schema";
+import { idOfLumioLink, type LinksResult } from "@lumio/schema";
 import { t } from "../i18n.ts";
 import { mathAt, richBlocks, type RichBlock } from "./markdown-extra.ts";
 
@@ -32,6 +32,31 @@ function markdownFileTarget(raw: string) {
   if (!path.endsWith(".md") || path.startsWith("//")) return;
   if (/^(?:\/|~\/|[A-Za-z]:[\\/]|\\\\|file:\/\/\/)/i.test(path)) return { local: true, path };
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return { local: false, path };
+}
+
+export interface NoteLinkContext { path: string; links?: LinksResult }
+
+/** Only Markdown file links are relative. Their dataset already contains the decoded path. */
+export function noteLinkTarget({ note, relative }: Readonly<Record<string, string | undefined>>, context?: NoteLinkContext): string | undefined {
+  if (!note || relative === undefined || !context) return note;
+  const { path, links } = context;
+  if (links?.note.path === path) {
+    const match = (link: LinksResult["outgoing"][number]) =>
+      link.source === "markdown" && link.target === note && !link.dangling && link.note;
+    const resolved = (links.outgoing.find(match) ?? links.ai_outgoing?.find(match))?.note;
+    if (resolved) return resolved.id ?? resolved.path;
+  }
+
+  // The document can be displayed before its links arrive, or contain unsaved edits.
+  const parts = path.split("/").slice(0, -1);
+  for (const part of note.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/");
 }
 
 /** wikilink 去掉别名与标题：[[名称#标题|别名]] → { target: 名称, label: 别名 }。 */
@@ -111,7 +136,7 @@ export function renderInline(text: string, imageOrigins?: ReadonlySet<string>): 
       if (resource) out += `<a href="#" class="resource-link" data-resource="${escapeHtml(resource)}">${escapeHtml(m[5]!)}</a>`;
       else if (external) out += `<a href="${escapeHtml(external)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(m[5]!)}</a>`;
       else if (file?.local) out += `${escapeHtml(m[5]!)} (${escapeHtml(t("Local file"))} <code>${escapeHtml(file.path)}</code>)`;
-      else if (file) out += `<a href="#" class="note-link" data-note="${escapeHtml(file.path)}">${escapeHtml(m[5]!)}</a>`;
+      else if (file) out += `<a href="#" class="note-link" data-note="${escapeHtml(file.path)}" data-relative>${escapeHtml(m[5]!)}</a>`;
       else out += escapeHtml(m[5]!);
     } else if (m[9] !== undefined) out += `<em>${renderInline(m[9], imageOrigins)}</em>`;
     else out += `<strong>${renderInline(m[7]!, imageOrigins)}</strong>`;

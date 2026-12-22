@@ -11,7 +11,7 @@ import type { KnowledgeReferencesResult, KnowledgeContext } from "@lumio/schema"
 import { h, clear, confirmDialog, highlightedText } from "./dom.ts";
 import { matchTerms, matchRanges } from "./note-matches.ts";
 import { t } from "./i18n.ts";
-import { renderMarkdown, renderInline, renderMath, renderRichBlock } from "./utils/markdown.ts";
+import { noteLinkTarget, type NoteLinkContext, renderMarkdown, renderInline, renderMath, renderRichBlock } from "./utils/markdown.ts";
 import { richBlocks, inlineMath, escapedAt } from "./utils/markdown-extra.ts";
 import { footnotes, referenceTrigger, insertReference, protectedText } from "./note-text.ts";
 import { chineseQuoteInput, chineseQuoteChange } from "./note-input.ts";
@@ -29,6 +29,7 @@ interface Options {
     context: (position: number) => void;
     references?: (query: string, position: number) => Promise<KnowledgeReferencesResult>;
     referenceContext?: (position: number) => KnowledgeContext;
+    linkContext?: () => NoteLinkContext | undefined;
     open: (reference: string) => void;
     save?: () => void;
     /** Called (debounced) after the text changes so an outline can rebuild. */
@@ -227,7 +228,7 @@ export class NoteEditor {
             if (selected(from, to) || model.definitions.some(def => from >= def.from && from < def.to)) return;
             add(from, to, Decoration.replace({ block, widget: new RichPreview(html, block, label, event => {
                 const target = (event.target as Element).closest<HTMLElement>("[data-note]");
-                if (target) this.openReference(target.dataset.note!);
+                if (target) this.openReference(target);
                 else this.focus(from);
             }, anchor => this.showLink(anchor.outerHTML, from, anchor, true)) }));
             previews.push({ from, to });
@@ -288,7 +289,7 @@ export class NoteEditor {
             const html = renderInline(m[0]);
             add(from, from + m[0].length, Decoration.replace({ widget: new InlineWidget(html, (view, event) => {
                 const target = (event.target as Element).closest<HTMLElement>("[data-note]");
-                if (target) { this.hideCard(); this.openReference(target.dataset.note!); }
+                if (target) { this.hideCard(); this.openReference(target); }
                 else { view.dispatch({ selection: { anchor: from + 2 } }); view.focus(); }
             }, "note-inline-link", anchor => { if (anchor.querySelector("[data-note]")) this.showLink(html, from, anchor, true); }) }));
         }
@@ -307,7 +308,7 @@ export class NoteEditor {
         const def = footnotes(this.value).definitions.find(d => d.label === label);
         const content = h("div", {}); content.innerHTML = def ? renderMarkdown(def.text) : "";
         const links = content.querySelectorAll<HTMLElement>("[data-note]");
-        if (links.length === 1) { this.hideCard(); this.openReference(links[0]!.dataset.note!); }
+        if (links.length === 1) { this.hideCard(); this.openReference(links[0]!); }
         else this.showReference(label, anchor);
     }
     private showReference(label: string, anchor?: HTMLElement): void {
@@ -337,11 +338,14 @@ export class NoteEditor {
         this.card.style.left=`${Math.max(12,Math.min(rect.left,window.innerWidth-this.card.offsetWidth-12))}px`;
         this.card.style.top=`${Math.max(12,rect.bottom+8+this.card.offsetHeight>window.innerHeight-12?rect.top-this.card.offsetHeight-8:rect.bottom+8)}px`;
     }
-    private openReference(reference: string): void { this.options.open(this.targets.get(reference) ?? reference); }
+    private openReference(link: HTMLElement): void {
+        const reference = this.targets.get(link.dataset.note!) ?? noteLinkTarget(link.dataset, this.options.linkContext?.());
+        if (reference) this.options.open(reference);
+    }
     private bindLinks(el: HTMLElement): void { el.addEventListener("click", event => { const link = (event.target as Element).closest<HTMLElement>("[data-note]"); if (link) {
         event.preventDefault();
         event.stopPropagation();
-        this.openReference(link.dataset.note!);
+        this.openReference(link);
     } }); }
     private renderReferences(): void {
         const model = footnotes(this.value), labels = [...new Set(model.references.map(r => r.label))];

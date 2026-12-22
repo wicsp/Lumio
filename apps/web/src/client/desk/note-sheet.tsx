@@ -7,7 +7,7 @@ import { errorText, isConflict, type Session } from "../api.ts";
 import { revealQuote } from "./paper-context.ts";
 import { PaperSave } from "./paper-save.ts";
 import { t } from "../i18n.ts";
-import { renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
+import { noteLinkTarget, renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
 import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fuzzy-selection.ts";
 import { NoteBody } from "./note-body.tsx";
 import { useResource } from "./resources.ts";
@@ -93,6 +93,7 @@ export function NoteSheet({
   const vpTimer = useRef<number | undefined>(undefined);
 
   const display = doc.data?.document ?? note.data;
+  const linkContext = display && { path: display.note.path, links: links.data };
   const currentTitle = titleDraft || display?.note.title || id;
 
   useEffect(() => {
@@ -359,6 +360,7 @@ export function NoteSheet({
                           onChange={(next, composing) => {
                             paper.current?.change(titleDraft, next, composing);
                           }}
+                          linkContext={linkContext!}
                           open={ref => onPullRef({ kind: "note", id: ref }, currentTitle)}
                           save={() => void paper.current?.flush()}
                         />
@@ -402,10 +404,11 @@ export function NoteSheet({
                       onTouchEnd={captureFuzzySelection}
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body) }}
                       onClick={event => {
-                        const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
-                        if (!targetNote) return;
+                        const link = (event.target as Element).closest<HTMLElement>("[data-note]");
+                        if (!link) return;
                         event.preventDefault();
-                        onPullRef({ kind: "note", id: targetNote }, currentTitle);
+                        const targetNote = noteLinkTarget(link.dataset, linkContext);
+                        if (targetNote) onPullRef({ kind: "note", id: targetNote }, currentTitle);
                       }}
                     />
                   ) : editable ? (

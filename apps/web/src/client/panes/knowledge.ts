@@ -25,7 +25,7 @@ import { append, clear, debounce, empty, failure, h, icon, loading, onDetailInpu
 import { noteGraph } from "../graph/data.ts";
 import { relationGraph } from "../graph/view.ts";
 import { listKeys, markSelected } from "../list-keys.ts";
-import { renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
+import { noteLinkTarget, type NoteLinkContext, renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
 import { t, translated } from "../i18n.ts";
 import { renderedOutline } from "../article-outline.ts";
 import { SideRail, type RailEntry } from "../side-rail.ts";
@@ -96,7 +96,7 @@ export class KnowledgePane {
   private detailReading?: symbol;
   private detailRefreshPending = false;
   private active = true;
-  private currentPath = "";
+  private linkContext?: NoteLinkContext;
   private selected?: string;
   private returnPoint?: { id: string; position: number };
   private restorePoint?: { id: string; position: number };
@@ -155,7 +155,11 @@ export class KnowledgePane {
     }, 220));
     this.detail.addEventListener("click", event => {
       const link = (event.target as Element).closest<HTMLElement>("[data-note]");
-      if (link) { event.preventDefault(); void this.open(this.resolveReference(link.dataset.note!)); }
+      if (link) {
+        event.preventDefault();
+        const target = noteLinkTarget(link.dataset, this.linkContext);
+        if (target) void this.open(target);
+      }
     });
     root.append(
       h("header", { class: "bar" }, h("h1", { class: "bar-title" }, t("Knowledge")),
@@ -416,15 +420,10 @@ export class KnowledgePane {
     }
   }
 
-  private resolveReference(reference: string): string {
-    if (!reference.endsWith(".md") || !reference.includes("/")) return reference;
-    try { const base = new URL(this.currentPath, "https://vault.invalid/"); return decodeURIComponent(new URL(reference, base).pathname.slice(1)); } catch { return reference; }
-  }
-
   private render(note: NoteDetail, links: LinksResult | undefined, doc?: KnowledgeDocument, quiet = false): void {
     this.displayed = note;
     this.focusChanged?.();
-    this.currentPath = note.note.path;
+    this.linkContext = { path: note.note.path, links };
     const fm = note.frontmatter;
     const material = note.note.type === "paper" || note.note.type === "source";
     const sourceUrl = typeof fm.url === "string" ? safeExternalUrl(fm.url) : undefined;
@@ -716,7 +715,7 @@ export class KnowledgePane {
       this.editor=new NoteEditor({value:saver.body, imageOrigins:this.imageOrigins, imageUpload:{
         settings:()=>this.client.imageHostingSettings(), queue: session.images,
       },change:(text,position,composing)=>{this.saver!.change(title.value,text);clearTimeout(this.saveTimer);if(!composing&&!this.saver!.error)this.saveTimer=setTimeout(()=>void this.saver?.save(),800);this.recommend(writingContext(title.value,text,position));},context:()=>this.recommend(context()),
-        referenceContext:position=>writingContext(title.value,this.editor!.value,position),references:(query,position)=>this.client.noteReferences({source_id:note.note.id!,query,context:writingContext(title.value,this.editor!.value,position)}),open:ref=>void this.followReference(this.resolveReference(ref)),embed:(id,label,edit)=>aiNoteCard(this.client,id,label,{open:target=>void this.open(target),edit}),save:()=>{clearTimeout(this.saveTimer);if(!this.saver?.error)void this.saver?.save();},outlineChanged:()=>this.outline.refresh()});
+        referenceContext:position=>writingContext(title.value,this.editor!.value,position),references:(query,position)=>this.client.noteReferences({source_id:note.note.id!,query,context:writingContext(title.value,this.editor!.value,position)}),linkContext:()=>this.linkContext,open:ref=>void this.followReference(ref),embed:(id,label,edit)=>aiNoteCard(this.client,id,label,{open:target=>void this.open(target),edit}),save:()=>{clearTimeout(this.saveTimer);if(!this.saver?.error)void this.saver?.save();},outlineChanged:()=>this.outline.refresh()});
       const titleChanged = (composing: boolean) => {
         if (!composing && /[\r\n]/.test(title.value)) title.value = title.value.replace(/[\r\n]+/g, " ");
         fitTitle();
@@ -813,6 +812,7 @@ export class KnowledgePane {
   }
   private async refreshLinks(saver:NoteSave):Promise<void>{
     try{const links=await this.client.links(saver.base.document.note.id!);if(this.saver!==saver)return;
+      this.linkContext = { path: saver.base.document.note.path, links };
       const footer=this.detail.querySelector<HTMLElement>(".backlinks");
       if(footer)clear(footer, ...linkSections(links));
     }catch{/* A saved document remains saved if the derived links cannot refresh. */}
