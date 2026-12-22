@@ -14,6 +14,12 @@ const task = (turn: WorkTask["turn"], outcome: WorkTask["outcome"] = "open"): Wo
 const valid = (request: WorkCommandRequest) => expect(WorkCommandRequest.parse(request)).toEqual(request);
 
 describe("turn groups (ADR 0032)", () => {
+  test("ordinary deliveries stay resumable without an acceptance action", () => {
+    const delivered = task({ holder:"nobody", reason:"idle", since:at, job:JOB, round:1 });
+    expect(turnGroup(delivered)).toBe("idle");
+    expect(turnText(delivered)).toBe("Delivered · ready to continue");
+    expect(turnActions(delivered)).not.toContain("done");
+  });
   test("every holder and reason lands in exactly one group", () => {
     expect(turnGroup(task({ holder: "human", reason: "review", since: at, round: 1, job: JOB }))).toBe("needs");
     expect(turnGroup(task({ holder: "human", reason: "answer", since: at }))).toBe("needs");

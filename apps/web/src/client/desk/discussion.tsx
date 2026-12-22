@@ -154,6 +154,7 @@ function Timeline({
   const initial = useRef(page);
   const [error, fail] = useState<unknown>();
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState<string>();
   const pane = useRef<HTMLDivElement>(null);
   const latest = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
@@ -329,6 +330,19 @@ function Timeline({
           ↳ {parent?.question.content.slice(0, 64) ?? t("Earlier question")}
         </button>
         <div className="pd-disc-answer"><Markdown text={entry.content} /></div>
+        {entry.typst === "pending" ? (
+          <button className="btn btn-small" disabled={!!saving} onClick={async () => {
+            setSaving(entry.job);
+            try {
+              await session.client.publishTypst(entry.job);
+              await load();
+            } catch (e) { fail(e); } finally { setSaving(undefined); }
+          }}>{saving === entry.job ? t("Saving…") : t("Save PDF and source")}</button>
+        ) : entry.typst && <div className="pd-disc-answer">
+          <button className="btn btn-small" data-library-file={entry.typst.pdf}>{t("Preview PDF")}</button>{" "}
+          <button className="btn btn-small" data-note={entry.typst.note}>{t("Open delivery note")}</button>{" "}
+          <button className="btn btn-small" data-library-file={entry.typst.zip}>{t("Download source")}</button>
+        </div>}
         <button className="pd-disc-reply" onClick={() => p.reply({
           label: parent?.question.content ?? t("Earlier question"),
           target: {request_id: entry.request_id, role: "user"},

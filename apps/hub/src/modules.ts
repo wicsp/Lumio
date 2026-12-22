@@ -40,6 +40,7 @@ import { stageDispatchOptions, validateTarget } from "./targets.ts";
 import { Notifications } from "./notifications.ts";
 import { Notices } from "./notices.ts";
 import { Explorations, Watchdog } from "./workbench-background.ts";
+import { TypstPublications } from "./typst-publications.ts";
 import { WorkCommands } from "./work-commands.ts";
 import { text as msg } from "./messages.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -112,6 +113,7 @@ export class BusinessModules {
   readonly workCommands: WorkCommands;
   readonly recovery:MainRecovery;
   readonly delivery:AssistantDelivery;
+  readonly publications: TypstPublications;
   readonly assistantWork: AssistantWork;
   readonly projectOperations: ProjectOperations;
   readonly hubGitDelivery: HubGitDelivery;
@@ -301,6 +303,7 @@ export class BusinessModules {
       () => this.work.projects().map(project => project.title), now);
     this.native=new NativeAssistant(this.ai.store,this,store,config,{ fetch: options.quotaFetch, now });
     this.recovery=new MainRecovery(store,this,now,options.authorize??authorize);
+    this.publications = new TypstPublications(store, this, config, options.authorize ?? authorize, now);
     this.delivery=new AssistantDelivery(store,this,()=> {
       const model=options.assistantModel ?? (config.assistantModel ? configuredModel(config.assistantModel) : undefined);
       return model && { model, settings:{ model:config.assistantModel?.model ?? "default" } };

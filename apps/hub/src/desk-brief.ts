@@ -56,7 +56,7 @@ export function buildHeuristicBrief(
   now = new Date().toISOString(),
 ): DeskBrief {
   const { project, tasks: scopedTasks, jobs, papers } = scopeDeskBrief(deskId, inputs);
-  const open = scopedTasks.filter(t => t.outcome === "open");
+  const open = scopedTasks.filter(t => t.outcome === "open" && t.turn.reason !== "idle");
   const needs = open.filter(t => t.turn.holder === "human" && (t.turn.reason === "answer" || t.turn.reason === "review" || t.turn.reason === "failed"));
   const blocked = open.filter(t => Boolean(t.blocked_by?.length));
   const ready = open.filter(t => !t.blocked_by?.length && !needs.includes(t));

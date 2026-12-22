@@ -105,7 +105,7 @@ test("Hub manages Work without a Knowledge directory, uses explicit dispatch and
   expect((await request("/v1/runtime/results", result, runtime)).status).toBe(200);
   expect((await request("/v1/runtime/results", result, runtime)).status).toBe(200);
   const detail = WorkTaskDetail.parse(await (await request(`/v2/work/tasks/${created.task.id}`)).json());
-  expect(detail.task.outcome).toBe("open"); expect(detail.task.turn.holder).toBe("human");
+  expect(detail.task.outcome).toBe("open"); expect(detail.task.turn).toMatchObject({holder:"nobody",reason:"idle"});
   expect(detail.comments).toHaveLength(1); expect(detail.executions[0]!.applied).toBe(true);
   expect(Job.parse(first.job).spec.protocol_version).toBe(2);
   await hub.stop();

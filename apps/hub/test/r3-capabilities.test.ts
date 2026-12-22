@@ -269,7 +269,13 @@ for (const status of ["waiting_for_human", "done", "failed", "unknown"] as const
   expect(await client().workAttention()).toEqual([]);
   await finish(job, status);
   const attention = WorkAttention.array().parse(await client().workAttention());
-  expect(attention).toHaveLength(1); expect(attention[0]?.kind).toBe(status === "waiting_for_human" ? "question" : status === "done" ? "review" : "failed");
+  if (status === "done") {
+    expect(attention).toEqual([]);
+    expect(hub.modules.work.task(created.id)).toMatchObject({outcome:"open",turn:{holder:"nobody",reason:"idle"}});
+    await dispatch(created.id);
+    return;
+  }
+  expect(attention).toHaveLength(1); expect(attention[0]?.kind).toBe(status === "waiting_for_human" ? "question" : "failed");
   expect(attention[0]?.summary?.length).toBe(500); expect(attention[0]?.agent).toBe("pi@server");
   if (status === "waiting_for_human") expect(attention[0]?.question).toBe("Which synthetic input?");
   const identity = hub.store.authenticate(`Bearer ${agent}`)!;
@@ -282,7 +288,7 @@ for (const status of ["done", "cancelled", "paused"] as const) test(`attention d
   await command(status === "paused" ? "work.task.hand" : "work.task.finish", { task: current.id, expected_revision: current.revision, ...(status === "paused" ? { to: "nobody" } : { outcome: status }) });
   expect(await client().workAttention()).toEqual([]);
 });
-test("hand to human clears attention and records the change; later rounds still require review", async () => {
+test("hand to human clears attention and records the change; later successful rounds stay open", async () => {
   const created = await task(), job = await dispatch(created.id); await finish(job, "failed");
   const prior = hub.modules.work.task(created.id);
   await command("work.task.hand", { task: created.id, expected_revision: prior.revision, to: "human" }); expect(await client().workAttention()).toEqual([]);
@@ -292,7 +298,7 @@ test("hand to human clears attention and records the change; later rounds still 
   hub = await startHub({ ...readConfig({ HOME: temp, LUMIO_STATE_DIR: join(temp, "state") }), localRuntime: "server", port: 0 }, { log() {} });
   expect(await client().workAttention()).toEqual([]);
   expect(hub.modules.work.task(created.id).created_by).toBe(hub.store.authenticate(`Bearer ${human}`)!.actor.id);
-  const next = await dispatch(created.id); await finish(next, "done"); expect((await client().workAttention())[0]?.round).toBe(2);
+  const next = await dispatch(created.id); await finish(next, "done"); expect(await client().workAttention()).toEqual([]); expect(hub.modules.work.task(created.id).turn.round).toBe(2);
 });
 test("answer and continue commits once; failure rolls back the comment, job, execution and receipt", async () => {
   const created = await task();
@@ -387,7 +393,7 @@ test("CLI attention, answer-and-continue and hand expose contract JSON", async (
   const created = await task();
   const job = Job.parse(await cli(["task", "continue", created.id, "--to", "pi@server", "--comment", "Synthetic CLI answer", "--json", "--request-id", "synthetic-cli-continue"]));
   expect(hub.modules.work.detail(created.id).comments[0]?.body).toBe("Synthetic CLI answer");
-  await finish(job, "done"); expect(WorkAttention.array().parse(await cli(["attention", "--json"]))).toHaveLength(1);
+  await finish(job, "done"); expect(WorkAttention.array().parse(await cli(["attention", "--json"]))).toHaveLength(0);
   WorkCommandResult.parse(await cli(["task", "hand", created.id, "--to", "human", "--json"]));
   expect(await cli(["attention", "--json"])).toEqual([]);
 });
@@ -642,7 +648,7 @@ test("plan approval stores the approved plan without starting a round and keeps 
 
 test("attention membership comes only from turn even when the latest execution suggests review", async () => {
   const created = await task(), job = await dispatch(created.id); await finish(job, "done");
-  expect(await client().workAttention()).toHaveLength(1);
+  expect(await client().workAttention()).toEqual([]);
   await command("work.task.hand", { task: created.id, expected_revision: hub.modules.work.task(created.id).revision, to: "external", note: "Synthetic external wait" });
   expect(await client().workAttention()).toEqual([]);
   expect(hub.modules.work.detail(created.id).executions.at(-1)!.applied).toBe(true);
@@ -1082,4 +1088,88 @@ test("Pi foreground rolls back a failed dispatch and never retries after attempt
   expect(attempts).toBe(2);
   expect(chat.turn.status).toBe("failed");
   expect(hub.modules.workStore.tasks()).toHaveLength(0);
+});
+
+
+test("Typst handoff saves a verified pair once, survives retry and leaves the task open", async () => {
+  const { deviceFiles } = await import("../src/device-files.ts");
+  const { createHash } = await import("node:crypto");
+  const { FileHeartbeat, TypstDelivery } = await import("@lumio/schema");
+  const conversation = await piForeground();
+  const owner = hub.store.authenticate("Bearer "+human)!.actor.id;
+  const device = hub.store.authenticate("Bearer "+runtime)!.actor.id;
+  const broker = deviceFiles(hub.store);
+  model = {async complete() { return {content:"", tool_calls:[handoff()]}; }};
+  const chat = await client().assistantChat({conversation,request_id:requestId(),message:"Build fixture presentation"});
+  const id = (hub.modules.assistantStore.calls(chat.turn.id)[0]!.result as {job:string}).job;
+  const job = await client().job(id);
+  const scanned = new Date().toISOString();
+  const sha = (bytes: Buffer|string) => createHash("sha256").update(bytes).digest("hex");
+  const pdf = Buffer.from("%PDF-1.7"), zip = Buffer.from("PK\x03\x04package");
+  const receipt = TypstDelivery.parse({format:"lumio-typst-1",edition:"V1",compiler:"typst 0.15.1",
+    entry:"main.typ",pdf:sha(pdf),zip:sha(zip),inputs:["main.typ","sources.md"].map(path=>({path,sha256:sha(path)}))});
+  const parts = [Buffer.from(JSON.stringify(receipt)),pdf,zip].map((bytes,i)=>{
+    const name="V1/V1."+["lumio.json","pdf","zip"][i];
+    return {hit:{source:"Lab",name,key:sha(name),revision:sha(bytes),modified:scanned,verification:"content",bytes:bytes.length},bytes};
+  });
+  const inventory = {owner,roots:["Lab"],revision:sha("inventory"),scanned,
+    files:3,bytes:1024,hashed:3,types:[],unreadable:0,truncated:false,duplicateFiles:0,duplicateBytes:0};
+  const heartbeat = FileHeartbeat.parse({inventory,replies:[]});
+  broker.sync(device,heartbeat,true);
+  let corrupt = true;
+  const timer = setInterval(()=>{
+    const q = broker.sync(device,heartbeat,true);
+    if (!q) return;
+    const op = q.operation;
+    const part = parts.find(p=>op.op==="search" ? p.hit.name.endsWith(op.query) : p.hit.key===op.key)!;
+    const content = (corrupt && part.bytes===zip ? Buffer.from("PK\x03\x04changed") : part.bytes).toString("base64");
+    broker.sync(device,FileHeartbeat.parse({inventory,replies:[{id:q.id,state:"ok",hits:[part.hit],...(op.op==="content"&&{content})}]}),true);
+  },10);
+  try {
+    const { TypstPublished } = await import("@lumio/schema");
+    await api("/v1/runtime/ack", { accepted: [id] }, runtime);
+    const result = await api("/v1/runtime/results", { job:id, lease:job.spec.lease, status:"done",
+      finished:new Date().toISOString(),report:"| \`V1.lumio.json\` |" }, runtime);
+    expect(result.status).toBe(200);
+    expect(hub.modules.publications.state(owner,id)).toBe("pending");
+    expect((await api("/v2/assistant/typst",{job:id},agent)).status).toBe(403);
+    await expect(hub.modules.publications.save(owner,id)).rejects.toThrow();
+    expect(hub.modules.publications.state(owner,id)).toBe("pending");
+    corrupt=false;
+    hub.store.db.query("UPDATE assistant_findings SET due=0 WHERE job=?").run(id);
+    await hub.modules.delivery.drain();
+    const state = TypstPublished.parse(hub.modules.publications.state(owner,id));
+    const page = await checked("/v2/assistant/discussion", DiscussionPage,{conversation});
+    expect(page.utterances?.[0]?.typst).toEqual(state);
+    expect(await checked("/v2/assistant/typst",TypstPublished,{job:id})).toEqual(state);
+    const doc = await import("@lumio/storage").then(m=>m.readKnowledgeDocument(config.vault!,state.note,{stateDir:config.stateDir}));
+    expect(doc.document.body).toContain("lumio:"+state.pdf);
+    expect(doc.document.body).toContain("lumio:"+state.zip);
+    expect(await client().workAttention()).toEqual([]);
+
+    const task = job.spec.source!.task!;
+    const revision = await dispatch(task, {comment:"Make a second edition"});
+    for (const part of parts) {
+      part.hit.name = part.hit.name.replaceAll("V1","V2");
+      part.hit.key = sha(part.hit.name);
+    }
+    parts[0]!.bytes = Buffer.from(JSON.stringify({...receipt,edition:"V2"}));
+    parts[0]!.hit.revision = sha(parts[0]!.bytes);
+    await api("/v1/runtime/ack", { accepted: [revision.spec.id] }, runtime);
+    await api("/v1/runtime/results", {job:revision.spec.id, lease:revision.spec.lease, status:"done",
+      finished:new Date().toISOString(), report:"V2.lumio.json"},runtime);
+    await hub.modules.delivery.drain();
+    const updated = await hub.modules.publications.save(owner,revision.spec.id);
+    expect(updated.note).toBe(state.note);
+    const second = await import("@lumio/storage").then(m=>m.readKnowledgeDocument(config.vault!,state.note,{stateDir:config.stateDir}));
+    expect(second.document.body).toContain("V2.pdf");
+    expect(second.document.body).toContain("V1.pdf");
+  } finally { clearInterval(timer); }
+});
+
+test("Typst record requires a single complete manifest filename", async () => {
+  const {manifestName} = await import("../src/typst-publications.ts");
+  expect(manifestName("A.lumio.json B.lumio.json")).toBeUndefined();
+  expect(manifestName("A.lumio.json.old")).toBeUndefined();
+  expect(manifestName("V-2.lumio.json")).toBe("V-2.lumio.json");
 });

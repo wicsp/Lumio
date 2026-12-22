@@ -21,6 +21,8 @@ export function nextTurn(action: TurnAction, at: string, task?: WorkTask, planne
     case "plan": return { turn: Turn.parse(action.turn) };
     case "result": {
       if (action.status === "done" && task?.plan && plannedDelivery) return { turn: plannedDelivery(task, action, at) };
+      if (action.status === "done" && !task?.plan)
+        return { turn: Turn.parse({ holder: "nobody", reason: "idle", since: at, round: action.round, job: action.job }) };
       const reason = action.status === "waiting_for_human" ? "answer" : action.status === "done" ? "review" : action.status === "cancelled" ? "todo" : "failed";
       return { turn: Turn.parse({ holder: "human", reason, since: at, round: action.round, job: action.job, stage: task?.plan?.stage }) };
     }

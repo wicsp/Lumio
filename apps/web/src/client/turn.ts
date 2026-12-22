@@ -7,14 +7,14 @@ import { statusIcon } from "./dom.ts";
 import { t, translated } from "./i18n.ts";
 import { newRequestId } from "./commands.ts";
 
-export type TurnGroup = "needs" | "todo" | "blocked" | "agents" | "external" | "hold" | "done" | "cancelled";
-export const TURN_GROUPS: readonly TurnGroup[] = ["needs", "todo", "blocked", "agents", "external", "hold", "done", "cancelled"];
+export type TurnGroup = "needs" | "todo" | "blocked" | "agents" | "external" | "idle" | "hold" | "done" | "cancelled";
+export const TURN_GROUPS: readonly TurnGroup[] = ["needs", "todo", "blocked", "agents", "external", "idle", "hold", "done", "cancelled"];
 
 export const TURN_GROUP_LABELS: Record<TurnGroup, string> = translated({
-  needs: "Needs you", todo: "Your to-dos", blocked: "Waiting on prerequisites", agents: "Agents working", external: "Waiting on others", hold: "On hold", done: "Done", cancelled: "Cancelled",
+  needs: "Needs you", todo: "Your to-dos", blocked: "Waiting on prerequisites", agents: "Agents working", external: "Waiting on others", idle: "Recent results", hold: "On hold", done: "Done", cancelled: "Cancelled",
 });
 const REASON_LABELS: Record<string, string> = translated({
-  todo: "To do", answer: "Answer the question", review: "Ready for review", failed: "Run failed", working: "Working", waiting: "Waiting", on_hold: "On hold",
+  idle: "Delivered · ready to continue", todo: "To do", answer: "Answer the question", review: "Ready for review", failed: "Run failed", working: "Working", waiting: "Waiting", on_hold: "On hold",
 });
 
 export const needsYou = (task: WorkTask) => task.outcome === "open" && task.turn.holder === "human" && (RESPONSE_REASONS as readonly string[]).includes(task.turn.reason);
@@ -32,6 +32,7 @@ export function turnGroup(task: WorkTask): TurnGroup {
   if (task.outcome !== "open") return task.outcome;
   if (task.turn.holder === "human") return isBlocked(task) ? "blocked" : needsYou(task) ? "needs" : "todo";
   if (task.turn.holder === "external") return "external";
+  if (task.turn.reason === "idle") return "idle";
   if (task.turn.holder === "nobody") return "hold";
   return "agents";
 }
@@ -40,14 +41,14 @@ export function groupTasksByTurn(tasks: readonly WorkTask[], classify = turnGrou
   return TURN_GROUPS.map(group => {
     const list = tasks.filter(task => classify(task) === group);
     // 完成时会更新 turn.since，之后编辑任务只会更新 updated。
-    if (group === "done") list.sort((a, b) => Date.parse(b.turn.since) - Date.parse(a.turn.since));
+    if (group === "done" || group === "idle") list.sort((a, b) => Date.parse(b.turn.since) - Date.parse(a.turn.since));
     return [group, list] as const;
   }).filter(([, list]) => list.length);
 }
 
 /** 组 → 图标样式（复用状态图标的形状）。 */
 export function turnIcon(group: TurnGroup): SVGSVGElement {
-  return statusIcon({ needs: "needs", todo: "todo", blocked: "blocked", agents: "active", external: "waiting", hold: "paused", done: "done", cancelled: "cancelled" }[group]);
+  return statusIcon({ needs: "needs", todo: "todo", blocked: "blocked", agents: "active", external: "waiting", idle: "done", hold: "paused", done: "done", cancelled: "cancelled" }[group]);
 }
 
 /** 一句话说明现在轮到谁，例如「轮到你 · 验收」「codex@mac 正在执行（第 3 轮）」。 */
@@ -57,6 +58,7 @@ export function turnText(task: WorkTask): string {
   if (task.outcome === "cancelled") return t("Cancelled");
   if (turn.holder === "human") return t("Your turn · {0}", REASON_LABELS[turn.reason] ?? turn.reason);
   if (turn.holder === "external") return turn.note ? t("Waiting on others: {0}", turn.note) : t("Waiting on others");
+  if (turn.reason === "idle") return t("Delivered · ready to continue");
   if (turn.holder === "nobody") return t("On hold");
   if (turn.parallel) return t("{0} agents are working in parallel: {1}", turn.parallel.length, turn.parallel.map(branch => branch.agent).join(t(", ")));
   return turn.round ? t("{0} is working (round {1})", turn.holder, turn.round) : t("{0} is working", turn.holder);
@@ -85,8 +87,9 @@ export function turnActions(task: WorkTask): TurnAction[] {
   const actions: TurnAction[] = [];
   if (!(task.turn.holder === "human" && task.turn.reason === "todo")) actions.push("mine");
   if (task.turn.holder !== "external") actions.push("external");
-  if (task.turn.holder !== "nobody") actions.push("hold");
-  actions.push("done", "cancel");
+  if (task.turn.reason !== "on_hold") actions.push("hold");
+  if (task.turn.reason !== "idle") actions.push("done");
+  actions.push("cancel");
   return actions;
 }
 export const TURN_ACTION_LABELS: Record<TurnAction, string> = translated({

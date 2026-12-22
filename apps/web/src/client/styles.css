@@ -2146,6 +2146,7 @@ button.device-file-link::after { content: " ↗"; font-size: .8em; }
 .device-file-text { font: 14px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 dialog.pdf-preview { width: min(1120px, 96vw); max-width: 96vw; }
+.pdf-preview canvas:fullscreen { object-fit: contain; background: #000; }
 .pdf-preview canvas { display: block; width: 100%; height: auto; }
 .pdf-preview .pdf-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .pdf-preview .pdf-tools input { width: min(220px,100%); margin-inline-start: auto; }

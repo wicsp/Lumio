@@ -93,7 +93,7 @@ test("Work operates without Knowledge, keeps owner separate from dispatch, snaps
     result: { job: run.job, lease: "synthetic-lease-0000", status: "done", finished: timestamp, report: "合成汇报" } });
   f.service.applyResult(result); f.service.applyResult(result);
   expect(f.service.detail(task.id).comments).toHaveLength(1);
-  expect(f.service.task(task.id)).toMatchObject({ outcome: "open", turn: { holder: "human", reason: "review" }, description: "第二版要求" });
+  expect(f.service.task(task.id)).toMatchObject({ outcome: "open", turn: { holder: "nobody", reason: "idle" }, description: "第二版要求" });
 });
 
 test("revision conflicts preserve descriptions; null clears optional fields and requests are actor-scoped", () => {
@@ -129,8 +129,8 @@ test("paused and cancelled tasks request cancellation; blocked statuses never di
   expect(f.store.data).toEqual(before);
 });
 
-for (const [status, reason] of [["done", "review"], ["waiting_for_human", "answer"], ["failed", "failed"], ["unknown", "failed"], ["cancelled", "todo"]] as const) {
-  test(`round ${status} hands to human ${reason} exactly once with an append-only event`, () => {
+for (const [status, reason] of [["done", "idle"], ["waiting_for_human", "answer"], ["failed", "failed"], ["unknown", "failed"], ["cancelled", "todo"]] as const) {
+  test(`round ${status} transitions to ${reason} exactly once with an append-only event`, () => {
     const f = fixture(), task = f.create("Synthetic task");
     const started = f.command("work.task.dispatch", { task: task.id, to: "pi@server" });
     if (started.kind !== "job") throw new Error("job expected");
@@ -139,7 +139,7 @@ for (const [status, reason] of [["done", "review"], ["waiting_for_human", "answe
     const result = f.result(started.job, status);
     f.service.applyResult(result);
     const detail = f.service.detail(task.id);
-    expect(detail.task).toMatchObject({ outcome: "open", turn: { holder: "human", reason, round: 1, job: result.spec.id } });
+    expect(detail.task).toMatchObject({ outcome: "open", turn: { holder: reason === "idle" ? "nobody" : "human", reason, round: 1, job: result.spec.id } });
     expect(detail.turns).toHaveLength(3);
     expect(detail.turns[1]!.to).toEqual(detail.turns[2]!.from);
     expect(detail.turns[2]!.by).toBe(owner);
@@ -606,4 +606,18 @@ test("a project default validates the template and can be cleared explicitly or 
   expect(f.service.project(project)).toMatchObject({ revision: 4 });
   expect(f.service.project(project).default_plan).toBeUndefined();
   expect(() => f.command("work.project.create", { title: "Invalid default", default_plan: id })).toThrow("NOT_FOUND");
+});
+
+test("ordinary delivery unblocks dependents and old review rows keep their immutable history", () => {
+  const f = fixture(), task = f.create("Dependency"), next = f.create("Next", {dependencies:[task.id]});
+  const started = f.command("work.task.dispatch",{task:task.id,to:"pi@server"});
+  if (started.kind !== "job") throw Error("job expected");
+  expect(f.service.task(next.id).blocked_by).toEqual([task.id]);
+  f.service.applyResult(f.result(started.job,"done"));
+  expect(f.service.task(next.id).blocked_by).toEqual([]);
+  const saved = f.store.task(task.id)!;
+  f.store.putTask({...saved,turn:{...saved.turn,holder:"human",reason:"review"}});
+  expect(f.service.task(task.id).turn.reason).toBe("idle");
+  expect(f.service.tasks().find(t=>t.id===next.id)?.blocked_by).toEqual([]);
+  expect(f.store.task(task.id)!.turn.reason).toBe("review");
 });

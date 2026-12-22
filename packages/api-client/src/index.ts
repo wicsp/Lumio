@@ -1,3 +1,4 @@
+import { TypstPublished, TypstPublishRequest } from "@lumio/schema";
 import { ReadingFeed, ReadingCommand, ReadingUpdate, ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
 import {DeviceFileRequest,DeviceFileResult,DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
@@ -359,6 +360,7 @@ export function createClient(options: { url: string; token?: string; language?: 
     },
     explorationCommand(input: ExplorationCommand) { return request("/v2/explorations/commands", {}, Exploration, validate(ExplorationCommand, input)); },
     /** 主对话（ADR 0059，A1-3）：幂等，没有时由 Hub 创建。 */
+    publishTypst(job: string) { return request("/v2/assistant/typst", {}, TypstPublished, validate(TypstPublishRequest,{job})); },
     discussion(input: DiscussionQuery) { return request("/v2/assistant/discussion", {}, DiscussionPage, validate(DiscussionQuery,input)); },
     mainInputs(input: MainInputCommand, resume = false) {
       return request("/v2/assistant/inputs", {}, MainInputPage, validate(MainInputCommand, input),

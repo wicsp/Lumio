@@ -17,6 +17,7 @@ import { containsSensitiveText } from "./security-review.ts";
 import { text } from "./messages.ts";
 
 type Services = {
+  publications: import("./typst-publications.ts").TypstPublications;
   signal: AbortSignal;
   assistantStore: import("@lumio/storage").SqliteAssistantStore;
   assistantMain: import("./assistant-main.ts").AssistantMainConversations;
@@ -145,6 +146,15 @@ export class AssistantDelivery {
     const page = this.m.research.page(owner, query);
     const filter = query.before || query.desk || query.materials?.length;
     const utterances = this.recent(owner, query.conversation, filter ? page.items.map((item) => item.turn) : undefined);
+    for (const entry of utterances) {
+      const typst = this.m.publications.state(owner,entry.job);
+      if (typst) {
+        entry.typst = typst;
+        // Old text can describe a local build or a retry that has since succeeded.
+        // The durable receipt is the authority for the current delivery state.
+        entry.content = text(typst === "pending" ? "assistant.delivery.typst_pending" : "assistant.delivery.typst_saved");
+      }
+    }
     return DiscussionPage.parse({ ...page, utterances });
   }
 
@@ -317,6 +327,18 @@ export class AssistantDelivery {
     const work = event.kind === "work";
     const fallback = () => this.commit(event, work ? this.fallback(job) : undefined, "withheld");
     if (!m.assistantMain.isMain(owner, conversation)) return fallback();
+    // Complete the verified handoff independently of model availability, even
+    // when another question or a foreground model switch has overtaken this job.
+    if (work && job.status === "done" && m.publications.state(owner,event.job)) {
+      try {
+        await m.publications.save(owner,event.job);
+        return this.commit(event, text("assistant.delivery.typst_saved"), "say");
+      } catch {
+        if (m.signal.aborted) return;
+        if (event.attempts < 3) return this.later(event, 5000 * 2**event.attempts, true);
+        return this.commit(event, text("assistant.delivery.typst_pending"), "say");
+      }
+    }
     const binding = m.native.foreground(owner);
     const reading = event.kind === "reading";
     const research = event.kind === "research" ? m.research.row(event.job) : undefined;
