@@ -1,3 +1,5 @@
+import { deviceFiles } from "./device-files.ts";
+import { bindPlanFiles } from "./file-citations.ts";
 import { applyMaintenance, organize, validatePlan, type MaintenanceDraft } from "./maintenance.ts";
 import {
   LinksResult,
@@ -641,6 +643,10 @@ export class NoteMemory {
         done();
         return;
       }
+      const receipts = deviceFiles(this.hub).citations;
+      const turns = ids.map(id => (publicInput(this.modules, owner, id) ?? denied()).turn.id);
+      for (const turn of turns) receipts.recover(this.db, owner, turn, this.modules.assistantStore.calls(turn));
+      const files = receipts.list(owner, turns);
       stage("model");
       const response = AssistantModelResponse.parse(
         await selected.model.complete(
@@ -653,6 +659,7 @@ export class NoteMemory {
                 role: "user",
                 content: JSON.stringify({
                   exchanges,
+                  ...(files.length && { fileSources: files.map(({ source, name, read }, index) => ({ index, source, name, read })) }),
                   findings,
                   ordinary,
                   memories: candidates,
@@ -703,6 +710,7 @@ export class NoteMemory {
         let plan;
         try {
           plan = validatePlan(result, available);
+          bindPlanFiles(plan, files);
         } catch (error) {
           // No effect has been attempted. Re-read candidates before trying a smaller edit.
           stage(error instanceof Error && error.name === "ZodError" ? "shape" : "selection");

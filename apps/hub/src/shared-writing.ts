@@ -1,3 +1,5 @@
+import { bindFiles } from "./file-citations.ts";
+import { deviceFiles } from "./device-files.ts";
 import {fileTools,readAttachment} from "./file-tools.ts";
 import { isDeepStrictEqual } from "node:util";
 import { text } from "./messages.ts";
@@ -92,7 +94,7 @@ export function writingTools(
     for (const id of evidence.ids) if ((await m.resources.resolve(id, agent)).status !== "visible") denied();
   };
   const fileEvidence = new Map<string,string>();
-  const tools: AssistantTool[] = fileTools(hub,m,input,owner,conversation,check,fileEvidence,(id)=>read(id));
+  const tools: AssistantTool[] = fileTools(hub,m,input,owner,conversation,turn,check,fileEvidence,(id)=>read(id));
   const slots = hub.db
     .query<{ slot: number }, [string, string, string]>(
       "SELECT slot FROM desk_files WHERE owner=? AND request=? AND conversation=? ORDER BY slot",
@@ -278,6 +280,8 @@ export function writingTools(
       // Keep this separate from writing__read even across multiple saves in this turn.
       const contributions = inputSave.op === "edit" ? inputSave.changes : [inputSave];
       const fileRef = (value: string) => FileCitation.safeParse(value).success;
+      const files = deviceFiles(hub).citations.list(owner, [turn]);
+      for (const file of files) if (file.read) fileEvidence.set(file.ref, file.source + " / " + file.name);
       const sources = new Set<string>();
       for (const ref of contributions.flatMap(c => c.sources ?? [])) {
         if (!fileRef(ref)) sources.add(ref);
@@ -317,13 +321,15 @@ export function writingTools(
           return { id, revision: doc.revision };
         });
         const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
+        const content = kind === "quote" ? c.text : bindFiles(c.text, files, "replace" in c ? c.replace : undefined);
         for (const ref of refs.filter(fileRef)) {
+          if (content.includes("`" + ref + "`")) continue;
           // Cite the version read. Never convert files into note IDs or claim a backup exists.
-          const label = fileEvidence.get(ref)!.replace(/[\x00-\x1f`]/g," ").slice(0,180);
+          const label = fileEvidence.get(ref)!.replace(/[\x00-\x1f`]/g," ").slice(0,576);
           links.push("`"+label+"` · `"+ref+"`");
         }
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
-        return { label: "**" + label + "**", body: ["**" + label + "**", c.text, ...links].join("\n"), origin };
+        return { label: "**" + label + "**", body: ["**" + label + "**", content, ...links].join("\n"), origin };
       };
       if (inputSave.op === "create") {
         if (containsSensitiveText(inputSave.title)) denied();

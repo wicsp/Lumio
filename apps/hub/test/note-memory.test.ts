@@ -1237,3 +1237,46 @@ test("writing cites the exact file read this turn without injecting file refs in
     expect(f.hub.modules.assistantStore.calls(next.turn.id)[0]?.status).toBe("failed");
   } finally {await f.close();}
 });
+
+test("the real search broker binds device file citations for background edits and direct saves", async () => {
+  const { deviceFiles } = await import("../src/device-files.ts");
+  const { FileHeartbeat } = await import("@lumio/schema");
+  const calls: (() => Promise<Calls>)[] = [];
+  const f = await fixture(calls);
+  const broker = deviceFiles(f.hub.store);
+  const device = "act_00000000000000000000000003";
+  const scanned = "2026-12-15T12:00:00Z";
+  const inventory = {owner:f.actor.id, roots:["Lab"], revision:"d".repeat(64), scanned,
+    files:1, bytes:22, hashed:1, types:[], unreadable:0, truncated:false, duplicateFiles:0, duplicateBytes:0};
+  const hit = { source:"Lab", name:"slides/talk.typ", key:"a".repeat(64), revision:"c".repeat(64),
+    modified:scanned, verification:"content", bytes:22, excerpt:"test" };
+  const heartbeat = FileHeartbeat.parse({inventory, replies:[]});
+  broker.sync(device, heartbeat);
+  const timer = setInterval(() => {
+    const query = broker.sync(device, heartbeat);
+    if (query) broker.sync(device, FileHeartbeat.parse({inventory, replies:[{id:query.id,state:"ok",hits:[hit]}]}));
+  }, 10);
+  try {
+    const expected = "`Lab / slides/talk.typ` · `file:" + device + ":" + hit.key + ":" + hit.revision + "`";
+    calls.push(async()=>[{name:"knowledge__note__search",args:{query:"talk"}}]);
+    await speakOnPage(f, "Record the talk.");
+    const turn = f.hub.modules.assistantStore.turns(f.main)[0]!.id;
+    const recovered = new (await import("../src/file-citations.ts")).TurnFiles();
+    recovered.recover(f.hub.store.db, f.actor.id, turn, f.hub.modules.assistantStore.calls(turn));
+    expect(recovered.list(f.actor.id,[turn])).toEqual(broker.citations.list(f.actor.id,[turn]));
+    f.draft({edits:[{index:0, text:"Experiment {{file:0}}"}]});
+    await f.drain();
+    expect((await f.doc(id)).document.body).toContain(expected);
+    const input = f.requests.find(r=>r.messages[0]?.content.startsWith("Organize"))!.messages.at(-1)!.content;
+    expect(JSON.parse(input).fileSources).toEqual([{index:0,source:"Lab",name:hit.name,read:false}]);
+    calls.push(async()=>[{name:"files__search",args:{query:"talk"}}],
+      async()=>[{name:"writing__save",args:{op:"create",kind:"hypothesis",title:"Slides",text:"See `slides/talk.typ`"}}]);
+    const chat = AssistantChatResult.parse(await (await f.call("assistant/chat",{
+      conversation:f.main,request_id:randomUUID(),message:"Document the slides."
+    })).json());
+    const save = f.hub.modules.assistantStore.calls(chat.turn.id).at(-1)!;
+    expect(save.status).toBe("succeeded");
+    const created = (save.result as {items:{note:string}[]}).items[0]!.note;
+    expect((await f.doc(created)).document.body).toContain(expected);
+  } finally { clearInterval(timer); await f.close(); }
+});

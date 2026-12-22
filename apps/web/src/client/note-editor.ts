@@ -7,11 +7,11 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { autocompletion, completionKeymap, selectedCompletion, closeCompletion, pickedCompletion, type Completion } from "@codemirror/autocomplete";
-import type { KnowledgeReferencesResult, KnowledgeContext } from "@lumio/schema";
+import { FileCitation, type KnowledgeReferencesResult, type KnowledgeContext } from "@lumio/schema";
 import { h, clear, confirmDialog, highlightedText } from "./dom.ts";
 import { matchTerms, matchRanges } from "./note-matches.ts";
 import { t } from "./i18n.ts";
-import { noteLinkTarget, type NoteLinkContext, renderMarkdown, renderInline, renderMath, renderRichBlock } from "./utils/markdown.ts";
+import { fileCitationPattern, noteLinkTarget, type NoteLinkContext, renderMarkdown, renderInline, renderMath, renderRichBlock } from "./utils/markdown.ts";
 import { richBlocks, inlineMath, escapedAt } from "./utils/markdown-extra.ts";
 import { footnotes, referenceTrigger, insertReference, protectedText } from "./note-text.ts";
 import { chineseQuoteInput, chineseQuoteChange } from "./note-input.ts";
@@ -62,7 +62,7 @@ class RichPreview extends WidgetType {
         const element: HTMLElement = h(this.block ? "div" : "span", { class: "note-rich-preview markdown", tabindex: "0", "aria-label": this.label });
         element.innerHTML = this.html;
         element.addEventListener("click", event => activatePreview(event, () => this.edit(event)));
-        element.addEventListener("keydown", event => { if (event.key === "Enter") activatePreview(event, () => this.edit(event)); });
+        element.addEventListener("keydown", event => { if (event.key === "Enter" && !(event.target as Element).closest("[data-device-file]")) activatePreview(event, () => this.edit(event)); });
         element.addEventListener("mouseover", event => { const link = (event.target as Element).closest<HTMLElement>("[data-note]"); if (link) this.preview?.(link); });
         element.addEventListener("focusin", event => { const link = (event.target as Element).closest<HTMLElement>("[data-note]"); if (link) this.preview?.(link); });
         return element;
@@ -234,6 +234,14 @@ export class NoteEditor {
             previews.push({ from, to });
         };
         for (const block of blocks) preview(block.from, block.to, renderRichBlock(block, text, this.options.imageOrigins), true, t(block.kind === "table" ? "Edit table" : "Edit formula"));
+        for (const match of text.matchAll(fileCitationPattern)) {
+            const from = match.index, to = from + match[0].length;
+            // The gap between both code spans must be outside fenced code and comments.
+            if (!FileCitation.safeParse(match[2]).success || escapedAt(text, from) ||
+                isBlocked(from + match[1]!.length + 2) || previews.some(r => from < r.to && to > r.from) ||
+                formulas.some(r => from < r.to && to > r.from)) continue;
+            preview(from, to, renderInline(match[0]), false, t("Preview cited file"));
+        }
         for (const formula of formulas) {
             const html = renderMath(formula.tex, formula.display, text.slice(formula.from, formula.to));
             if (html) preview(formula.from, formula.to, html, false, t("Edit formula"));

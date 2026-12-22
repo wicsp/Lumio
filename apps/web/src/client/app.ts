@@ -1,4 +1,5 @@
 /** Restore a verified human login; logout/401 clears credentials and module data. */
+import { previewFile } from "./file-preview.ts";
 import { ApiClientError } from "@lumio/api-client";
 import { createSession, errorText, LoginError, type Session } from "./api.ts";
 import { browserLoginStorage, type LoginStorage, type SavedLogin } from "./credentials.ts";
@@ -29,6 +30,13 @@ export class App {
 
   private managerTicket?: string;
   mount(): void {
+    this.root.addEventListener("click", event => {
+      const button = (event.target as Element).closest<HTMLButtonElement>("button[data-device-file]");
+      if (!this.session || !button?.dataset.deviceFile) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void previewFile(this.session.client, button.dataset.deviceFile, button.textContent ?? "");
+    }, true);
     const join = /^#settings\/github\?join=([A-Za-z0-9_-]{43})$/.exec(location.hash);
     if (join) { this.managerTicket = join[1]; history.replaceState(null,"","#settings/github"); }
     this.deliveryCallback = takeDeliveryCallback();
