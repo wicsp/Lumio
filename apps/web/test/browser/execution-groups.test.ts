@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Job, WorkAttention, WorkTask } from "@lumio/schema";
-import { executionGroups } from "../../src/client/execution-groups.ts";
+import { executionGroups, runningTopicTasks } from "../../src/client/execution-groups.ts";
 
 const at = "2026-11-05T00:00:00Z";
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
@@ -133,5 +133,46 @@ describe("execution attention follows the current turn", () => {
     const jobs = [failed, unknown, running, routine];
     expect(executionGroups(jobs, [], [])).toEqual({ needs: [routine], live: [running], history: [failed, unknown] });
     expect(executionGroups(jobs, [], [], "failed")).toEqual({ needs: [routine], live: [], history: [failed] });
+  });
+});
+
+describe("topic card shows only current running branches", () => {
+  const worker = { holder: "codex@test", reason: "working", since: at, job: id("job", 1), round: 1 } as const;
+  const linked = { task: id("task", 1), reason: "watch" as const, runs: [{ id: worker.job, status: "running" }] };
+  const visible = (current: WorkTask, jobs: Job[]) =>
+    runningTopicTasks([linked], new Map([[current.id, current]]), jobs);
+
+  test("a watched task leaves the card once execution stops, even when its cached signal is stale", () => {
+    const current = task(1, worker);
+    for (const status of ["queued", "assigned", "done", "failed", "cancelled", "unknown", "waiting_for_human"] as const)
+      expect(visible(current, [run(1, status, 1)])).toEqual([]);
+    const active = run(1, "running", 1);
+    for (const turn of [
+      { holder: "nobody", reason: "idle", since: at, job: worker.job, round: 1 },
+      { holder: "external", reason: "waiting", since: at },
+      { holder: "nobody", reason: "on_hold", since: at },
+      human("review", active), human("todo", active), human("answer", active), human("failed", active),
+    ] as const) expect(visible(task(1, turn), [active])).toEqual([]);
+    for (const outcome of ["done", "cancelled"] as const)
+      expect(visible(task(1, { holder: "nobody", reason: "on_hold", since: at }, outcome), [active])).toEqual([]);
+  });
+
+  test("a follow-up uses the current job, never the old round or another task", () => {
+    const current = task(1, { ...worker, job: id("job", 3), round: 3 });
+    const old = run(1, "running", 1);
+    expect(visible(current, [old, run(3, "running", 2)])).toEqual([]);
+    const resumed = run(3, "running", 1, 3);
+    expect(visible(current, [old, resumed])[0]?.runs).toEqual([{ job: resumed, agent: worker.holder, round: 3 }]);
+    expect(visible(task(2, worker), [run(1, "running", 2)])).toEqual([]);
+  });
+
+  test("parallel branches share one row and completed branches disappear independently", () => {
+    const current = task(1, { holder: "agents", reason: "working", since: at, parallel: [
+      { stage: "draft", agent: "codex@test", job: worker.job, round: 1 },
+      { stage: "verify", agent: "pi@test", job: id("job", 2), round: 2 },
+    ] });
+    const second = run(2, "running", 1, 2);
+    expect(visible(current, [run(1, "running", 1), second]).map(row => row.runs.length)).toEqual([2]);
+    expect(visible(current, [run(1, "done", 1), second])[0]?.runs).toEqual([{ job: second, agent: "pi@test", round: 2 }]);
   });
 });

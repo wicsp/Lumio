@@ -1,10 +1,11 @@
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef } from "react";
-import type { DeskBrief, DeskTopic, TopicAction, WorkProject, WorkTask } from "@lumio/schema";
+import type { DeskBrief, DeskTopic, Job, TopicAction, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand } from "../commands.ts";
-import { dueLabel } from "../format.ts";
-import { turnText } from "../turn.ts";
+import { ago } from "../format.ts";
+import { runningTopicTasks } from "../execution-groups.ts";
+import { t } from "../i18n.ts";
 import type { PaperRef } from "./state.ts";
 
 type Change = (action: TopicAction) => Promise<void>;
@@ -220,6 +221,10 @@ export function TopicCard({
   version,
   open,
   showTask,
+  jobs,
+  runsUnavailable,
+  runsLoading,
+  showRun,
   refresh,
 }: {
   topic: DeskTopic;
@@ -230,6 +235,10 @@ export function TopicCard({
   version: string;
   open(p: PaperRef): void;
   showTask(p: PaperRef): void;
+  jobs: readonly Job[];
+  runsUnavailable: boolean;
+  runsLoading: boolean;
+  showRun(job: string, title: string): void;
   refresh(): void;
 }) {
   const [scope, setScope] = useState(topic.scope);
@@ -280,6 +289,7 @@ export function TopicCard({
     change({ op: "attention", id: topic.id, task, mode });
   const home = papers.find((p) => p.id === topic.home);
   const byId = new Map(tasks.map((t) => [t.id, t]));
+  const running = runningTopicTasks(brief?.signals ?? [], byId, jobs);
   return (
     <div className="pd-front text-[13px] leading-relaxed">
       <div className="flex justify-between text-xs text-[var(--pd-ink-3)]">
@@ -289,6 +299,7 @@ export function TopicCard({
           disabled={loading}
           onClick={() => {
             setError("");
+            refresh();
             retry((v) => v + 1);
           }}
         >
@@ -345,93 +356,105 @@ export function TopicCard({
           {brief.suggested_next && <p>建议 · {brief.suggested_next}</p>}
         </section>
       )}
-      <h2 className="mt-5 font-medium">相关任务</h2>
-      {brief && !brief.signals?.length && <p className="text-[var(--pd-ink-3)]">暂未找到相关任务。</p>}
-      {brief?.signals?.map((s) => {
-        const task = byId.get(s.task);
-        if (!task) return null;
-        return (
-          <section key={s.task} className="py-2 border-b border-[var(--pd-edge-strong)]">
-            <button
-              className="text-left font-medium hover:underline"
-              onClick={() => showTask({ kind: "task", id: task.id, title: task.title })}
-            >
-              {task.title}
-            </button>
-            <p className="text-xs text-[var(--pd-ink-3)]">
-              {[turnText(task), task.blocked_by?.length ? "受阻" : null, dueLabel(task.due)?.text, s.runs[0]?.status]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-            <details className="mt-1 text-xs">
-              <summary className="cursor-pointer">{reasons[s.reason]}</summary>
-              {s.via && <p>{byId.get(s.via)?.title || papers.find((p) => p.id === s.via)?.title || s.via}</p>}
-              <p>{s.explanation}</p>
-              {s.runs.map((r) => (
-                <p key={r.id}>
-                  {r.status} · {r.id}
-                </p>
-              ))}
-              <div className="flex gap-3">
-                <button
-                  className={link}
-                  disabled={busy}
-                  onClick={() => void run(() => attention(task.id, s.reason === "watch" ? "auto" : "watch"))}
-                >
-                  {s.reason === "watch" ? "恢复自动" : "关注"}
-                </button>
-                <button className={link} disabled={busy} onClick={() => void run(() => attention(task.id, "exclude"))}>
-                  从本桌排除
-                </button>
-              </div>
-            </details>
-          </section>
-        );
-      })}
-      {brief?.partial && <p>仅展示部分候选，可手动关注。</p>}
-      <select
-        className={field + " mt-3"}
-        disabled={busy}
-        value=""
-        onChange={(e) => {
-          const id = e.target.value;
-          if (id) void run(() => attention(id, "watch"));
-        }}
-      >
-        <option value="">＋ 关注已有任务</option>
-        {tasks
-          .filter((t) => !topic.watching.includes(t.id))
-          .map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.title}
-            </option>
-          ))}
-      </select>
-      {topic.excluded.map((id) => (
-        <div key={id}>
-          <button className={link} onClick={() => void run(() => attention(id, "auto"))}>
-            恢复自动 · {byId.get(id)?.title || id}
+      <h2 className="mt-5 font-medium">{t("Running tasks")}{!runsUnavailable && !runsLoading && running.length > 0 && " · " + running.length}</h2>
+      {runsUnavailable ? (
+        <p role="alert">{t("Could not refresh task status.")}</p>
+      ) : runsLoading || !brief ? (
+        !error && <p className="text-[var(--pd-ink-3)]">{t("Checking…")}</p>
+      ) : !running.length ? (
+        <p className="text-[var(--pd-ink-3)]">{t("No tasks are running for this topic.")}</p>
+      ) : running.map(({ task, signal: s, runs }) => (
+        <section key={s.task} className="py-2 border-b border-[var(--pd-edge-strong)]">
+          <button
+            className="text-left font-medium hover:underline"
+            onClick={() => showTask({ kind: "task", id: task.id, title: task.title })}
+          >
+            {task.title}
           </button>
-        </div>
+          {runs.map(({ job, agent, round }) => (
+            <button
+              key={job.spec.id}
+              className="mt-1 block text-left text-xs text-[var(--pd-sage)] hover:underline"
+              onClick={() => showRun(job.spec.id, task.title)}
+              title={t("View run details")}
+            >
+              {[t("Running"), agent, t("Round {0}", round),
+                job.last_seen && t("Last update · {0}", ago(job.last_seen))].filter(Boolean).join(" · ")} ↗
+            </button>
+          ))}
+          <details className="mt-1 text-xs">
+            <summary className="cursor-pointer">{reasons[s.reason]}</summary>
+            {s.via && <p>{byId.get(s.via)?.title || papers.find((p) => p.id === s.via)?.title || s.via}</p>}
+            <p>{s.explanation}</p>
+            <div className="flex gap-3">
+              <button
+                className={link}
+                disabled={busy}
+                onClick={() => void run(() => attention(task.id, s.reason === "watch" ? "auto" : "watch"))}
+              >
+                {s.reason === "watch" ? "恢复自动" : "关注"}
+              </button>
+              <button className={link} disabled={busy} onClick={() => void run(() => attention(task.id, "exclude"))}>
+                从本桌排除
+              </button>
+            </div>
+          </details>
+        </section>
       ))}
-      <form
-        className="mt-2 flex gap-1"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!title.trim()) return;
-          void run(async () => {
-            const res = await session.client.workCommand(taskCreateCommand({ title: title.trim(), description: "" }));
-            setTitle("");
-            refresh();
-            if (res.kind === "task") await attention(res.task.id, "watch");
-          });
-        }}
-      >
-        <input className={field} placeholder="新建独立任务" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <button className={link + " shrink-0"} disabled={busy || !title.trim()}>
-          添加
-        </button>
-      </form>
+      {brief?.partial && <p className="text-xs text-[var(--pd-ink-3)]">{t("Only some related tasks were checked.")}</p>}
+      <details className="mt-3">
+        <summary className={link}>{t("Manage topic tasks")}</summary>
+        {topic.watching.filter(id => byId.has(id)).map(id => (
+          <div key={id}>
+            <button className={link} disabled={busy} onClick={() => void run(() => attention(id, "auto"))}>
+              {t("Stop watching {0}", byId.get(id)!.title)}
+            </button>
+          </div>
+        ))}
+        <select
+          className={field + " mt-3"}
+          disabled={busy}
+          value=""
+          onChange={(e) => {
+            const id = e.target.value;
+            if (id) void run(() => attention(id, "watch"));
+          }}
+        >
+          <option value="">＋ 关注已有任务</option>
+          {tasks
+            .filter((t) => !topic.watching.includes(t.id))
+            .map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title}
+              </option>
+            ))}
+        </select>
+        {topic.excluded.map((id) => (
+          <div key={id}>
+            <button className={link} onClick={() => void run(() => attention(id, "auto"))}>
+              恢复自动 · {byId.get(id)?.title || id}
+            </button>
+          </div>
+        ))}
+        <form
+          className="mt-2 flex gap-1"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!title.trim()) return;
+            void run(async () => {
+              const res = await session.client.workCommand(taskCreateCommand({ title: title.trim(), description: "" }));
+              setTitle("");
+              refresh();
+              if (res.kind === "task") await attention(res.task.id, "watch");
+            });
+          }}
+        >
+          <input className={field} placeholder="新建独立任务" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <button className={link + " shrink-0"} disabled={busy || !title.trim()}>
+            添加
+          </button>
+        </form>
+      </details>
       <details className="mt-6 text-[var(--pd-ink-3)]">
         <summary className="cursor-pointer">关闭主题</summary>
         <p>只移除本桌布局与临时关注。任务会继续运行。</p>

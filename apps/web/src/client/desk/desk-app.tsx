@@ -66,10 +66,11 @@ export function PaperDeskApp({
     return list.filter(p => session.client.supportsTopics() || p.status !== "done");
   });
   const projects = projectList.data ?? [];
-  const jobs = useResource("pd:active-jobs", revision, async () => {
+  const activeJobs = useResource("pd:active-jobs", revision, async () => {
     const [running, queued] = await Promise.all([session.client.jobs("running"), session.client.jobs("queued")]);
     return [...new Map([...queued, ...running].map(job => [job.spec.id, job])).values()];
-  }).data ?? [];
+  });
+  const jobs = activeJobs.data ?? [];
   const [chatOpen,setChatOpen]=useState(false);
   const [screen,setScreen]=useState(()=>window.innerWidth);
   const [preferred,setPreferred]=useState(()=>drafts().read<number>("discussion.width")??410);
@@ -789,6 +790,13 @@ export function PaperDeskApp({
                           </button>
                           <div className="pd-pane-content">
                             {desk.topic ? <TopicCard topic={desk.topic} papers={desk.primaryDocs} session={session}
+                              jobs={jobs}
+                              runsUnavailable={activeJobs.error !== undefined || snapshot?.tasks.status === "rejected"}
+                              runsLoading={activeJobs.loading || !snapshot}
+                              showRun={(jobId, title) => {
+                                const afterId = activePrimaryKey ?? "summary";
+                                openRightSheet(desk.id, afterId, {kind:"job", jobId, title, afterPrimaryId:afterId});
+                              }}
                               tasks={tasks} change={changeTopic} refresh={() => refresh(["tasks", "notices"])}
                               open={paper => addPrimary(desk.id,paper)}
                               showTask={paper => {

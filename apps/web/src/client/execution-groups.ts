@@ -1,5 +1,5 @@
 /** Execution results are history; task attention follows the current human turn (ADR 0032). */
-import type { Job, WorkAttention, WorkTask } from "@lumio/schema";
+import type { Job, TopicSignal, WorkAttention, WorkTask } from "@lumio/schema";
 import { isBlocked, matchesDecision, needsYou } from "./turn.ts";
 
 const LIVE = ["queued", "assigned", "running"];
@@ -39,4 +39,20 @@ export function executionGroups(jobs: Job[], tasks?: WorkTask[], attention?: Wor
     groups[group].push(job);
   }
   return groups;
+}
+
+/** The brief establishes relevance only. Its recent runs can be stale or truncated. */
+export function runningTopicTasks(signals: readonly TopicSignal[], tasks: ReadonlyMap<string, WorkTask>, jobs: readonly Job[]) {
+  const running = new Map(jobs.filter(j => j.status === "running" && !j.result).map(j => [j.spec.id, j]));
+  return signals.flatMap(signal => {
+    const task = tasks.get(signal.task);
+    if (task?.outcome !== "open" || task.turn.reason !== "working") return [];
+    const branches = task.turn.parallel ?? [{ job: task.turn.job, agent: task.turn.holder }];
+    const runs = branches.flatMap(branch => {
+      const job = branch.job && running.get(branch.job);
+      if (!job || job.spec.source?.task !== task.id) return [];
+      return [{ job, agent: branch.agent, round: job.spec.source.round }];
+    });
+    return runs.length ? [{ task, signal, runs }] : [];
+  });
 }
