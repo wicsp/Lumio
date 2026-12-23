@@ -41,6 +41,7 @@ interface Props {
   docked: boolean;
   close(): void;
   reply(choice: ReplyChoice): void;
+  openDocument(id: string): void;
   openRef(paper: PaperRef, source: string): void;
   openDecision(d: DeskDecision): void;
   openJob(id: string, title: string): void;
@@ -344,8 +345,9 @@ function Timeline({
           {saveFailed === entry.job && <p role="alert">{t("Delivery not saved. Check device availability, manifest and file versions before retrying.")}</p>}
           </div>
         ) : entry.typst && <div className="pd-disc-answer">
-          <button className="btn btn-small" data-library-file={entry.typst.pdf}>{t("Preview PDF")}</button>{" "}
-          <button className="btn btn-small" data-note={entry.typst.note}>{t("Open delivery note")}</button>{" "}
+          <button className="btn btn-small" onClick={() => {
+            if (entry.typst && entry.typst !== "pending") p.openDocument(entry.typst.note);
+          }}>{t("Open document")}</button>{" "}
           <button className="btn btn-small" data-library-file={entry.typst.zip}>{t("Download source")}</button>
         </div>}
         <button className="pd-disc-reply" onClick={() => p.reply({

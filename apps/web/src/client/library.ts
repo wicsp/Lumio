@@ -3,6 +3,16 @@ import { toast } from "./dom.ts";
 import { dataUrl } from "./glance-view.ts";
 import { IMAGE_UPLOAD_TYPES } from "@lumio/schema";
 
+export type LibraryPdf = { id: string; blob: Blob; name: string };
+
+export function saveFile(blob: Blob, name: string) {
+  const anchor = document.createElement("a");
+  anchor.download = name;
+  anchor.href = URL.createObjectURL(blob);
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
+}
+
 // Scope requests and decoded previews to this login. No credentials in Markdown or src.
 export function mountLibrary(root: HTMLElement, client: Client) {
   const pending = new Map<string, Promise<string>>();
@@ -67,14 +77,13 @@ export function mountLibrary(root: HTMLElement, client: Client) {
       if (!active) return;
       const file = res.headers.get("Content-Disposition")?.split("UTF-8''")[1];
       const name = file ? decodeURIComponent(file) : id;
-      const save = () => {
-        const anchor = document.createElement("a");
-        anchor.download = name;
-        anchor.href = URL.createObjectURL(blob);
-        anchor.click();
-        setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
-      };
+      const save = () => saveFile(blob, name);
       if (blob.type !== "application/pdf") return save();
+      if (!root.contains(button) || button.dataset.libraryFile !== id) return;
+      // Note sheets consume PDFs inline. Other surfaces keep the standalone viewer.
+      if (!button.dispatchEvent(new CustomEvent<LibraryPdf>("lumio:read-pdf", {
+        bubbles: true, cancelable: true, detail: { id, name, blob },
+      }))) return;
       const { previewPdf } = await import("./pdf-preview.ts");
       if (!active) return;
       const dialog = previewPdf(blob, name, save);

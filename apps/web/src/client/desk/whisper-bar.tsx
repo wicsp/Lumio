@@ -42,6 +42,7 @@ export function WhisperBar({
   onLiveChange,
   onChatUpdated,
   onExpandChat,
+  openDocument,
   onPullRef,
   onDeskPlace,
   onTopicUpdated,
@@ -73,6 +74,7 @@ export function WhisperBar({
   onLiveChange(live?: LiveAnswer): void;
   onChatUpdated(): void;
   onExpandChat(at?: string): void;
+  openDocument(id: string): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onTopicUpdated(follow: boolean): void;
   onDeskPlace?(action: { desk?: string; slot: "primary" | "reference"; paper: PaperRef; note?: string }): void;
@@ -411,7 +413,9 @@ export function WhisperBar({
               onClick={() => onExpandChat(speechKey(speech))} />
           </div>
           {speech.typst && speech.typst !== "pending" && (
-            <button className="btn btn-small" data-library-file={speech.typst.pdf}>{t("Preview PDF")}</button>
+            <button className="btn btn-small" onClick={() => {
+              if (speech.typst && speech.typst !== "pending") openDocument(speech.typst.note);
+            }}>{t("Open document")}</button>
           )}
           <button aria-label={lang()==="zh"?"收起新回复":"Dismiss new reply"} onClick={()=>onWorkDismiss?.(speechKey(speech))}><X size={15}/></button>
         </div>

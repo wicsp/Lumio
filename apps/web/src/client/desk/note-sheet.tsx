@@ -4,11 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaperAnnotation } from "@lumio/schema";
 import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
 import { errorText, isConflict, type Session } from "../api.ts";
-import { revealQuote } from "./paper-context.ts";
+import { readingText, revealQuote } from "./paper-context.ts";
 import { PaperSave } from "./paper-save.ts";
 import { t } from "../i18n.ts";
 import { noteLinkTarget, renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
 import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fuzzy-selection.ts";
+import { Manuscript, useManuscript } from "./manuscript.tsx";
 import { NoteBody } from "./note-body.tsx";
 import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
@@ -93,6 +94,8 @@ export function NoteSheet({
   const vpTimer = useRef<number | undefined>(undefined);
 
   const display = doc.data?.document ?? note.data;
+  const html = useMemo(() => renderMarkdown(display?.body ?? ""), [display?.body]);
+  const manuscript = useManuscript(client, scrollRef, html);
   const linkContext = display && { path: display.note.path, links: links.data };
   const currentTitle = titleDraft || display?.note.title || id;
 
@@ -170,9 +173,12 @@ export function NoteSheet({
     const sel = window.getSelection();
     const raw = sel?.toString().trim() ?? "";
     if (raw.length < 2 || raw.length > 800) return;
-    if (!sel?.rangeCount || !proseRef.current?.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
+    if (!sel?.rangeCount || !proseRef.current) return;
+    const scope = sel.getRangeAt(0).commonAncestorContainer;
+    const inPdf = scrollRef.current?.querySelector(".pd-page-strip")?.contains(scope);
+    if (!inPdf && !proseRef.current.contains(scope)) return;
     const start = sel.getRangeAt(0).startContainer;
-    const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("p, li, blockquote");
+    const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("p, li, blockquote, [data-pdf-page]");
     const snapped = snapSelection(block?.textContent ?? proseRef.current.textContent ?? "", raw);
     onSelectContext({
       docId: noteId,
@@ -180,7 +186,7 @@ export function NoteSheet({
       raw: snapped.raw,
       sentence: snapped.sentence,
       paragraph: snapped.paragraph,
-      granularity: snapped.defaultGranularity,
+      granularity: inPdf ? "raw" : snapped.defaultGranularity,
     });
   }
 
@@ -188,12 +194,12 @@ export function NoteSheet({
   const reportViewport = useCallback(() => {
     if (isReference || !noteId || !onViewportContext || !scrollRef.current || !proseRef.current) return;
     const containerRect = scrollRef.current.getBoundingClientRect();
-    const blocks = proseRef.current.querySelectorAll("p, h1, h2, h3, li, blockquote");
+    const blocks = scrollRef.current.querySelectorAll("[data-pdf-page], [data-reading] :is(p, h1, h2, h3, li, blockquote)");
     const visible: string[] = [];
     for (const el of blocks) {
       const rect = el.getBoundingClientRect();
       if (rect.bottom > containerRect.top + 36 && rect.top < containerRect.bottom - 90) {
-        const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+        const text = readingText(el, containerRect).replace(/\s+/g, " ").trim();
         if (text.length >= 4) visible.push(text);
         if (visible.join(" ").length >= 260) break;
       }
@@ -210,7 +216,7 @@ export function NoteSheet({
   useEffect(() => {
     const timer = window.setTimeout(reportViewport, 120);
     return () => window.clearTimeout(timer);
-  }, [reportViewport, display?.body]);
+  }, [reportViewport, display?.body, manuscript?.id, flipped, editingBody]);
 
   async function removeAnnotation(annId: string) {
     try {
@@ -245,7 +251,7 @@ export function NoteSheet({
             onClick={() => editingBody ? void finishEditing() : setEditingBody(true)}
             className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)] transition-colors"
           >
-            {editingBody ? t("Preview") : t("Edit")}
+            {manuscript ? (editingBody ? t("Read document") : t("Edit notes")) : (editingBody ? t("Preview") : t("Edit"))}
           </button>
         )}
         <button
@@ -345,6 +351,12 @@ export function NoteSheet({
                 </h1>
               )}
 
+              {manuscript && !editingBody && (
+                <div onMouseUp={captureFuzzySelection} onTouchEnd={captureFuzzySelection}>
+                  <Manuscript key={manuscript.id} client={client} file={manuscript} />
+                </div>
+              )}
+
               {/* Scheme A: always keep fixed prose column width + reserved margin whitespace -> 0px reflow */}
               <div className="pd-body-grid mt-5">
                 <div className="min-w-0">
@@ -402,7 +414,7 @@ export function NoteSheet({
                       }}
                       onMouseUp={captureFuzzySelection}
                       onTouchEnd={captureFuzzySelection}
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(display.body) }}
+                      dangerouslySetInnerHTML={{ __html: html }}
                       onClick={event => {
                         const link = (event.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
                         if (!link) return;

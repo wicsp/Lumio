@@ -3,6 +3,26 @@ import { t } from "./i18n.ts";
 
 export const pdfText = (value: string) => value.normalize("NFKC").replace(/\s+/gu, "").toLowerCase();
 
+export async function loadPdf(blob: Blob) {
+  const { getDocument } = await import("unpdf/pdfjs");
+  return getDocument({
+    data: new Uint8Array(await blob.arrayBuffer()),
+    useWorkerFetch: false,
+    useSystemFonts: false,
+    disableFontFace: true,
+    maxImageSize: 8000000,
+  });
+}
+
+export type Pdf = Awaited<Awaited<ReturnType<typeof loadPdf>>["promise"]>;
+
+export function pageViewport(page: Awaited<ReturnType<Pdf["getPage"]>>) {
+  const base = page.getViewport({ scale: 1 });
+  return page.getViewport({
+    scale: Math.min(2400 / base.width, 3000 / base.height, Math.sqrt(3200000 / (base.width * base.height))),
+  });
+}
+
 export function previewPdf(blob: Blob, name: string, save: () => void) {
   const canvas = h("canvas", { "aria-label": name });
   const status = h("span", { "aria-live": "polite" }, "…");
@@ -31,15 +51,8 @@ export function previewPdf(blob: Blob, name: string, save: () => void) {
   };
   lock();
   const load = async () => {
-    const { getDocument } = await import("unpdf/pdfjs");
     if (!dialog.open) return;
-    const task = getDocument({
-      data: new Uint8Array(await blob.arrayBuffer()),
-      useWorkerFetch: false,
-      useSystemFonts: false,
-      disableFontFace: true,
-      maxImageSize: 8000000,
-    });
+    const task = await loadPdf(blob);
     const dispose = () => {
       void task.destroy().catch(() => {});
       canvas.width = 0;
@@ -50,10 +63,7 @@ export function previewPdf(blob: Blob, name: string, save: () => void) {
     let page = 1;
     const render = async (n: number) => {
       const p = await pdf.getPage(n);
-      const base = p.getViewport({ scale: 1 });
-      const viewport = p.getViewport({
-        scale: Math.min(2400 / base.width, 3000 / base.height, Math.sqrt(3200000 / (base.width * base.height))),
-      });
+      const viewport = pageViewport(p);
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       await p.render({ canvas, viewport }).promise;
