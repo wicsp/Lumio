@@ -1138,12 +1138,17 @@ export function PaperDeskApp({
           openRightSheet(activeDesk.id,afterId,{kind:"approval",decision,afterPrimaryId:afterId});
         }}
         openJob={showJob}
+        openDocument={id => {
+          if (!rail.inset) closeDiscussion();
+          addPrimary(activeDesk.id, { kind: "note", id });
+        }}
         openRef={(paper,sourceTitle)=>{
           const afterId=activePrimaryKey??"summary";
           if(!rail.inset)closeDiscussion();
           openRightSheet(activeDesk.id,afterId,{kind:"ref",paper,sourceTitle,afterPrimaryId:afterId});
         }}/>}
       <WhisperBar
+        openDocument={id => addPrimary(activeDesk.id, { kind: "note", id })}
         session={session}
         deskRevision={() => hubRevisionRef.current}
         focus={assistantFocus}

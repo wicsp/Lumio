@@ -104,12 +104,28 @@ function onScreen(el: Element) {
   return r.width > 0 && r.height > 0 && el.contains(document.elementFromPoint(x, y));
 }
 
+// Use only the runs in view, especially when the reader pans a two-column draft.
+export function readingText(line: Element, pane: DOMRect) {
+  if (!line.hasAttribute("data-pdf-page")) return line.textContent ?? "";
+  const strip = line.closest(".pd-page-strip")?.getBoundingClientRect() ?? pane;
+  let excerpt = line.getAttribute("aria-label") ?? "";
+  for (const run of line.querySelectorAll("text")) {
+    const rect = run.getBoundingClientRect();
+    if (rect.bottom <= pane.top || rect.top >= pane.bottom ||
+        rect.right <= strip.left || rect.left >= strip.right) continue;
+    excerpt += " " + run.textContent;
+    if (excerpt.length >= 320) break;
+  }
+  return excerpt;
+}
+
 function visibleText(root?: HTMLElement) {
   if (!root) return;
   const text: string[] = [];
-  for (const line of root.querySelectorAll("[data-reading] :is(p,h1,h2,h3,li,blockquote),.cm-content .cm-line")) {
+  const pane = root.getBoundingClientRect();
+  for (const line of root.querySelectorAll("[data-pdf-page],[data-reading] :is(p,h1,h2,h3,li,blockquote),.cm-content .cm-line")) {
     if (!onScreen(line) || line.querySelector("p,li")) continue;
-    text.push((line.textContent ?? "").trim());
+    text.push(readingText(line, pane).trim());
     if (text.join(" ").length >= 320) break;
   }
   return text.join(" ").replace(/\s+/gu, " ").slice(0, 320) || undefined;

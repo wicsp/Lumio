@@ -789,3 +789,29 @@
 .pd-research {border-left:2px solid var(--pd-accent);padding:2px 0 2px 12px;margin:15px 0 6px;color:var(--pd-ink-2);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .pd-research .pd-markdown {color:var(--pd-ink);font-size:14px;line-height:1.75;margin:6px 0}
 .pd-discussion .pd-research button {margin-left:8px;font-size:12px}
+
+/* Render the manuscript across the whole sheet, including the usual margin.
+   Only magnified pages pan horizontally. Vertical scrolling stays on the note. */
+.pd-pane .pd-front:has(.pd-manuscript) { max-width: 1160px; padding-inline: clamp(10px, 3cqw, 32px); }
+.pd-document-tools {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px;
+  padding-block: 8px; color: var(--pd-ink-2); font-size: 12px;
+}
+.pd-document-tools span {
+  flex: 1 1 9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--pd-ink-3); margin-right: 8px;
+}
+.pd-document-tools button { padding: 4px 6px; border-radius: 5px; }
+.pd-document-tools button:enabled:hover { background: var(--pd-accent-soft); color: var(--pd-accent); }
+.pd-document-tools button:disabled { color: var(--pd-ink-3); }
+.pd-page-strip { overflow-x: auto; }
+.pd-page-strip > div { display: grid; gap: 12px; }
+.pd-page-strip [data-pdf-page] {
+  position: relative; width: 100%; background: white; color: #453f37;
+  outline: 1px solid #8883; outline-offset: -1px;
+}
+.pd-page-strip canvas, .pd-page-strip svg {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+}
+.pd-page-strip svg { fill: transparent; cursor: text; user-select: text; }
+.pd-page-strip text::selection { background: #528ee756; fill: transparent; }
