@@ -1,6 +1,6 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { deskColor } from "./current-desk.tsx";
-import { paperKey, type DeskModel } from "./state.ts";
+import { type DeskModel } from "./state.ts";
 
 /**
  * Quiet, permanent left-edge desk-dot rail:
@@ -165,71 +165,36 @@ export function DeskRail({
   );
 }
 
-/**
- * Lightweight zero-network desk silhouette shown ONLY during vertical glide/scrub transitions
- * so moving between desks never flashes blank and never fetches full document bodies.
- */
-export function DeskPreviewLayer({
-  desk,
-  position,
-  twoUp,
-  leftAnchorId,
-}: {
-  desk: DeskModel;
-  position: "above" | "below";
-  twoUp: boolean;
-  leftAnchorId?: string;
-}) {
-  const docs = desk.primaryDocs;
-  const count = docs.length;
-  const startIdx = (() => {
-    if (count <= 1) return 0;
-    const anchor = leftAnchorId ? docs.findIndex(p => paperKey(p) === leftAnchorId) : 0;
-    const raw = anchor >= 0 ? anchor : 0;
-    return twoUp ? Math.max(0, Math.min(count - 2, raw)) : Math.max(0, Math.min(count - 1, raw));
-  })();
-  const visibleCount = twoUp && count >= 2 ? 2 : 1;
-  const shown = docs.slice(startIdx, startIdx + visibleCount);
-  const mode = count === 0 ? "empty" : count === 1 ? "single" : twoUp ? "two-up" : "one-up";
+// Only visited desks retain editors. Nearby unvisited desks warm a screenful of
+// read-only paper after the active desk settles. Nothing survives the app session.
+export function useDeskWindow(desks: readonly DeskModel[], current: number, preview?: number) {
+  const recent = useRef<string[]>([]);
+  const id = desks[current]!.id;
+  const [ready, setReady] = useState<string>();
+  const visited = [id, ...recent.current.filter(key => key !== id && desks.some(d => d.id === key))].slice(0, 5);
+  useLayoutEffect(() => { recent.current = visited; });
+  useEffect(() => {
+    const timer = window.setTimeout(() => setReady(id), 320);
+    return () => window.clearTimeout(timer);
+  }, [id]);
 
-  return (
-    <div
-      className={`pd-desk-preview ${position === "above" ? "is-above" : "is-below"}`}
-      aria-hidden="true"
-    >
-      <div className="pd-desk-preview-badge">
-        <span className="pd-desk-preview-bar" style={{ background: deskColor(desk.id) }} />
-        <span className="truncate">{desk.name}</span>
-      </div>
-
-      {count === 0 ? (
-        <div className="pd-empty-desk">
-          <div className="pd-empty-desk-inner">
-            <div className="pd-sheet-title">{desk.name}</div>
-            {(desk.topic?.scope || desk.project?.goal) && (
-              <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)] line-clamp-2">
-                {desk.topic?.scope || desk.project?.goal}
-              </p>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="pd-preview-strip" data-layout={mode} data-count={count}>
-          {shown.map(doc => (
-            <div key={paperKey(doc)} className="pd-preview-sheet">
-              <div className="pd-preview-sheet-meta">
-                {doc.kind === "note" ? "笔记" : doc.kind === "home" ? "主页" : "任务"}
-              </div>
-              <div className="pd-preview-sheet-title">{doc.title ?? doc.id}</div>
-              <div className="pd-preview-lines">
-                <span className="w-[82%]" />
-                <span className="w-[94%]" />
-                <span className="w-[68%]" />
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return desks.flatMap((desk, index) => {
+    const active = index === current;
+    const adjacent = Math.abs(index - current) === 1;
+    const warm = !visited.includes(desk.id);
+    if (warm && index !== preview && !(adjacent && ready === id)) return [];
+    const alongside = preview === undefined ? adjacent : index === preview;
+    const side = active ? "current" : !alongside ? "parked" : index < current ? "above" : "below";
+    return [{ desk, active, warm, side }];
+  });
 }
+
+// Leaving the viewport suspends rendering of the paper tree, including periodic
+// refreshes. The next activation gets current props without rebuilding the DOM.
+export const DeskContents = memo(function DeskContents({ render }: {
+  active: boolean;
+  layout: string;
+  render(): ReactNode;
+}) {
+  return render();
+}, (before, after) => !before.active && !after.active && before.layout === after.layout);

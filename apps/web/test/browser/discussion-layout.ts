@@ -27,6 +27,7 @@ function mount(topic: boolean) {
     note: { ...note, id: otherPaper.id, title: otherPaper.title },
     body: "# 第二组样本\n\n第二组样本需要复核。\n\n# 结论\n\n保留其他标题。",
   } };
+  const reads = new Map<string, number>();
   const documentFor = (id: string) => id === otherPaper.id ? second : id === third.id
     ? { ...doc, document: { ...doc.document, note: { ...note, id: third.id, title: third.title } } } : doc;
   const desk = {
@@ -52,7 +53,10 @@ function mount(topic: boolean) {
     captures: async () => ({ captures: [] }),
     search: async () => ({ hits: [] }), notices: async () => ({ notices: [] }),
     readingFeed: undefined, readings: async () => [{ job, status: "done", desk: other, sources: [] }],
-    show: async (key: string) => { await loaded; return documentFor(key).document; },
+    show: async (key: string) => {
+      reads.set(key, (reads.get(key) ?? 0) + 1);
+      if (spread && key === third.id) app.dataset.thirdReads = String(reads.get(key));
+      await loaded; return documentFor(key).document; },
     knowledgeDocument: async (key: string) => documentFor(key),
     updateNote: async (_id: string, { title, body }: { title: string; body: string }) => {
       doc = { document: { ...doc.document, note: { ...note, title }, body }, revision: doc.revision + "1" };
@@ -261,7 +265,7 @@ async function verify() {
       assert(!view.contentDocument!.querySelector(".pd-discussion"), "did not close");
       if (page === "topic") {
         view.height = "600";
-        get("[data-reading]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        get(".pd-desk-row:not([inert]) [data-reading]").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
         await settle();
         get(".pd-editor-host [contenteditable=true]").focus();
         checkDesk("布局测试");
@@ -281,9 +285,9 @@ async function verify() {
   for (let i = 0; i < 120 && !doc.querySelector(handle); i++) await frame();
   const beforeLoad = box(handle);
   view.contentWindow!.dispatchEvent(new Event("release-documents"));
-  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-title-input").length !== 3; i++) await frame();
+  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-desk-row:not([inert]) .pd-title-input").length !== 3; i++) await frame();
   await settle();
-  assert(doc.querySelectorAll(".pd-title-input").length === 3, "editor controls missing");
+  assert(doc.querySelectorAll(".pd-desk-row:not([inert]) .pd-title-input").length === 3, "editor controls missing");
   const hit = doc.elementFromPoint(beforeLoad.x + beforeLoad.width / 2, beforeLoad.y + beforeLoad.height / 2);
   assert(get(handle).contains(hit) && Math.abs(box(handle).left - beforeLoad.left) <= 1,
     "drag handle shifted when editor loaded");
@@ -354,14 +358,18 @@ async function verify() {
   await settle();
   const before = scroll.scrollTop;
   assert(before > 0, "test paper not scrollable");
+  const readsBefore = doc.getElementById("app")!.dataset.thirdReads;
   down("ArrowUp");
   await waitForDesk("自由书桌");
-  assert(!doc.querySelector(".pd-stage"), "free desk not empty");
+  assert(!doc.querySelector(".pd-desk-row:not([inert]) .pd-stage"), "free desk not empty");
+  assert(stage.isConnected && !!stage.closest('[inert][aria-hidden="true"]'), "parked desk missing or interactive");
   down("ArrowDown");
   await waitForDesk("布局测试");
-  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-title-input").length !== 3; i++) await frame();
+  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-desk-row:not([inert]) .pd-title-input").length !== 3; i++) await frame();
   const restored = get(".pd-pane.active .pd-pane-content");
-  assert(get(".pd-stage").scrollLeft > 0 && get(".pd-target-trigger").title.includes("第三组样本"),
+  assert(restored === scroll && stage === get(".pd-desk-row:not([inert]) .pd-stage"), "rebuilt a warm desk");
+  assert(!!readsBefore && doc.getElementById("app")?.dataset.thirdReads === readsBefore, "reloaded unchanged paper on return");
+  assert(stage.scrollLeft > 0 && get(".pd-target-trigger").title.includes("第三组样本"),
     "lost strip position crossing empty desk");
   assert(Math.abs(restored.scrollTop - before) <= 1, "lost reading position " + restored.scrollTop);
   assert(restored.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, bubbles: true, cancelable: true })),

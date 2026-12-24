@@ -23,6 +23,7 @@ const noteLabels: Record<string, string> = translated({
 
 export function NoteSheet({
   id,
+  warm = false,
   session,
   revision,
   isReference,
@@ -46,6 +47,7 @@ export function NoteSheet({
   onSpeak,
 }: {
   id: string;
+  warm?: boolean;
   session: Session;
   revision: number;
   isReference?: boolean;
@@ -70,11 +72,11 @@ export function NoteSheet({
 }) {
   const { client } = session;
   const note = useResource(`pd:note:${id}`, revision, () => client.show(id, { includePrivate: true }), true);
-  const links = useResource(`pd:links:${id}`, revision, () => client.links(id, { includePrivate: true }), true);
+  const links = useResource(`pd:links:${id}`, revision, () => client.links(id, { includePrivate: true }), !warm);
 
   const noteId = note.data?.note.id;
   const editable = Boolean(
-    !isReference &&
+    !warm && !isReference &&
     noteId &&
     ["paper", "source", "idea", "experiment", "post", "ai-note", "asset"].includes(note.data?.note.type ?? ""),
   );
@@ -88,10 +90,10 @@ export function NoteSheet({
   const doc = useResource(editable ? `pd:doc:${noteId}` : undefined, revision, () => client.knowledgeDocument(noteId!), editable);
   const imageHosting = useResource(editable ? "pd:img-origins" : undefined, revision, () => client.imageHostingSettings(), editable);
   const annotationsRes = useResource(
-    noteId && !isReference ? `pd:ann:${noteId}` : undefined,
+    noteId && !warm && !isReference ? `pd:ann:${noteId}` : undefined,
     revision,
     () => client.deskAnnotations(noteId!),
-    Boolean(noteId && !isReference),
+    Boolean(noteId && !warm && !isReference),
   );
 
   const effectiveScrollKey = scrollKey ?? `note:${id}`;
@@ -143,13 +145,13 @@ export function NoteSheet({
     () => renderMarkdown(readingBody(display?.body ?? "", display?.note.title)),
     [display?.body, display?.note.title],
   );
-  const manuscript = useManuscript(client, scrollRef, html);
+  const manuscript = useManuscript(client, scrollRef, warm ? "" : html);
   const linkContext = display && { path: display.note.path, links: links.data };
   const currentTitle = titleDraft || display?.note.title || id;
 
   useEffect(() => {
-    if (display) callbacks.current.onTitleResolved?.(display.note.title, display.note.id);
-  }, [display?.note.title, display?.note.id]);
+    if (display && !warm) callbacks.current.onTitleResolved?.(display.note.title, display.note.id);
+  }, [warm, display?.note.title, display?.note.id]);
 
   const docId = doc.data?.document.note.id;
   useEffect(() => {
@@ -194,7 +196,7 @@ export function NoteSheet({
     }
   }, [doc.data, editingBody]);
 
-  useEffect(() => () => window.clearTimeout(vpTimer.current), []);
+  useEffect(() => () => window.clearTimeout(vpTimer.current), [isVisible, isFocused]);
 
   async function finishEditing() {
     if (await paper.current?.flush()) setEditingBody(false);
@@ -257,6 +259,7 @@ export function NoteSheet({
   // Viewport awareness: report the top visible paragraph(s) for whichever pane is focused (left or right).
   const reportViewport = useCallback(() => {
     if (!isFocused || !isVisible || !noteId || !onViewportContext || !scrollRef.current || !proseRef.current) return;
+    if (scrollRef.current.closest("[inert]")) return;
     const containerRect = scrollRef.current.getBoundingClientRect();
     const blocks = scrollRef.current.querySelectorAll("[data-pdf-page], [data-reading] :is(p, h1, h2, h3, li, blockquote)");
     const visible: string[] = [];
@@ -421,7 +424,7 @@ export function NoteSheet({
               {editable && doc.data ? (
                 <input
                   ref={el => { titleRef.current = el; }}
-                  value={titleDraft}
+                  value={bodyDraft === undefined ? display.note.title : titleDraft}
                   onChange={e => {
                     const next = e.target.value;
                     paper.current?.change(next, bodyDraft ?? display.body);

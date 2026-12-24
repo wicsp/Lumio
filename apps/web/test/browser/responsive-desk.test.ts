@@ -5,6 +5,7 @@ import {
   type DeskReference, type PaperRef,
 } from "../../src/client/desk/state.ts";
 import { discussionWidth } from "../../src/client/desk/discussion-model.ts";
+import { continuesWheelFling, glideDistance, glideStep } from "../../src/client/desk/desk-glide.ts";
 import { receiptStatus } from "../../src/client/desk/input-progress.tsx";
 
 const papers: PaperRef[] = ["a", "b", "c", "d"].map(id => ({ kind: "note", id }));
@@ -69,4 +70,30 @@ test("only dock when both reading and discussion fit, independent of orientation
   }
   expect(resolveStripMode(3, 1024 - discussionWidth(1024, 410).inset)).toBe("one-up");
   expect(resolveStripMode(3, 1440 - discussionWidth(1440, 410).inset)).toBe("two-up");
+});
+
+test("desk glide follows the pointer through the full height, with resistance only at the boundary", () => {
+  expect(glideDistance(820, 844, false)).toBe(820);
+  expect(glideDistance(-1000, 844, false)).toBe(-844);
+  expect(glideDistance(900, 844, true)).toBeLessThan(65);
+  expect(glideDistance(-45, 844, true)).toBe(-glideDistance(45, 844, true));
+});
+
+test("flicks, small accidental movements and reversals settle on the intended desk", () => {
+  expect(glideStep(12, 2, 820)).toBe(0);
+  expect(glideStep(50, .7, 820)).toBe(1);
+  expect(glideStep(-60, 0, 820)).toBe(0);
+  expect(glideStep(-130, 0, 820)).toBe(-1);
+  expect(glideStep(-130, .9, 820)).toBe(0);
+});
+
+test("a wheel burst split by a slow frame stays on one desk without blocking the next flick", () => {
+  // Captured after crossing the threshold on the first three wheel events.
+  expect(continuesWheelFling(1, 195, 213, 115)).toBe(true);
+  expect(continuesWheelFling(1, 213, 195, 76)).toBe(true);
+  expect(continuesWheelFling(1, 195, 143, 127)).toBe(true);
+  expect(continuesWheelFling(1, 143, 55, 18)).toBe(true);
+  expect(continuesWheelFling(1, 55, 143, 20)).toBe(false);
+  expect(continuesWheelFling(1, 55, -12, 18)).toBe(false);
+  expect(continuesWheelFling(-1, -55, -55, 220)).toBe(false);
 });

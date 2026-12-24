@@ -36,7 +36,7 @@ export function pollingRead<T>(read: () => Promise<T>, accept: (value: T) => voi
 }
 
 /** Keep the last successful value during refresh and hide it immediately when the scope changes. */
-export function useResource<T>(key: string | undefined, revision: number, load: () => Promise<T>, active = true): Resource<T> {
+export function useResource<T>(key: string | undefined, revision: number | string, load: () => Promise<T>, active = true): Resource<T> {
   const read = useRef(load);
   read.current = load;
   const reader = useRef<ReturnType<typeof pollingRead<T>> | undefined>(undefined);
