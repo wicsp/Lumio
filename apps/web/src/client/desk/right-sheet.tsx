@@ -124,7 +124,6 @@ function ApprovalSheetBody({
           )}
         </div>
         <div className="pd-sheet-actions">
-          <PaneLayoutButtons controls={paneControls} />
           <button
             type="button"
             onClick={() => setFlipped(v => !v)}
@@ -140,6 +139,7 @@ function ApprovalSheetBody({
           >
             <X size={14} strokeWidth={1.6} />
           </button>
+          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 
@@ -293,7 +293,6 @@ function JobSheetBody({
           )}
         </div>
         <div className="pd-sheet-actions">
-          <PaneLayoutButtons controls={paneControls} />
           {isLive && (
             <button
               type="button"
@@ -319,6 +318,7 @@ function JobSheetBody({
           >
             <X size={14} strokeWidth={1.6} />
           </button>
+          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 

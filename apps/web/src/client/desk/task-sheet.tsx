@@ -184,7 +184,6 @@ export function TaskSheet({
         </div>
 
         <div className="pd-sheet-actions">
-          <PaneLayoutButtons controls={paneControls} />
           {!flipped && task && (
             <button
               type="button"
@@ -221,6 +220,7 @@ export function TaskSheet({
               </button>
             )
           )}
+          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 

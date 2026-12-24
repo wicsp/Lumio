@@ -219,7 +219,6 @@ export function HomeSheet({
         </div>
 
         <div className="pd-sheet-actions">
-          <PaneLayoutButtons controls={paneControls} />
           {!flipped && (
             <button
               type="button"
@@ -246,6 +245,7 @@ export function HomeSheet({
               收离桌面
             </button>
           )}
+          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 

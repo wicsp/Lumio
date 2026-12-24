@@ -1071,6 +1071,7 @@
   height: 100%;
   container-type: inline-size;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   /* Horizontal swipes must reach the outer snap stage. */
   overscroll-behavior-y: contain;
   position: relative;
