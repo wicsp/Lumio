@@ -318,7 +318,6 @@ export function NoteSheet({
         </div>
 
         <div className="pd-sheet-actions">
-          <PaneLayoutButtons controls={paneControls} />
           {!isReference && !flipped && aiAnnotations.length > 0 && (
             <button
               type="button"
@@ -382,6 +381,7 @@ export function NoteSheet({
               </button>
             )
           )}
+          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 

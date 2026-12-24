@@ -17,6 +17,11 @@ function mount(topic: boolean) {
   let doc = { document: { note, frontmatter: {}, body: "第一组样本已经完成初步标注。" }, revision: "test" };
   const otherPaper = { ...paper, id: "idea_00000000000000000000000002", title: "第二组样本" };
   const spread = location.search.includes("spread");
+  // Exercise the interval between desk metadata and the editable note arriving.
+  const loaded = spread ? new Promise<void>(resolve => {
+    window.addEventListener("release-documents", () => resolve(), { once: true });
+  }) : Promise.resolve();
+  if (spread) doc.document.body = "第一组样本已经完成初步标注。\n\n".repeat(45);
   const second = { ...doc, document: { ...doc.document,
     note: { ...note, id: otherPaper.id, title: otherPaper.title },
     body: "# 第二组样本\n\n第二组样本需要复核。\n\n# 结论\n\n保留其他标题。",
@@ -42,7 +47,8 @@ function mount(topic: boolean) {
     mainInputs: async () => ({ items: [] }), jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: empty,
     search: async () => ({ hits: [] }), notices: async () => ({ notices: [] }),
     readingFeed: undefined, readings: empty,
-    show: async (key: string) => documentFor(key).document, knowledgeDocument: async (key: string) => documentFor(key),
+    show: async (key: string) => { await loaded; return documentFor(key).document; },
+    knowledgeDocument: async (key: string) => documentFor(key),
     updateNote: async (_id: string, { title, body }: { title: string; body: string }) => {
       doc = { document: { ...doc.document, note: { ...note, title }, body }, revision: doc.revision + "1" };
       return doc;
@@ -265,8 +271,16 @@ async function verify() {
     view.src = "/?spread";
   });
   const doc = view.contentDocument!;
-  for (let i = 0; i < 120 && doc.querySelectorAll("[data-reading]").length !== 2; i++) await frame();
+  const splitButton = ".pd-pane.active .pd-sheet-layout-btn";
+  for (let i = 0; i < 120 && !doc.querySelector(splitButton); i++) await frame();
+  const beforeLoad = box(splitButton);
+  view.contentWindow!.dispatchEvent(new Event("release-documents"));
+  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-title-input").length !== 2; i++) await frame();
   await settle();
+  assert(doc.querySelectorAll(".pd-title-input").length === 2, "editor controls missing");
+  const hit = doc.elementFromPoint(beforeLoad.x + beforeLoad.width / 2, beforeLoad.y + beforeLoad.height / 2);
+  assert(get(splitButton).contains(hit) && Math.abs(box(splitButton).left - beforeLoad.left) <= 1,
+    "layout action shifted when editor loaded");
   assert(doc.querySelectorAll(".pd-index-chip").length === 2, "missing material index");
   assert(!doc.querySelector(".pd-spine"), "unexpected spine");
   get(".pd-target-trigger").click();
