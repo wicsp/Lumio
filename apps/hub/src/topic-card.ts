@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   AssistantModelResponse,
   DeskBrief,
-  LinksResult,
   NoteDetail,
   type DeskTopic,
   type WorkTask,
@@ -15,8 +14,6 @@ import { containsSensitiveText } from "./security-review.ts";
 import { conflict, denied, type SelectModel } from "./revisions.ts";
 
 interface TopicModules {
-  assistantMain: import("./assistant-main.ts").AssistantMainConversations;
-  assistantStore: import("@lumio/storage").SqliteAssistantStore;
   resources: import("./resources.ts").Resources;
   deskStore: import("./desk-store.ts").DeskStore;
   work: import("@lumio/work").WorkService;
@@ -30,11 +27,8 @@ type Candidate = { task: WorkTask; signal: TopicSignal; runs: TopicSignal["runs"
 // never creates a dependency or gives a model permission to change a task.
 export function taskEvidence(
   topic: DeskTopic,
-  papers: string[],
-  links: string[],
   tasks: readonly WorkTask[],
   jobs: readonly Job[],
-  origins: readonly { task: string; page: string }[] = [],
 ) {
   const excluded = new Set(topic.excluded);
   const visible = new Map(tasks.filter((t) => !excluded.has(t.id)).map((t) => [t.id, t]));
@@ -51,13 +45,11 @@ export function taskEvidence(
     if (visible.has(task) && !signals.has(task)) signals.set(task, { task, reason, via, runs: runs.get(task) ?? [] });
   };
   for (const id of topic.watching) add(id, "watch");
-  const materials = new Set([topic.home, ...papers, ...links]);
-  for (const id of materials) add(id, "material");
   for (const task of visible.values()) {
-    const ref = task.references.find((r) => materials.has(r.id));
-    if (ref) add(task.id, "reference", ref.id);
+    if (task.topic_ids?.includes(topic.id)) add(task.id, "owner");
+    else if (!task.topic_ids && task.references.some(r => r.module === "knowledge" && r.id === topic.home))
+      add(task.id, "reference", topic.home);
   }
-  for (const { task, page } of origins) if (materials.has(page)) add(task, "discussion", page);
   const queue = [...signals.keys()];
   for (let i = 0; i < queue.length && i < 200; i++) {
     const task = visible.get(queue[i]!)!;
@@ -101,7 +93,6 @@ export class TopicCards {
       if (item.status === "visible" && (await this.m.resources.resolve(resource, human)).status === "visible")
         materials.push({ id: resource, title: item.title.slice(0, 180) });
     }
-    const links: string[] = [];
     let body = "";
     if (materials.some((p) => p.id === topic.home)) {
       const detail = await this.m.capabilities
@@ -109,37 +100,16 @@ export class TopicCards {
         .then((r) => NoteDetail.parse(r.result))
         .catch(() => undefined);
       if (detail && !containsSensitiveText(detail.body)) body = detail.body.slice(0, 1800);
-      const graph = await this.m.capabilities
-        .execute("knowledge.note.links", { ref: topic.home }, agent)
-        .then((r) => LinksResult.parse(r.result))
-        .catch(() => undefined);
-      if (graph)
-        for (const link of [...graph.outgoing, ...graph.incoming].slice(0, 40))
-          if (
-            link.note?.id &&
-            (await this.m.resources.resolve(link.note.id, human)).status === "visible" &&
-            (await this.m.resources.resolve(link.note.id, agent)).status === "visible"
-          )
-            links.push(link.note.id);
     } else return denied();
     const tasks = this.m.work.tasks();
     const jobs = allowed("execution.read") ? this.hub.executionStore.list() : [];
-    const main = this.m.assistantMain.mainConversation(owner);
-    const data = taskEvidence(
-      topic,
-      materials.map((p) => p.id),
-      links,
-      tasks,
-      jobs,
-      main ? this.m.assistantStore.taskOrigins(owner, main) : [],
-    );
+    const data = taskEvidence(topic, tasks, jobs);
     const fingerprint = createHash("sha256")
       .update(
         JSON.stringify([
           topic,
           materials,
           body,
-          links,
           data.signals,
           data.candidates.map(({ task, runs }) => [task.id, task.revision, task.blocked_by, runs]),
         ]),

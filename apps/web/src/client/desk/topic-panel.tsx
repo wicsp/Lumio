@@ -6,7 +6,7 @@ import type { DeskBrief, DeskTopic, Job, TopicCommand, WorkProject, WorkTask } f
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand, workPatchCommand } from "../commands.ts";
 import { ago, dueLabel } from "../format.ts";
-import { runningTopicTasks } from "../execution-groups.ts";
+import type { topicTaskGroups } from "../execution-groups.ts";
 import { t } from "../i18n.ts";
 import { turnGroup, turnText } from "../turn.ts";
 import type { DeskModel, PaperRef } from "./state.ts";
@@ -277,6 +277,7 @@ export function TopicDialog({
 }
 
 const reasons = {
+  owner: "Owning topics",
   discussion: "创建时正在阅读",
   watch: "本桌关注",
   dependency: "依赖",
@@ -299,7 +300,7 @@ export function DeskActivityPopover({
   jobs,
   brief,
   briefLoading,
-  briefError,
+  groups,
   runsUnavailable,
   runsLoading,
   session,
@@ -323,7 +324,7 @@ export function DeskActivityPopover({
   jobs: readonly Job[];
   brief?: DeskBrief;
   briefLoading: boolean;
-  briefError?: unknown;
+  groups?: ReturnType<typeof topicTaskGroups>;
   runsUnavailable: boolean;
   runsLoading: boolean;
   session: Session;
@@ -357,7 +358,7 @@ export function DeskActivityPopover({
   const topic = desk.topic;
   const project = desk.project;
   const byId = new Map(tasks.map(item => [item.id, item]));
-  const topicRunning = topic ? runningTopicTasks(brief?.signals ?? [], byId, jobs) : [];
+  const topicRunning = groups?.running ?? [];
   const legacyTasks = project
     ? tasks.filter(item => item.project === project.id && item.outcome === "open")
     : [];
@@ -564,9 +565,9 @@ export function DeskActivityPopover({
                 </h3>
               </div>
 
-              {runsUnavailable || briefError !== undefined ? (
+              {runsUnavailable ? (
                 <p role="alert" className="pd-alert">{t("Could not refresh task status.")}</p>
-              ) : runsLoading || !brief ? (
+              ) : runsLoading ? (
                 !error && <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("Checking…")}</p>
               ) : topicRunning.length === 0 ? (
                 <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("No tasks are running for this topic.")}</p>
@@ -612,7 +613,7 @@ export function DeskActivityPopover({
                         ))}
                       </div>
                       <details className="text-[12px] text-[var(--pd-ink-3)]">
-                        <summary className="cursor-pointer hover:text-[var(--pd-ink-2)]">{reasons[s.reason]}</summary>
+                        <summary className="cursor-pointer hover:text-[var(--pd-ink-2)]">{s.reason === "owner" ? t(reasons.owner) : reasons[s.reason]}</summary>
                         <div className="mt-1.5 pl-3 border-l border-[var(--pd-edge-strong)] space-y-1.5">
                           {s.via && (
                             <p className="text-[var(--pd-ink-2)]">
@@ -652,6 +653,27 @@ export function DeskActivityPopover({
                   ))}
                 </div>
               )}
+              {groups && !runsUnavailable && !runsLoading && ([
+                ["queued", "Queued or assigned"], ["needs", "Needs you"], ["review", "Ready for review"],
+                ["other", "Other open tasks"], ["history", "Task history"],
+              ] as const).map(([key, label]) => groups[key].length > 0 && (
+                <details key={key} className="pd-disclosure" open={key !== "history"}>
+                  <summary>{t(label)} · {groups[key].length}</summary>
+                  <div className="pd-disclosure-body">
+                    {groups[key].map(task => (
+                      <button key={task.id} type="button" className="pd-sum-item" onClick={() => {
+                        onClose();
+                        onShowTask({ kind: "task", id: task.id, title: task.title });
+                      }}>
+                        <span className="truncate">{task.title}</span>
+                        <span className="shrink-0 text-[11.5px] text-[var(--pd-ink-3)]">
+                          {task.turn.reason === "working" ? t(key === "queued" ? "Queued or assigned" : "Checking…") : turnText(task)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+              ))}
               {brief?.partial && <p className="text-[12px] text-[var(--pd-ink-3)]">{t("Only some related tasks were checked.")}</p>}
             </section>
           )}
@@ -968,7 +990,7 @@ export function TopicManageModal({
                 e.preventDefault();
                 if (!title.trim()) return;
                 void run(async () => {
-                  const res = await session.client.workCommand(taskCreateCommand({ title: title.trim(), description: "" }));
+                  const res = await session.client.workCommand(taskCreateCommand({ title: title.trim(), description: "", topic_ids: [topic.id] }));
                   setTitle("");
                   refresh();
                   if (res.kind === "task") await attention(res.task.id, "watch");

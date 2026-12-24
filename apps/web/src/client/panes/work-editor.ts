@@ -1,3 +1,4 @@
+import { taskTopicChoices } from "../execution-groups.ts";
 import { chooseGitHubRepository } from "../github-settings.ts";
 import { editProjectHelpers } from "../project-helpers.ts";
 import { openProjectDeliverySetup } from "../project-delivery-setup.ts";
@@ -12,7 +13,7 @@ import { observeAction } from "../usage-observations.ts";
  * - 委派是单独的明确动作；一轮成功也不会自动完成任务。有交接计划时，下一轮交给计划里写明的 agent。
  * - 讨论、轮次和交接记录按时间合并成一条时间线。
  */
-import { lumioLink, PROJECT_STATUSES, type ResourceRef, type WorkAttention, type WorkProject, type WorkTask, type WorkTaskDetail, type WorkCommandRequest } from "@lumio/schema";
+import { lumioLink, PROJECT_STATUSES, type DeskTopic, type ResourceRef, type WorkAttention, type WorkProject, type WorkTask, type WorkTaskDetail, type WorkCommandRequest } from "@lumio/schema";
 import { errorText, isConflict, type Client, type HubExtras } from "../api.ts";
 import { attentionCard, attentionFor } from "../attention-card.ts";
 import { jobActivityBadge } from "../job-activity.ts";
@@ -81,6 +82,7 @@ export class WorkEditor {
   private delegateButton?: HTMLButtonElement;
   private dispatchReceipt?: { target: string; job: string; revision: number };
   private detailInput?: WorkTaskDetail;
+  private topics?: DeskTopic[];
 
   /** 讨论输入框聚焦并按提醒类型改写提示（「需要你处理」的回答、意见、带修改重试都在这里写）。 */
   private reply?: (kind: WorkAttention["kind"]) => void;
@@ -146,6 +148,11 @@ export class WorkEditor {
     if ("task" in input) {
       if (input.task.plan) followup.append(this.planSection(input.task));
       this.detailInput = input;
+      void client.deskState().then(state => {
+        if (!this.active || !state.topics) return;
+        this.topics = state.topics;
+        this.renderProps();
+      }).catch(() => { /* Tasks are also available without desk access. */ });
       followup.append(this.relations);
       this.renderRelations();
       void this.refreshRelatedTasks();
@@ -179,7 +186,7 @@ export class WorkEditor {
       if (input.task.references.length) references.append(h("section", { class: "section" },
         h("div", { class: "section-head" }, h("h3", {}, t("References")), h("span", { class: "count" }, input.task.references.length)),
         h("ul", {}, ...input.task.references.map(ref => {
-          const label = ref.label ?? ref.id;
+          const label = ref.module === "assistant" ? t("Source conversation") + " · " + ref.id : ref.label ?? ref.id;
           return h("li", {}, ref.module === "knowledge"
             ? h("a", { href: lumioLink(ref.id), class: "resource-link", "data-resource": ref.id }, label)
             : ref.module === "execution" && ref.id.startsWith("job_")
@@ -298,6 +305,19 @@ export class WorkEditor {
         [{ value: "", label: t("No project"), selected: !r.project }, ...this.projects.map(p => ({ value: p.id, label: p.title, icon: icon("folder"), selected: p.id === r.project }))],
         value => void this.patch({ project: value || null }, projectBtn, t("Project updated")), { filter: this.projects.length > 6, placeholder: t("Find a project") }));
       primary.push(row(t("Project"), "folder", projectBtn), row(t("Due"), "calendar", this.dateInput("due", r.due)));
+
+      if (this.topics) {
+        const { owned, ids, label } = taskTopicChoices(r, this.topics);
+        const button = h("button", { type: "button", class: "prop-btn" }, owned.map(label).join(" / ") || t("No topic"));
+        button.onclick = () => openMenu(button, [
+          { value: "", label: t("No topic"), selected: !owned.length },
+          ...[...ids].map(id => ({ value: id, label: label(id), selected: owned.includes(id) })),
+        ], id => {
+          const topic_ids = !id ? [] : owned.includes(id) ? owned.filter(t => t !== id) : [...owned, id];
+          void this.patch({ topic_ids }, button, t("Topics updated"));
+        }, { filter: ids.size > 6 });
+        primary.push(row(t("Owning topics"), "link", button));
+      }
 
       // Without an override, delegation inherits the project's working directory.
       const inherited = project?.workdir;

@@ -1,3 +1,5 @@
+import type { DeskTopic } from "@lumio/schema";
+import { taskTopicChoices } from "../execution-groups.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Lock, Play, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
@@ -11,6 +13,7 @@ import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
 export function TaskSheet({
+  topics, sendingTopic,
   id,
   session,
   revision,
@@ -29,6 +32,8 @@ export function TaskSheet({
   onRefresh,
   onSpeak,
 }: {
+  topics: DeskTopic[];
+  sendingTopic?: DeskTopic;
   id: string;
   session: Session;
   revision: number;
@@ -126,12 +131,35 @@ export function TaskSheet({
     }
   }
 
+  const choices = task && taskTopicChoices(task, topics);
+  const owned = choices?.owned ?? [];
+
+  async function saveTopics(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!task || busy) return;
+    const topic_ids = new FormData(event.currentTarget).getAll("topic").map(String);
+    const cmd = workPatchCommand(task, { topic_ids });
+    if (!cmd) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await client.workCommand(cmd);
+      if (result.kind === "task" && detail.data) detail.replace({ ...detail.data, task: result.task });
+      onRefresh();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runDelegate() {
     if (!task || !task.next_target?.target || busy) return;
     setBusy(true);
     setError("");
     try {
-      await client.workCommand(dispatchCommand(task, task.next_target.target));
+      const inherit = !owned.length && sendingTopic ? [sendingTopic.id] : undefined;
+      await client.workCommand(dispatchCommand(task, task.next_target.target, undefined, false, undefined, inherit));
       onRefresh();
       onSpeak(`已将《${task.title}》委托给 ${task.next_target.target}。`);
     } catch (cause) {
@@ -245,6 +273,19 @@ export function TaskSheet({
                 aria-label={t("Title")}
               />
 
+              {choices && <details className="pd-disclosure">
+                <summary>{t("Owning topics")} · {owned.map(choices.label).join(" / ") || t("No topic")}</summary>
+                <form key={task.revision} className="pd-disclosure-body space-y-2" onSubmit={saveTopics}>
+                  {[...choices.ids].map(id => (
+                    <label key={id} className="flex items-center gap-2 text-[13px]" title={id}>
+                      <input type="checkbox" name="topic" value={id} disabled={busy} defaultChecked={owned.includes(id)} />
+                      {choices.label(id)}
+                    </label>
+                  ))}
+                  <button type="submit" className="pd-btn pd-btn-sm" disabled={busy}>{t("Save")}</button>
+                </form>
+              </details>}
+
               {blockers.length > 0 && (
                 <div className="pd-callout is-ochre space-y-2">
                   <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--pd-ochre)]">
@@ -301,6 +342,10 @@ export function TaskSheet({
                       #{tag}
                     </span>
                   ))}
+                  {task.references?.filter(ref => ref.module === "assistant").map(ref => (
+                    <span key={ref.id} className="pd-tag" title={ref.id}>{t("Source conversation")} · {ref.id.slice(-6)}</span>
+                  ))}
+                  {task.references?.some(ref => ref.module === "knowledge") && <span>{t("Reference material")}</span>}
                   {task.references?.map((ref, idx) =>
                     ref.module === "knowledge" && ref.id ? (
                       <button

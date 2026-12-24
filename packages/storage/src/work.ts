@@ -25,6 +25,8 @@ export class SqliteWorkStore implements WorkStore {
         created TEXT NOT NULL, updated TEXT NOT NULL, tags TEXT NOT NULL CHECK(json_valid(tags)),
         refs TEXT NOT NULL CHECK(json_valid(refs)), workdir TEXT, model TEXT, gpus TEXT, timeout_minutes INTEGER,
         created_by TEXT, updated_by TEXT);
+      CREATE TABLE IF NOT EXISTS work_task_topics (
+        task TEXT PRIMARY KEY REFERENCES work_tasks(id) ON DELETE CASCADE, topic_ids TEXT NOT NULL CHECK(json_valid(topic_ids)));
       CREATE INDEX IF NOT EXISTS work_tasks_project ON work_tasks(project);
       CREATE TABLE IF NOT EXISTS work_dependencies (task TEXT NOT NULL REFERENCES work_tasks(id), dependency TEXT NOT NULL REFERENCES work_tasks(id),
         PRIMARY KEY(task,dependency), CHECK(task<>dependency));
@@ -113,16 +115,17 @@ export class SqliteWorkStore implements WorkStore {
 
   private readTask(row: Record<string, unknown> | null, batchDependencies?: Map<string, string[]>): WorkTask | undefined {
     if (!row) return;
-    const { refs, turn, plan, grants, ...fields } = Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+    const { refs, turn, plan, grants, topic_ids, ...fields } = Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
     const dependencies = batchDependencies?.get(String(row.id)) ?? (batchDependencies ? [] : this.db.query<{ dependency: string }, [string]>("SELECT dependency FROM work_dependencies WHERE task=? ORDER BY rowid").all(String(row.id)).map((value) => value.dependency));
     return WorkTask.parse({ ...fields, schema_version: 3, type: "task", turn: JSON.parse(String(turn)), plan: plan ? JSON.parse(String(plan)) : undefined,
+      topic_ids: topic_ids ? JSON.parse(String(topic_ids)) : undefined,
       grants: grants ? JSON.parse(String(grants)) : undefined, tags: JSON.parse(String(row.tags)), references: JSON.parse(String(refs)),
       gpus: row.gpus === null ? undefined : JSON.parse(String(row.gpus)), dependencies });
   }
   purgedTask(id: string): boolean {
     return !!this.db.query("SELECT 1 FROM work_purged_tasks WHERE id=?").get(id);
   }
-  task(id: string): WorkTask | undefined { return this.readTask(this.db.query<Record<string, unknown>, [string]>("SELECT * FROM work_tasks WHERE id=? AND id NOT IN (SELECT id FROM work_purged_tasks)").get(id)); }
+  task(id: string): WorkTask | undefined { return this.readTask(this.db.query<Record<string, unknown>, [string]>("SELECT t.*, x.topic_ids FROM work_tasks t LEFT JOIN work_task_topics x ON x.task=t.id WHERE id=? AND id NOT IN (SELECT id FROM work_purged_tasks)").get(id)); }
   tasksReferencingKnowledge(id: string): Pick<WorkTask, "id" | "title">[] {
     return this.db.query<Pick<WorkTask, "id" | "title">, [string]>(`
       SELECT task.id, task.title FROM work_task_knowledge_refs AS ref
@@ -138,7 +141,7 @@ export class SqliteWorkStore implements WorkStore {
     for (const row of this.db.query<{ task: string; dependency: string }, []>("SELECT task,dependency FROM work_dependencies ORDER BY rowid").all()) {
       const ids = dependencies.get(row.task) ?? []; ids.push(row.dependency); dependencies.set(row.task, ids);
     }
-    return this.db.query<Record<string, unknown>, []>("SELECT * FROM work_tasks WHERE id NOT IN (SELECT id FROM work_purged_tasks) ORDER BY created,id")
+    return this.db.query<Record<string, unknown>, []>("SELECT t.*, x.topic_ids FROM work_tasks t LEFT JOIN work_task_topics x ON x.task=t.id WHERE id NOT IN (SELECT id FROM work_purged_tasks) ORDER BY created,id")
       .all().map(row => this.readTask(row, dependencies)!);
   }
   putTask(input: WorkTask): void {
@@ -152,6 +155,11 @@ export class SqliteWorkStore implements WorkStore {
         value.id, value.title, value.description, value.revision, value.outcome, JSON.stringify(value.turn), value.plan ? JSON.stringify(value.plan) : null, value.grants ? JSON.stringify(value.grants) : null, value.project ?? null, value.parent ?? null,
         value.due ?? null, value.created, value.updated, JSON.stringify(value.tags), JSON.stringify(value.references),
         value.workdir ?? null, value.model ?? null, value.gpus === undefined ? null : JSON.stringify(value.gpus), value.timeout_minutes ?? null, value.created_by, value.updated_by);
+      if (value.topic_ids !== undefined) {
+        this.db.query(`INSERT INTO work_task_topics(task,topic_ids) VALUES (?,?)
+          ON CONFLICT(task) DO UPDATE SET topic_ids=excluded.topic_ids WHERE topic_ids<>excluded.topic_ids`)
+          .run(value.id, JSON.stringify(value.topic_ids));
+      }
       this.db.query("DELETE FROM work_dependencies WHERE task=?").run(value.id);
       const insert = this.db.query("INSERT INTO work_dependencies(task,dependency) VALUES (?,?)");
       for (const dependency of value.dependencies) insert.run(value.id, dependency);
@@ -231,7 +239,7 @@ export class SqliteWorkStore implements WorkStore {
     if (kind === "project") this.db.query("DELETE FROM work_projects WHERE id=?").run(id);
     else {
       // Preserve incoming foreign keys and round associations with a scrubbed, invisible ID row.
-      for (const table of ["work_comments", "work_turns", "work_dependencies"]) this.db.query(`DELETE FROM ${table} WHERE task=?`).run(id);
+      for (const table of ["work_comments", "work_turns", "work_dependencies", "work_task_topics"]) this.db.query(`DELETE FROM ${table} WHERE task=?`).run(id);
       const epoch = "1970-01-01T00:00:00.000Z";
       this.db.query(`UPDATE work_tasks SET title='',description='',revision=1,outcome='cancelled',turn=?,plan=NULL,grants=NULL,
         project=NULL,parent=NULL,due=NULL,created=?,updated=?,tags='[]',refs='[]',workdir=NULL,model=NULL,gpus=NULL,

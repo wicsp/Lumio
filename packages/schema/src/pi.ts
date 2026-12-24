@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TaskTopicIds } from "./work.ts";
 import { AgentTarget, idOf } from "./common.ts";
 import { DeviceOffset, FileSearch } from "./device-files.ts";
 import { WorkspaceSave } from "./workspace.ts";
@@ -15,6 +16,7 @@ export const PiFileSearch = FileSearch.extend({limit: KnowledgeSearchArgs.shape.
 export const PiDelegate = z.strictObject({
   title: z.string().trim().min(1).max(200),
   to: AgentTarget.refine(value => value.includes("@")),
+  topic_ids: TaskTopicIds.optional(),
   brief: z.string().trim().max(2400).optional(),
   method: z.literal("typst").optional(),
 });

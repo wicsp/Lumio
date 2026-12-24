@@ -14,6 +14,9 @@ import { TrashItem } from "./trash.ts";
  * - Task 的 outcome 与 turn 由独立命令改变；委派必须用 work.task.dispatch（ADR 0032）。
  */
 
+export const TopicId = z.string().regex(/^desk_[0-9A-HJKMNP-TV-Z]{26}$/);
+export const TaskTopicIds = z.array(TopicId).max(100).describe("Owning desk_ IDs, independent of references. [] clears ownership.");
+
 export const MODULES = ["knowledge", "work", "execution", "assistant", "personal"] as const;
 export const Module = z.enum(MODULES);
 
@@ -197,6 +200,7 @@ export const WorkTask = z
     dependencies: z.array(idOf("task")),
     blocked_by: z.array(idOf("task")).optional().describe("读取时推导，不存储，不可提交；缺失与 [] 等价（ADR 0039）"),
     next_target: NextTarget.optional().describe("不带 to 委派时会交给谁：计划步骤 → 最近一轮 → 项目默认；读取时推导，不存储，不可提交；无法解析时缺失（ADR 0044）"),
+    topic_ids: TaskTopicIds.optional(),
     references: z.array(ResourceRef),
     due: Timestamp.optional(),
     ...RunConfigShape,
@@ -266,6 +270,7 @@ export const WorkTaskPatch = z
     project: idOf("prj").nullable().optional().describe("null：清空"),
     parent: idOf("task").nullable().optional().describe("null：清空"),
     dependencies: z.array(idOf("task")).optional().describe("整体替换"),
+    topic_ids: TaskTopicIds.optional(),
     references: z.array(ResourceRef).optional().describe("整体替换"),
     due: Timestamp.nullable().optional().describe("null：清空"),
     workdir: RunConfigShape.workdir.unwrap().nullable().optional(),
@@ -308,6 +313,7 @@ export const WorkTaskCreate = z.strictObject({
     project: idOf("prj").optional(),
     parent: idOf("task").optional(),
     dependencies: z.array(idOf("task")).optional().describe("缺省 []"),
+    topic_ids: TaskTopicIds.optional(),
     references: z.array(ResourceRef).optional().describe("缺省 []"),
     tags: z.array(z.string()).optional().describe("缺省 []"),
     due: Timestamp.optional(),
@@ -330,6 +336,7 @@ export const WorkTaskDispatch = z.strictObject({
   op: z.literal("work.task.dispatch"),
   args: z.strictObject({
     task: idOf("task"),
+    topic_ids: TaskTopicIds.optional(),
     interaction: z.literal("interactive").optional(),
     connection: idOf("aic").optional(),
     to: AgentTarget.optional().describe("委派给谁；缺省依次用交接计划步骤、最近一轮的 agent、项目默认执行者，都没有时须指定（ADR 0044）"),

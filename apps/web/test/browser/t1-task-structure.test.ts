@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { WorkCommandRequest, type WorkTask } from "@lumio/schema";
 import { isBlocked, turnGroup } from "../../src/client/turn.ts";
 import { allTags, blockingTitles, childProgress, normalizeTag, parentCandidates, prerequisiteCandidates, prerequisiteState } from "../../src/client/task-structure.ts";
-import { taskCreateCommand, workPatchCommand } from "../../src/client/commands.ts";
+import { dispatchCommand, taskCreateCommand, workPatchCommand } from "../../src/client/commands.ts";
 
 const at = "2026-11-08T00:00:00Z";
 const id = (n: number) => `task_01JABCDEFGHJKMNPQRSTVWXY${String(n).padStart(2, "0")}`;
@@ -111,4 +111,17 @@ describe("T1-4 structure helpers", () => {
     expect(patch.operation).toMatchObject({ op: "work.task.update", args: { patch: { dependencies: [id(2), id(3), id(9), id(5)] } } });
     expect(workPatchCommand(tasks[0]!, { tags: ["ui", "infra"] })).toBeUndefined();
   });
+});
+
+test("topic commands preserve the displayed revision and leave references intact", () => {
+  const a = "desk_00000000000000000000000001", b = "desk_00000000000000000000000002";
+  const current = task(1, { revision: 7, topic_ids: [a], references: [{module:"knowledge",id:"idea_00000000000000000000000001"}] });
+  const create = taskCreateCommand({title:"Test",topic_ids:[a,b]});
+  expect(WorkCommandRequest.parse(create).operation.args).toEqual({title:"Test",topic_ids:[a,b]});
+  const clear = workPatchCommand(current, {topic_ids:[]});
+  expect(WorkCommandRequest.parse(clear).operation.args).toEqual({task:current.id, expected_revision:7, patch:{topic_ids:[]}});
+  expect(workPatchCommand(current, {topic_ids:[a]})).toBeUndefined();
+  const dispatch = dispatchCommand(current,"codex@test",undefined,false,undefined,[b]);
+  expect(WorkCommandRequest.parse(dispatch).operation.args).toMatchObject({topic_ids:[b], expected_revision:7});
+  expect(WorkCommandRequest.safeParse(taskCreateCommand({title:"Test",topic_ids:[current.references[0]!.id]})).success).toBe(false);
 });

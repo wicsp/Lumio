@@ -569,6 +569,7 @@ export class WorkService {
         }
         case "work.task.create": {
           const task = WorkTask.parse({ ...operation.args, schema_version: 3, type: "task", id: this.context.id("task"),
+            topic_ids: [...new Set(operation.args.topic_ids)],
             description: operation.args.description ?? "", tags: operation.args.tags ?? [], ...nextTurn({ kind: "create" }, time), dependencies: operation.args.dependencies ?? [], references: operation.args.references ?? [],
             revision: 1, created: time, updated: time, created_by: actor, updated_by: actor });
           this.checkTask(task); this.store.putTask(task); this.initialTurn(task, actor); result = { kind: "task", task }; break;
@@ -576,7 +577,8 @@ export class WorkService {
         case "work.task.update": {
           const current = this.visibleTask(operation.args.task);
           if (current.revision !== operation.args.expected_revision) throw new WorkError("CONFLICT", { key: "index.task_changed_reload_before_saving", args: [] });
-          const task = WorkTask.parse({ ...patch(current, operation.args.patch), revision: current.revision + 1, updated: time, updated_by: actor });
+          const fields = operation.args.patch;
+          const task = WorkTask.parse({ ...patch(current, fields), ...(fields.topic_ids && { topic_ids: [...new Set(fields.topic_ids)] }), revision: current.revision + 1, updated: time, updated_by: actor });
           this.checkTask(task, current); this.store.putTask(task);
           result = { kind: "task", task }; break;
         }
@@ -706,7 +708,8 @@ export class WorkService {
           if (operation.args.expected_revision !== undefined && task.revision !== operation.args.expected_revision) {
             throw new WorkError("CONFLICT", { key: "index.task_changed_reload_before_dispatching", args: [] });
           }
-          result = this.dispatchTask(task, operation.args, actor, time, caller, approval?.targetSource); break;
+          const topics = operation.args.topic_ids;
+          result = this.dispatchTask(topics ? { ...task, topic_ids: [...new Set(topics)] } : task, operation.args, actor, time, caller, approval?.targetSource); break;
         }
       }
       result = WorkCommandResult.parse(result);

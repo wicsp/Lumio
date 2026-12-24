@@ -554,8 +554,10 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
       const referenceCount = operation.op === "work.task.delete" && identity.actor.role === "human"
         && !(receipt?.kind === "trashed" && receipt.knowledge_references !== undefined)
         ? await modules.resources.count(operation.args.task, identity) : undefined;
+      const workRequest = route.operation === "work.command" ? WorkCommandRequest.parse(body) : undefined;
+      const checkTopics = workRequest && await modules.workCommands.topics.prepare(workRequest.operation, identity);
       const result = store.db.transaction(() => {
-        const value = route.operation === "work.command" ? modules.workCommands.execute(WorkCommandRequest.parse(body), identity) : modules.routines.command(body, identity.actor.id);
+        const value = workRequest ? modules.workCommands.execute(workRequest, identity, undefined, undefined, checkTopics) : modules.routines.command(body, identity.actor.id);
         store.audit(identity, route.operation, decision.result, undefined, "applied");
         if (referenceCount !== undefined && "kind" in value && value.kind === "trashed" && value.knowledge_references === undefined) {
           modules.workStore.saveTrashReferenceCount(identity.actor.id, request_id, referenceCount);

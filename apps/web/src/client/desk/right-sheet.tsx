@@ -1,3 +1,4 @@
+import type { DeskTopic } from "@lumio/schema";
 import { useRef, useState } from "react";
 import { ArrowRight, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
@@ -397,6 +398,7 @@ function JobSheetBody({
 }
 
 export function RightSheetBody({
+  topics, sendingTopic,
   payload,
   onResolveReference,
   session,
@@ -413,6 +415,8 @@ export function RightSheetBody({
   onRefresh,
   onSpeak,
 }: {
+  topics: DeskTopic[];
+  sendingTopic?: DeskTopic;
   payload: RightSheetPayload;
   onResolveReference(paper: PaperRef): void;
   session: Session;
@@ -463,6 +467,8 @@ export function RightSheetBody({
   if (payload.paper.kind === "task") {
     return (
       <TaskSheet
+        topics={topics}
+        sendingTopic={sendingTopic}
         key={`ref:task:${payload.paper.id}`}
         id={payload.paper.id}
         session={session}

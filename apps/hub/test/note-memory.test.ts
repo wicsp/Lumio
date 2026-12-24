@@ -721,7 +721,9 @@ test("a task can appear at multiple scales without a project, attention is tempo
       dependencies: [dep.id],
       references: [{ module: "knowledge", id }],
     });
-    const other = await task({ title: "Unrelated" });
+    // Simulate a pre-0144 row. New tasks with the same reference are only using material.
+    f.hub.store.db.query("DELETE FROM work_task_topics WHERE task=?").run(experiment.id);
+    const other = await task({ title: "Unrelated", references: [{ module: "knowledge", id }] });
     const open = { op: "open", title: "Thesis", home: id };
     let state = await send(open, 0);
     const a = state.active_desk!;

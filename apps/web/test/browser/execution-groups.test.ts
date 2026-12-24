@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Job, WorkAttention, WorkTask } from "@lumio/schema";
-import { executionGroups, runningTopicTasks } from "../../src/client/execution-groups.ts";
+import { executionGroups, runningTopicTasks, topicTaskGroups } from "../../src/client/execution-groups.ts";
 
 const at = "2026-11-05T00:00:00Z";
 const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
@@ -174,5 +174,46 @@ describe("topic card shows only current running branches", () => {
     const second = run(2, "running", 1, 2);
     expect(visible(current, [run(1, "running", 1), second]).map(row => row.runs.length)).toEqual([2]);
     expect(visible(current, [run(1, "done", 1), second])[0]?.runs).toEqual([{ job: second, agent: "pi@test", round: 2 }]);
+  });
+});
+
+describe("topic status follows ownership and current execution", () => {
+  const topic = { id:id("desk",1), home:id("idea",1), title:"A", scope:"", watching:[], excluded:[] };
+  const source = {module:"knowledge" as const,id:topic.home};
+  const worker = {holder:"codex@test",reason:"working",since:at,job:id("job",1),round:1} as const;
+  const current = {...task(1,worker),topic_ids:[topic.id,id("desk",2)],references:[source]};
+  const live = run(1,"running",1);
+  const rows = (list: WorkTask[]) => new Map(list.map(t => [t.id,t]));
+  test("one row per owner without a brief, independent of duplicated watch evidence or old rounds", () => {
+    const watch = {...topic,watching:[current.id]};
+    const signal = {task:current.id, reason:"watch" as const, runs:[]};
+    const tasks = rows([current]);
+    expect(topicTaskGroups(watch,tasks,[live,live],[signal,signal]).running).toHaveLength(1);
+    expect(topicTaskGroups({...topic,id:id("desk",2)},tasks,[live]).running).toHaveLength(1);
+    expect(topicTaskGroups({...topic,id:id("desk",3)},tasks,[live],[signal]).running).toEqual([]);
+    expect(topicTaskGroups({...watch,excluded:[current.id]},tasks,[live]).running).toEqual([]);
+    expect(topicTaskGroups(topic,tasks,[run(1,"running",1,2)]).running).toEqual([]);
+    for (const status of ["queued","assigned"] as const) {
+      const groups = topicTaskGroups(topic,tasks,[run(1,status,1)]);
+      expect(groups.running).toEqual([]);
+      expect(groups.queued).toEqual([current]);
+    }
+  });
+  test("old direct home links are compatible, explicit removal and material-only references stay out", () => {
+    const old = {...task(2,human("todo",live)),references:[source]};
+    const other = {...task(3,human("todo",live)),references:[source],topic_ids:[]};
+    expect(topicTaskGroups(topic,rows([old,other]),[]).needs).toEqual([old]);
+    expect(topicTaskGroups(topic,rows([{...old,topic_ids:[]}]),[]).needs).toEqual([]);
+  });
+  test("review, delivered, questions, failures and closed tasks have distinct groups", () => {
+    const owned = (t:WorkTask) => ({...t,topic_ids:[topic.id]});
+    const review = owned(task(1,human("review",live)));
+    const delivered = owned(task(2,{holder:"nobody",reason:"idle",since:at,job:worker.job,round:1}));
+    const failed = owned(task(3,human("failed",live))), question = owned(task(4,human("answer",live)));
+    const done = owned(task(5,{holder:"nobody",reason:"on_hold",since:at},"done"));
+    const cancelled = owned(task(6,{holder:"nobody",reason:"on_hold",since:at},"cancelled"));
+    expect(topicTaskGroups(topic,rows([review,delivered,failed,question,done,cancelled]),[live])).toEqual({
+      running:[],queued:[],needs:[failed,question],review:[review,delivered],history:[done,cancelled],other:[],
+    });
   });
 });

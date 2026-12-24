@@ -133,7 +133,7 @@ export function BringToDeskModal({
     try {
       const title = query.trim() || "新任务";
       const result = await session.client.workCommand(
-        taskCreateCommand({ title, description: "", project: activeDesk.project?.id }),
+        taskCreateCommand({ title, description: "", project: activeDesk.project?.id, topic_ids: activeDesk.topic && [activeDesk.topic.id] }),
       );
       onClose();
       onRefresh();
@@ -510,7 +510,7 @@ export function CornerTrayPopover({
   const [dropText, setDropText] = useState("");
   const [dropping, setDropping] = useState(false);
   const [dropError, setDropError] = useState("");
-  const [routedIntent, setRoutedIntent] = useState<{ rawText: string; captureNoteId?: string; result: InboxIntentResult }>();
+  const [routedIntent, setRoutedIntent] = useState<{ rawText: string; captureNoteId?: string; sentDesk?: string; result: InboxIntentResult }>();
   const [applyingIntent, setApplyingIntent] = useState(false);
 
   useEffect(() => {
@@ -569,7 +569,7 @@ export function CornerTrayPopover({
         setDropError(errorText(capRes.reason));
       }
       if (routeRes.status === "fulfilled" && routeRes.value.evaluator === "model") {
-        setRoutedIntent({ rawText: raw, captureNoteId, result: routeRes.value });
+        setRoutedIntent({ rawText: raw, captureNoteId, sentDesk: activeDeskId, result: routeRes.value });
       }
       onRefresh();
     } catch (cause) {
@@ -589,11 +589,13 @@ export function CornerTrayPopover({
         onSelectDesk?.(result.suggested_desk);
       }
       if (result.intent === "task") {
+        const desk = result.suggested_desk ?? routedIntent.sentDesk;
         const created = await session.client.workCommand(
           taskCreateCommand({
             title: result.suggested_title,
             description: rawText,
-            project: result.suggested_desk && result.suggested_desk !== "free" ? result.suggested_desk : undefined,
+            project: desk?.startsWith("prj_") ? desk : undefined,
+            topic_ids: desk?.startsWith("desk_") ? [desk] : undefined,
           }),
         );
         setRoutedIntent(undefined);
