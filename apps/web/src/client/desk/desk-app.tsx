@@ -89,7 +89,7 @@ import {
   type RightSheetPayload,
 } from "./state.ts";
 import { TaskSheet } from "./task-sheet.tsx";
-import { DeskPreviewLayer, DeskRail } from "./vertical-desk.tsx";
+import { DeskContents, DeskRail, useDeskWindow } from "./vertical-desk.tsx";
 import { WhisperBar, type ComposerTargetOption } from "./whisper-bar.tsx";
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -480,16 +480,9 @@ export function PaperDeskApp({
       ]),
     [activeDesk, tasks, jobs],
   );
-  const [briefDepsVersion, setBriefDepsVersion] = useState(0);
-  const lastBriefDeps = useRef(briefDeps);
-  useEffect(() => {
-    if (lastBriefDeps.current === briefDeps) return;
-    lastBriefDeps.current = briefDeps;
-    setBriefDepsVersion(v => v + 1);
-  }, [briefDeps]);
   const briefRes = useResource(
     `pd:brief:${activeDesk.id}`,
-    revision + briefReload + briefDepsVersion,
+    `${revision}:${briefReload}:${briefDeps}`,
     () => session.client.deskBrief(activeDesk.id),
     true,
   );
@@ -1358,10 +1351,15 @@ export function PaperDeskApp({
         ? companionMat.paper
         : activeDesk.primaryDocs[0];
 
+  useLayoutEffect(() => {
+    setSelection(undefined);
+    setViewportExcerpt(undefined);
+  }, [activeDesk.id]);
+
   useEffect(() => {
     setSelection(prev => (prev?.docId === assistantFocus?.id ? prev : undefined));
     setViewportExcerpt(prev => (prev?.docId === assistantFocus?.id ? prev : undefined));
-  }, [activeDesk.id, assistantFocus?.id]);
+  }, [assistantFocus?.id]);
 
   const setDirtyKey = useCallback(
     (key: string, value: boolean) => {
@@ -1390,7 +1388,7 @@ export function PaperDeskApp({
     signOut();
   }
 
-  function buildReorderProps(mat: Extract<DeskMaterial, { kind: "primary" }>): SheetReorderProps | undefined {
+  function buildReorderProps(activeDesk: DeskModel, mat: Extract<DeskMaterial, { kind: "primary" }>): SheetReorderProps | undefined {
     const total = activeDesk.primaryDocs.length;
     if (total < 2) return undefined;
     return {
@@ -1401,7 +1399,7 @@ export function PaperDeskApp({
     };
   }
 
-  function renderMaterialBody(mat: DeskMaterial, isFocused: boolean, isVisible: boolean) {
+  function renderMaterialBody(activeDesk: DeskModel, warm: boolean, mat: DeskMaterial, isFocused: boolean, isVisible: boolean) {
     if (mat.kind === "reference") {
       const payload = mat.payload;
       return (
@@ -1442,7 +1440,7 @@ export function PaperDeskApp({
     }
 
     const paper = mat.paper;
-    const reorder = buildReorderProps(mat);
+    const reorder = buildReorderProps(activeDesk, mat);
     if (paper.kind === "home" && activeDesk.project) {
       return (
         <HomeSheet
@@ -1468,6 +1466,7 @@ export function PaperDeskApp({
       return (
         <NoteSheet
           id={paper.id}
+          warm={warm}
           session={session}
           revision={revision}
           isFocused={isFocused}
@@ -1491,7 +1490,7 @@ export function PaperDeskApp({
             }
           }}
           onPutAway={() => putAwayPrimary(activeDesk.id, paper)}
-          onDirty={value => setDirtyKey(`pd:${mat.id}`, value)}
+          onDirty={value => setDirtyKey(mat.key, value)}
           onRefresh={() => refresh()}
           onSpeak={setCue}
         />
@@ -1518,7 +1517,98 @@ export function PaperDeskApp({
     );
   }
 
-  const previewDesk = glidePreview ? desks[glidePreview.targetIdx] : undefined;
+  function renderDesk(activeDesk: DeskModel, active: boolean, warm: boolean) {
+    const materials = active ? activeMaterials : buildDeskMaterials(activeDesk.id, activeDesk.primaryDocs, rightRefs[activeDesk.id]);
+    const mode = resolveStripMode(materials.length, vw);
+    return mode === "empty" ? (
+      <div className="pd-empty-desk">
+        <div className="pd-empty-desk-inner">
+          <h1 className="pd-sheet-title">{activeDesk.name}</h1>
+          {(activeDesk.topic?.scope || activeDesk.project?.goal) && (
+            <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)] line-clamp-2">
+              {activeDesk.topic?.scope || activeDesk.project?.goal}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button type="button" onClick={() => setCmdOpen(true)} className="pd-btn pd-btn-primary">
+              <Search size={14} strokeWidth={1.6} />
+              <span>拿资料上桌</span>
+            </button>
+            {active && openHomeForDesk && (
+              <button type="button" onClick={openHomeForDesk} className="pd-btn">
+                {activeDesk.topic ? <FileText size={14} strokeWidth={1.6} /> : <Home size={14} strokeWidth={1.6} />}
+                <span>{activeDesk.topic ? "打开首页" : "打开项目主页"}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    ) : (
+      /* Modeless Continuous Horizontal Paper Strip (native overflow-x auto + scroll-snap) */
+      <div
+        ref={active ? stageRef : undefined}
+        className="pd-stage"
+        data-layout={mode}
+        data-count={materials.length}
+        onPointerDownCapture={() => {
+          programmaticScrollUntilRef.current = 0;
+          window.clearTimeout(scrollSettleTimerRef.current);
+        }}
+        onScroll={active ? handleStageScroll : undefined}
+      >
+        {materials.map((mat, index) => {
+          const isVisible = active && visibleIds.includes(mat.id);
+          const isFocused = active && focusedId === mat.id;
+          const refKindCls =
+            mat.kind === "reference"
+              ? mat.payload.kind === "approval"
+                ? "reference kind-approval"
+                : mat.payload.kind === "job"
+                  ? "reference kind-job"
+                  : "reference"
+              : "";
+          const isDragging = active && dragReorder?.matId === mat.id;
+          const dropSide =
+            active && dragReorder &&
+            mat.kind === "primary" &&
+            dragReorder.matId !== mat.id &&
+            dragReorder.targetIdx === mat.index
+              ? dragReorder.placement
+              : undefined;
+
+          return (
+            <article
+              key={mat.key}
+              ref={active ? el => { paneElsRef.current[mat.id] = el; } : undefined}
+              data-mat-id={mat.id}
+              data-peeking={!isVisible || undefined}
+              data-pane-side={mode === "single" ? "single" : "strip"}
+              data-pd-pane-active={isFocused && isVisible ? "true" : undefined}
+              data-drop-indicator={dropSide}
+              onPointerDownCapture={() => {
+                if (focusedByDesk[activeDesk.id] !== mat.id) {
+                  setFocusedByDesk(prev => ({ ...prev, [activeDesk.id]: mat.id }));
+                }
+              }}
+              onClick={() => {
+                // Clicking/tapping a peeking adjacent sheet smoothly glides it fully into view
+                if (!isVisible && mode !== "single") {
+                  scrollStageToMaterial(mat.id, true);
+                }
+              }}
+              className={`pd-pane ${refKindCls} ${isFocused ? "active" : ""} ${isDragging ? "is-dragging" : ""}`}
+            >
+              {warm && (index >= (twoUp ? 2 : 1) || mat.kind !== "primary" || mat.paper.kind !== "note")
+                ? null
+                : renderMaterialBody(activeDesk, warm, mat, isFocused, isVisible)}
+            </article>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const rows = useDeskWindow(desks, activeDeskIdx, glidePreview);
 
   return (
     <div
@@ -1770,116 +1860,23 @@ export function PaperDeskApp({
         />
 
         <div ref={deskStackRef} className="pd-desk-stack">
-          {previewDesk && glidePreview?.position === "above" && (
-            <DeskPreviewLayer
-              desk={previewDesk}
-              position="above"
-              twoUp={twoUp}
-              leftAnchorId={stripMemoryRef.current.get(previewDesk.id)?.leftAnchorId}
-            />
-          )}
-
-          <section
-            key={activeDesk.id}
-            className="pd-desk-row"
-            data-single-pane={narrowScreen ? "true" : undefined}
-          >
-            {stripMode === "empty" ? (
-              <div className="pd-empty-desk">
-                <div className="pd-empty-desk-inner">
-                  <h1 className="pd-sheet-title">{activeDesk.name}</h1>
-                  {(activeDesk.topic?.scope || activeDesk.project?.goal) && (
-                    <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)] line-clamp-2">
-                      {activeDesk.topic?.scope || activeDesk.project?.goal}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                    <button type="button" onClick={() => setCmdOpen(true)} className="pd-btn pd-btn-primary">
-                      <Search size={14} strokeWidth={1.6} />
-                      <span>拿资料上桌</span>
-                    </button>
-                    {openHomeForDesk && (
-                      <button type="button" onClick={openHomeForDesk} className="pd-btn">
-                        {activeDesk.topic ? <FileText size={14} strokeWidth={1.6} /> : <Home size={14} strokeWidth={1.6} />}
-                        <span>{activeDesk.topic ? "打开首页" : "打开项目主页"}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* Modeless Continuous Horizontal Paper Strip (native overflow-x auto + scroll-snap) */
-              <div
-                ref={stageRef}
-                className="pd-stage"
-                data-layout={stripMode}
-                data-count={activeMaterials.length}
-                onPointerDownCapture={() => {
-                  programmaticScrollUntilRef.current = 0;
-                  window.clearTimeout(scrollSettleTimerRef.current);
-                }}
-                onScroll={handleStageScroll}
-              >
-                {activeMaterials.map(mat => {
-                  const isVisible = visibleIds.includes(mat.id);
-                  const isFocused = focusedId === mat.id;
-                  const refKindCls =
-                    mat.kind === "reference"
-                      ? mat.payload.kind === "approval"
-                        ? "reference kind-approval"
-                        : mat.payload.kind === "job"
-                          ? "reference kind-job"
-                          : "reference"
-                      : "";
-                  const isDragging = dragReorder?.matId === mat.id;
-                  const dropSide =
-                    dragReorder &&
-                    mat.kind === "primary" &&
-                    dragReorder.matId !== mat.id &&
-                    dragReorder.targetIdx === mat.index
-                      ? dragReorder.placement
-                      : undefined;
-
-                  return (
-                    <article
-                      key={mat.key}
-                      ref={el => {
-                        paneElsRef.current[mat.id] = el;
-                      }}
-                      data-mat-id={mat.id}
-                      data-peeking={!isVisible || undefined}
-                      data-pane-side={stripMode === "single" ? "single" : "strip"}
-                      data-pd-pane-active={isFocused && isVisible ? "true" : undefined}
-                      data-drop-indicator={dropSide}
-                      onPointerDownCapture={() => {
-                        if (focusedByDesk[activeDesk.id] !== mat.id) {
-                          setFocusedByDesk(prev => ({ ...prev, [activeDesk.id]: mat.id }));
-                        }
-                      }}
-                      onClick={() => {
-                        // Clicking/tapping a peeking adjacent sheet smoothly glides it fully into view
-                        if (!isVisible && stripMode !== "single") {
-                          scrollStageToMaterial(mat.id, true);
-                        }
-                      }}
-                      className={`pd-pane ${refKindCls} ${isFocused ? "active" : ""} ${isDragging ? "is-dragging" : ""}`}
-                    >
-                      {renderMaterialBody(mat, isFocused, isVisible)}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {previewDesk && glidePreview?.position === "below" && (
-            <DeskPreviewLayer
-              desk={previewDesk}
-              position="below"
-              twoUp={twoUp}
-              leftAnchorId={stripMemoryRef.current.get(previewDesk.id)?.leftAnchorId}
-            />
-          )}
+          {rows.map(({ desk, active, side, warm }) => (
+            <section
+              key={desk.id}
+              className="pd-desk-row"
+              data-desk={desk.id}
+              data-position={side}
+              data-single-pane={narrowScreen ? "true" : undefined}
+              aria-hidden={active ? undefined : true}
+              inert={!active}
+            >
+              <DeskContents
+                active={active}
+                layout={JSON.stringify([desk.primaryDocs, rightRefs[desk.id], warm, twoUp])}
+                render={() => renderDesk(desk, active, warm)}
+              />
+            </section>
+          ))}
         </div>
       </main>
 

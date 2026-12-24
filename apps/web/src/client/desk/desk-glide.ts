@@ -5,12 +5,30 @@ export function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-interface GlidePreviewState {
-  position: "above" | "below";
-  targetIdx: number;
+// Velocity is positive towards the next desk. A short release in the opposite
+// direction cancels a drag instead of carrying on with a stale flick.
+export function glideStep(distance: number, velocity: number, height: number) {
+  const direction = Math.sign(distance);
+  if (velocity * direction < -0.4) return 0;
+  if (Math.abs(distance) >= Math.min(86, height * 0.16)) return direction;
+  return Math.abs(distance) >= 24 && velocity * direction > 0.4 ? direction : 0;
 }
 
-// Dragging previews titles only. Commit the active desk once, when the gesture settles.
+export function glideDistance(distance: number, height: number, edge: boolean) {
+  if (!edge) return Math.max(-height, Math.min(height, distance));
+  const limit = Math.min(64, height / 8);
+  return Math.sign(distance) * limit * (1 - Math.exp(-Math.abs(distance) / (limit * 3)));
+}
+
+// Busy frames can split one trackpad fling into bursts. After committing a
+// desk, accept a reversal, a pause, or a fresh acceleration out of the tail.
+export function continuesWheelFling(tail: number, previous: number, delta: number, gap: number) {
+  if (!tail || Math.sign(delta) !== tail || gap >= 180) return false;
+  return Math.abs(delta) <= Math.abs(previous) * 1.4 + 4;
+}
+
+const translate = (distance: number) => "translate3d(0," + -distance + "px,0)";
+
 export function useDeskGlide(
   desks: readonly DeskModel[],
   activeDeskIdx: number,
@@ -18,331 +36,177 @@ export function useDeskGlide(
   blocked: boolean,
 ) {
   const activeId = desks[activeDeskIdx]?.id;
-  const [glidePreview, setGlidePreview] = useState<GlidePreviewState | null>(null);
+  const [glidePreview, setPreview] = useState<number>();
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
-
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const viewportRef = useRef<HTMLElement | null>(null);
-  const deskStackRef = useRef<HTMLDivElement | null>(null);
-  // ── Vertical Multi-Desk Gliding & Rail Scrub ──
-  const verticalRef = useRef<{
-    pullY: number;
-    phase: "idle" | "wheel" | "touch" | "scrub" | "settling";
-    settleTimer?: number;
-    animTimer?: number;
-    wheelLockUntil: number;
-    lastWheelDir: number;
-    lastWheelTime: number;
-  }>({
-    pullY: 0,
-    phase: "idle",
-    wheelLockUntil: 0,
-    lastWheelDir: 0,
-    lastWheelTime: 0,
+  const rootRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLElement>(null);
+  const deskStackRef = useRef<HTMLDivElement>(null);
+  const suppressTopbarClickRef = useRef(false);
+  const motion = useRef({
+    distance: 0, height: 1, raw: 0, frame: 0, quiet: 0, direction: 0,
+    lastWheel: -Infinity, lastDelta: 0, tail: 0, animation: undefined as Animation | undefined,
   });
+  const touch = useRef<{ id: number; x: number; y: number; last: number; time: number; velocity: number; engaged: boolean } | null>(null);
 
-  const applyStackTransform = useCallback((yPx: number, animateMs = 0) => {
-    const stack = deskStackRef.current;
-    if (!stack) return;
-    const ms = prefersReducedMotion() ? 0 : animateMs;
-    stack.style.transition = ms > 0 ? `transform ${ms}ms var(--pd-ease)` : "none";
-    stack.style.transform = yPx === 0 ? "translate3d(0, 0, 0)" : `translate3d(0, ${yPx}px, 0)`;
+  const reset = useCallback(() => {
+    const m = motion.current;
+    cancelAnimationFrame(m.frame);
+    clearTimeout(m.quiet);
+    m.animation?.cancel();
+    m.animation = undefined;
+    m.raw = m.frame = m.distance = m.direction = 0;
+    touch.current = null;
+    if (deskStackRef.current) deskStackRef.current.style.transform = "";
   }, []);
 
   useLayoutEffect(() => {
-    const g = verticalRef.current;
-    g.phase = "idle";
-    g.pullY = 0;
-    setGlidePreview(null);
+    reset();
+    setPreview(undefined);
     setScrubIdx(null);
-    applyStackTransform(0, 0);
-    return () => {
-      window.clearTimeout(g.settleTimer);
-      window.clearTimeout(g.animTimer);
-    };
-  }, [activeId, applyStackTransform]);
+    return reset;
+  }, [activeId, reset]);
 
-  const cancelVerticalGlide = useCallback(() => {
-    const g = verticalRef.current;
-    window.clearTimeout(g.settleTimer);
-    window.clearTimeout(g.animTimer);
-    g.pullY = 0;
-    g.phase = "settling";
-    const ms = prefersReducedMotion() ? 0 : 200;
-    applyStackTransform(0, ms);
-    g.animTimer = window.setTimeout(() => {
-      g.phase = "idle";
-      setGlidePreview(null);
-      applyStackTransform(0, 0);
-    }, ms);
-  }, [applyStackTransform]);
-
-  const commitVerticalSwitch = useCallback(
-    (targetIdx: number) => {
-      const targetDesk = desks[targetIdx];
-      const g = verticalRef.current;
-      if (!targetDesk || targetIdx === activeDeskIdx) {
-        cancelVerticalGlide();
-        return;
-      }
-      window.clearTimeout(g.settleTimer);
-      window.clearTimeout(g.animTimer);
-      const direction: "above" | "below" = targetIdx < activeDeskIdx ? "above" : "below";
-      const vh = viewportRef.current?.clientHeight || window.innerHeight || 720;
-      const destY = direction === "below" ? -vh : vh;
-      const ms = prefersReducedMotion() ? 0 : 220;
-      g.phase = "settling";
-      g.pullY = 0;
-      g.wheelLockUntil = performance.now() + 440;
-      setGlidePreview({ position: direction, targetIdx });
-      if (ms === 0) {
-        g.phase = "idle";
-        setGlidePreview(null);
-        setActiveDeskId(targetDesk.id);
-        applyStackTransform(0, 0);
-        return;
-      }
-      applyStackTransform(destY, ms);
-      g.animTimer = window.setTimeout(() => {
-        g.phase = "idle";
-        setGlidePreview(null);
-        setActiveDeskId(targetDesk.id);
-      }, ms);
-    },
-    [desks, activeDeskIdx, applyStackTransform, cancelVerticalGlide],
-  );
-
-  const switchDeskByIndex = useCallback(
-    (targetIdx: number, animate = true) => {
-      if (targetIdx < 0 || targetIdx >= desks.length || targetIdx === activeDeskIdx) return;
-      if (!animate || prefersReducedMotion() || Math.abs(targetIdx - activeDeskIdx) > 1) {
-        window.clearTimeout(verticalRef.current.animTimer);
-        window.clearTimeout(verticalRef.current.settleTimer);
-        verticalRef.current.phase = "idle";
-        verticalRef.current.pullY = 0;
-        setGlidePreview(null);
-        applyStackTransform(0, 0);
-        setActiveDeskId(desks[targetIdx]!.id);
-        return;
-      }
-      commitVerticalSwitch(targetIdx);
-    },
-    [desks, activeDeskIdx, applyStackTransform, commitVerticalSwitch],
-  );
-
-  const revealNeighbor = useCallback((pullY: number) => {
-    const targetIdx = activeDeskIdx + Math.sign(pullY);
-    const position = pullY > 0 ? "below" : "above";
-    setGlidePreview(prev => {
-      if (Math.abs(pullY) <= 2 || targetIdx < 0 || targetIdx >= desks.length) return null;
-      return prev?.targetIdx === targetIdx ? prev : { position, targetIdx };
+  // Event handlers only accumulate input. Read geometry once per gesture and
+  // write at most one transform per frame, with no React updates along the way.
+  const pull = useCallback((raw: number) => {
+    const m = motion.current;
+    const direction = Math.sign(raw);
+    const target = activeDeskIdx + direction;
+    const edge = target < 0 || target >= desks.length;
+    if (!m.direction) m.height = viewportRef.current?.clientHeight || window.innerHeight;
+    if (direction !== m.direction) {
+      m.direction = direction;
+      setPreview(edge || !direction ? undefined : target);
+    }
+    m.raw = raw;
+    m.distance = glideDistance(raw, m.height, edge);
+    if (!m.frame) m.frame = requestAnimationFrame(() => {
+      m.frame = 0;
+      if (deskStackRef.current) deskStackRef.current.style.transform = translate(m.distance);
     });
-    applyStackTransform(-pullY, 0);
-  }, [activeDeskIdx, desks.length, applyStackTransform]);
+  }, [activeDeskIdx, desks.length]);
 
-  // Wheel direct-manipulation on Left Rail, Topbar, and Paper-Outer Whitespace ONLY.
-  // Never hijacks article content, tables, editors, PDFs, discussion rail, or composer.
-  const canStartVerticalWheel = useCallback(
-    (targetEl: EventTarget | null): boolean => {
-      if (desks.length < 2) return false;
-      if (blocked) return false;
-      if (!(targetEl instanceof Element)) return false;
-      if (targetEl.closest(".pd-discussion, .pd-whisper-wrap, .pd-popover-backdrop, .pd-modal-backdrop, .pd-overview-layer, dialog")) {
-        return false;
+  const settle = useCallback((idx: number, speed = 0) => {
+    const m = motion.current;
+    const stack = deskStackRef.current;
+    const target = desks[idx];
+    const step = target ? Math.sign(idx - activeDeskIdx) : 0;
+    const height = viewportRef.current?.clientHeight || window.innerHeight;
+    const to = step * height;
+    const remaining = Math.abs(to - m.distance);
+    clearTimeout(m.quiet);
+    cancelAnimationFrame(m.frame);
+    m.frame = 0;
+    m.animation?.cancel();
+    if (step) setPreview(idx);
+    const done = () => {
+      if (step && target) setActiveDeskId(target.id);
+      else {
+        reset();
+        setPreview(undefined);
       }
-      if (targetEl.closest(".pd-desk-rail, .pd-topbar")) return true;
-      // Inside a sheet pane -> vertical wheel ALWAYS scrolls the article, never switches desks!
-      if (targetEl.closest(".pd-pane")) return false;
-      // Paper-outer whitespace inside the viewport (desk margins, seams, empty desk)
-      return Boolean(targetEl.closest(".pd-viewport"));
-    },
-    [desks.length, blocked],
-  );
+    };
+    if (!stack || remaining < 1 || prefersReducedMotion() || !stack.animate) {
+      done();
+      return;
+    }
+    const duration = Math.max(75, Math.min(205, 88 + 117 * remaining / height - Math.abs(speed) * 24));
+    stack.style.transform = translate(m.distance);
+    const animation = m.animation = stack.animate(
+      [{ transform: translate(m.distance) }, { transform: translate(to) }],
+      { duration, easing: "cubic-bezier(.2,.78,.28,1)", fill: "forwards" },
+    );
+    animation.onfinish = () => { if (m.animation === animation) done(); };
+  }, [desks, activeDeskIdx, reset, setActiveDeskId]);
+
+  const switchDeskByIndex = useCallback((idx: number, animate = true) => {
+    const desk = desks[idx];
+    if (!desk || idx === activeDeskIdx) return;
+    if (!animate || Math.abs(idx - activeDeskIdx) > 1) setActiveDeskId(desk.id);
+    else settle(idx);
+  }, [activeDeskIdx, desks, setActiveDeskId, settle]);
 
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
-    const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || e.deltaY === 0) return;
-      if (!canStartVerticalWheel(e.target)) return;
+    if (!root || blocked || desks.length < 2) return;
+    const onWheel = (event: WheelEvent) => {
+      const { target, deltaX, deltaY, deltaMode } = event;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || Math.abs(deltaY) <= Math.abs(deltaX)) return;
+      if (!(target instanceof Element) || target.closest(".pd-pane, .pd-discussion, .pd-whisper-wrap, dialog") ||
+          !target.closest(".pd-desk-rail, .pd-topbar, .pd-viewport")) return;
 
-      e.preventDefault();
+      const m = motion.current;
       const now = performance.now();
-      const g = verticalRef.current;
-      const dir = Math.sign(e.deltaY);
-
-      if (g.phase !== "idle" && g.phase !== "wheel") return;
-      if (now < g.wheelLockUntil && dir === g.lastWheelDir) {
-        // Extend slightly while residual same-direction trackpad inertia is still decaying
-        if (now - g.lastWheelTime < 95) {
-          g.wheelLockUntil = Math.max(g.wheelLockUntil, now + 110);
-          g.lastWheelTime = now;
-        }
-        return;
-      }
-
-      const rawDy =
-        e.deltaMode === 1 ? e.deltaY * 28 : e.deltaMode === 2 ? e.deltaY * 180 : e.deltaY;
-      const vh = viewportRef.current?.clientHeight || window.innerHeight || 720;
-      const maxPull = vh * 0.72;
-
-      const atTop = activeDeskIdx <= 0;
-      const atBottom = activeDeskIdx >= desks.length - 1;
-      const pushingOutOfBounds = (g.pullY + rawDy < 0 && atTop) || (g.pullY + rawDy > 0 && atBottom);
-      const dampedDy = pushingOutOfBounds ? rawDy * 0.24 : rawDy;
-
-      g.pullY = Math.max(-maxPull, Math.min(maxPull, g.pullY + dampedDy));
-      g.phase = "wheel";
-      g.lastWheelDir = dir;
-      g.lastWheelTime = now;
-
-      revealNeighbor(g.pullY);
-
-      window.clearTimeout(g.settleTimer);
-      g.settleTimer = window.setTimeout(() => {
-        if (g.phase !== "wheel") return;
-        const threshold = Math.min(80, vh * 0.16);
-        if (g.pullY >= threshold && activeDeskIdx < desks.length - 1) {
-          commitVerticalSwitch(activeDeskIdx + 1);
-        } else if (g.pullY <= -threshold && activeDeskIdx > 0) {
-          commitVerticalSwitch(activeDeskIdx - 1);
-        } else {
-          cancelVerticalGlide();
-        }
-      }, 140);
-    };
-
-    root.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      root.removeEventListener("wheel", onWheel);
-    };
-  }, [canStartVerticalWheel, activeDeskIdx, desks.length, revealNeighbor, commitVerticalSwitch, cancelVerticalGlide]);
-
-  const touchRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    lastY: number;
-    lastTime: number;
-    vy: number;
-    engaged: boolean;
-  } | null>(null);
-  const suppressTopbarClickRef = useRef(false);
-
-  const handleDeskPointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLElement>) => {
-      if (!e.isPrimary || (e.pointerType !== "touch" && e.pointerType !== "pen")) return;
-      if (desks.length < 2 || blocked || verticalRef.current.phase !== "idle") return;
-      if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
-      suppressTopbarClickRef.current = false;
-      touchRef.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        lastY: e.clientY,
-        lastTime: performance.now(),
-        vy: 0,
-        engaged: false,
+      const gap = now - m.lastWheel;
+      m.lastWheel = now;
+      const delta = deltaMode === 1 ? deltaY * 28 : deltaMode === 2 ? deltaY * 180 : deltaY;
+      const inertia = continuesWheelFling(m.tail, m.lastDelta, delta, gap);
+      m.lastDelta = delta;
+      if (touch.current || scrubIdx !== null || m.animation || inertia) return;
+      m.tail = 0;
+      pull(m.raw + delta);
+      clearTimeout(m.quiet);
+      const release = () => {
+        const step = glideStep(m.distance, 0, m.height);
+        m.tail = step;
+        settle(activeDeskIdx + step);
       };
-    },
-    [desks.length, blocked],
-  );
+      if (Math.abs(m.distance) >= m.height * 0.45) release();
+      else m.quiet = window.setTimeout(release, 55);
+    };
+    root.addEventListener("wheel", onWheel, { passive: true });
+    return () => root.removeEventListener("wheel", onWheel);
+  }, [blocked, desks.length, activeDeskIdx, scrubIdx, pull, settle]);
 
-  const handleDeskPointerMove = useCallback(
-    (e: ReactPointerEvent<HTMLElement>) => {
-      const drag = touchRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      if (!drag.engaged) {
-        if (Math.abs(dy) < 10 || Math.abs(dy) <= Math.abs(dx) * 1.2) return;
-        drag.engaged = true;
-        suppressTopbarClickRef.current = e.currentTarget.classList.contains("pd-topbar");
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }
-      const now = performance.now();
-      const dt = Math.max(1, now - drag.lastTime);
-      drag.vy = (e.clientY - drag.lastY) / dt;
-      drag.lastY = e.clientY;
-      drag.lastTime = now;
+  function handleDeskPointerDown(e: ReactPointerEvent<HTMLElement>) {
+    // A cancelled swipe may never emit a click. Never eat the next mouse press.
+    if (e.isPrimary) suppressTopbarClickRef.current = false;
+    if (!e.isPrimary || (e.pointerType !== "touch" && e.pointerType !== "pen")) return;
+    if (blocked || desks.length < 2 || motion.current.animation) return;
+    if ((e.target as Element).closest("input, textarea, select")) return;
+    touch.current = { id: e.pointerId, x: e.clientX, y: e.clientY, last: e.clientY, time: e.timeStamp, velocity: 0, engaged: false };
+  }
 
-      // Dragging finger UP (dy < 0) pulls current desk UP -> reveals NEXT desk below (pullY > 0).
-      // Dragging finger DOWN (dy > 0) pulls current desk DOWN -> reveals PREV desk above (pullY < 0).
-      const rawPull = -dy;
-      const vh = viewportRef.current?.clientHeight || window.innerHeight || 720;
-      const outOfBounds = (rawPull < 0 && activeDeskIdx <= 0) || (rawPull > 0 && activeDeskIdx >= desks.length - 1);
-      const pullY = outOfBounds ? rawPull * 0.28 : Math.max(-vh * 0.8, Math.min(vh * 0.8, rawPull));
+  function handleDeskPointerMove(e: ReactPointerEvent<HTMLElement>) {
+    const drag = touch.current;
+    if (!drag || drag.id !== e.pointerId) return;
+    const distance = drag.y - e.clientY;
+    if (!drag.engaged) {
+      if (Math.abs(distance) < 5 || Math.abs(distance) <= Math.abs(e.clientX - drag.x)) return;
+      drag.engaged = true;
+      suppressTopbarClickRef.current = e.currentTarget.classList.contains("pd-topbar");
+      e.currentTarget.setPointerCapture(e.pointerId);
+      clearTimeout(motion.current.quiet);
+    }
+    drag.velocity = (drag.last - e.clientY) / Math.max(1, e.timeStamp - drag.time);
+    drag.last = e.clientY;
+    drag.time = e.timeStamp;
+    pull(distance);
+  }
 
-      verticalRef.current.phase = "touch";
-      verticalRef.current.pullY = pullY;
+  function finishDeskTouch(e: ReactPointerEvent<HTMLElement>, cancelled: boolean) {
+    const drag = touch.current;
+    if (!drag || drag.id !== e.pointerId) return;
+    touch.current = null;
+    if (!drag.engaged) return;
+    const m = motion.current;
+    const speed = e.timeStamp - drag.time < 90 ? drag.velocity : 0;
+    settle(activeDeskIdx + (cancelled ? 0 : glideStep(m.distance, speed, m.height)), speed);
+  }
 
-      revealNeighbor(pullY);
-    },
-    [activeDeskIdx, desks.length, revealNeighbor],
-  );
+  function handleRailScrubMove(idx: number) {
+    setScrubIdx(idx);
+    const m = motion.current;
+    clearTimeout(m.quiet);
+    const offset = Math.min(180, (viewportRef.current?.clientHeight || window.innerHeight) * .26);
+    pull(Math.sign(idx - activeDeskIdx) * offset);
+    setPreview(idx === activeDeskIdx ? undefined : idx);
+  }
 
-  const finishDeskTouch = useCallback(
-    (e: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
-      const drag = touchRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      touchRef.current = null;
-      if (!drag.engaged) return;
-
-      const pullY = verticalRef.current.pullY;
-      const vh = viewportRef.current?.clientHeight || window.innerHeight || 720;
-      const threshold = Math.min(96, vh * 0.16);
-      const fresh = performance.now() - drag.lastTime < 100;
-      const flickNext = fresh && drag.vy < -0.42 && pullY >= 32;
-      const flickPrev = fresh && drag.vy > 0.42 && pullY <= -32;
-
-      if (!cancelled && (pullY >= threshold || flickNext) && activeDeskIdx < desks.length - 1) {
-        commitVerticalSwitch(activeDeskIdx + 1);
-      } else if (!cancelled && (pullY <= -threshold || flickPrev) && activeDeskIdx > 0) {
-        commitVerticalSwitch(activeDeskIdx - 1);
-      } else {
-        cancelVerticalGlide();
-      }
-    },
-    [activeDeskIdx, desks.length, commitVerticalSwitch, cancelVerticalGlide],
-  );
-
-  // Left Desk Rail press-and-scrub handlers
-  const handleRailScrubMove = useCallback(
-    (idx: number) => {
-      const g = verticalRef.current;
-      window.clearTimeout(g.animTimer);
-      window.clearTimeout(g.settleTimer);
-      g.phase = "scrub";
-      setScrubIdx(idx);
-      if (idx === activeDeskIdx) {
-        applyStackTransform(0, 140);
-        setGlidePreview(null);
-      } else {
-        const position: "above" | "below" = idx < activeDeskIdx ? "above" : "below";
-        setGlidePreview({ position, targetIdx: idx });
-        const vh = viewportRef.current?.clientHeight || window.innerHeight || 720;
-        const peekOffset = Math.min(180, vh * 0.26);
-        applyStackTransform(position === "below" ? -peekOffset : peekOffset, 140);
-      }
-    },
-    [activeDeskIdx, applyStackTransform],
-  );
-
-  const handleRailScrubEnd = useCallback(
-    (idx: number | null) => {
-      setScrubIdx(null);
-      if (idx === null || idx === activeDeskIdx) {
-        cancelVerticalGlide();
-      } else {
-        commitVerticalSwitch(idx);
-      }
-    },
-    [activeDeskIdx, cancelVerticalGlide, commitVerticalSwitch],
-  );
+  function handleRailScrubEnd(idx: number | null) {
+    setScrubIdx(null);
+    settle(idx ?? activeDeskIdx);
+  }
 
   return {
     rootRef, viewportRef, deskStackRef, glidePreview, scrubIdx, switchDeskByIndex,
