@@ -262,6 +262,7 @@ export class AssistantWorkbenchAnchors implements AssistantWorkbenchContext {
       return item.status === "visible" ? item : undefined;
     };
     const topic = state.topics?.find(t=>t.id===desk);
+    if (topic?.archived) return { pinned };
     if (topic ? !await resolve(topic.home) : desk !== "free" && !await resolve(desk)) return { pinned };
     const rows = mismatch ? [] : state.desks[desk] ?? [];
     const papers = (await Promise.all(rows.map(async p => {

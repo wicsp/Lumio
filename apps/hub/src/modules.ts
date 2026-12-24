@@ -333,6 +333,7 @@ export class BusinessModules {
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [this.delivery.tool(scope.owner,scope.conversation), ...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
+      archivedTurns: owner => this.deskStore.archivedTurns(owner),
       utterances:(owner,conversation,turns)=>this.delivery.recent(owner,conversation,turns),
       workReplies:(owner,conversation,turns)=>this.assistantWork.replies(owner,conversation,turns),
       dependency:(owner,conversation,request)=>this.research.dependency(owner,conversation,request),

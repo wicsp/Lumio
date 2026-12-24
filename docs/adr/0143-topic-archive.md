@@ -1,6 +1,6 @@
 # ADR 0143 手动隔离试用主题
 
-状态：Proposed
+状态：Implemented（所有者已批准扩展契约、合并并部署）
 
 关桌保持原来的语义。另由所有者显式通过 TopicCommand 的 archive 动作设置指定桌的 archived 布尔值，DeskTopic 对外以可选字段表示。归档和取消都检查当前版本。助手不提供该命令。未归档时原有客户端不受影响。
 

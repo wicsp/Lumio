@@ -27,6 +27,7 @@ export async function changeTopic(
 ) {
   const owner = human.actor.id;
   if (human.actor.role !== "human" || decide(human.actor, { operation: "desk.write" }).result !== "allow") denied();
+  if (agent && command.action.op === "archive") denied();
   await agent?.guard();
   const prior = m.deskStore.replay(owner, command);
   if (prior) return prior;

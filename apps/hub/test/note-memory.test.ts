@@ -1544,3 +1544,60 @@ test("an unrelated desk can accept input during a draft without restarting it", 
     expect(f.requests.filter(r => r.messages[0]?.content.startsWith("Organize"))).toHaveLength(1);
   } finally { await f.close(); }
 });
+
+test("archive excludes only the originating desk from recall and maintenance, preserving shared notes and transcripts", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const owner = f.actor.id;
+    const state = () => f.hub.modules.deskStore.get(owner);
+    const send = (action: TopicCommand["action"], expected_revision = state().revision, request_id = randomUUID()) =>
+      f.call("desk?topics=command", TopicCommand.parse({ action, expected_revision, request_id }), undefined, "PUT");
+    const open = async (title: string, message: string) => {
+      const next = DeskState.parse(await (await send({ op: "open", title, home: id })).json());
+      const desk = next.active_desk!;
+      expect((await f.call("assistant/chat", {
+        conversation: f.main, request_id: randomUUID(), message,
+        focus: { section: "knowledge", primary: { module: "knowledge", id },
+          scene: { desk, revision: next.revision, displayed: [], timezone: "UTC", captured_at: new Date().toISOString() } },
+      })).status).toBe(200);
+      return desk;
+    };
+    const before = await f.doc(id);
+    const a = await open("retained", "quartz-visible-129");
+    const b = await open("trial", "quartz-hidden-542");
+    const archive = { op: "archive", id: b, archived: true } as const;
+    const revision = state().revision, key = randomUUID();
+    expect((await send(archive, revision - 1)).status).toBe(409);
+    const archived = DeskState.parse(await (await send(archive, revision, key)).json());
+    expect(archived.active_desk).toBe("free");
+    expect(archived.topics?.find(t => t.id === a)?.archived).toBeUndefined();
+    expect(archived.topics?.find(t => t.id === b)?.archived).toBe(true);
+    expect((await send({ op: "close", id: b })).status).toBe(409);
+    await f.restart();
+    expect(DeskState.parse(await (await send(archive, revision, key)).json())).toEqual(archived);
+    const raw = f.hub.modules.assistantStore.discussion(owner, { conversation: f.main, desk: b });
+    expect(raw.items[0]?.question.content).toBe("quartz-hidden-542");
+    expect([...f.hub.modules.deskStore.archivedTurns(owner)]).toEqual([raw.items[0]!.turn]);
+    f.draft(null);
+    await f.drain();
+    const maintenance = JSON.stringify(f.requests.filter(r => r.messages[0]?.content.startsWith("Organize")));
+    expect(maintenance).toContain("quartz-visible-129");
+    expect(maintenance).not.toContain("quartz-hidden-542");
+    const recall = async () => {
+      plan.push(async () => [{ name: "history__recall", args: { query: "quartz" } }]);
+      await f.chat("retrieve the earlier examples");
+      return JSON.stringify(f.requests.at(-1)?.messages);
+    };
+    const filtered = await recall();
+    expect(filtered).toContain("quartz-visible-129");
+    expect(filtered).not.toContain("quartz-hidden-542");
+    const restored = DeskState.parse(await (await send({ ...archive, archived: false })).json());
+    expect(restored.active_desk).toBe(b);
+    expect(restored.desks[b]).toEqual(archived.desks[b]);
+    expect(await recall()).toContain("quartz-hidden-542");
+    expect((await f.doc(id)).revision).toBe(before.revision);
+  } finally {
+    await f.close();
+  }
+});

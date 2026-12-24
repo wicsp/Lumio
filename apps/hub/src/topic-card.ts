@@ -88,7 +88,7 @@ export class TopicCards {
   async inputs(owner: string, id: string) {
     const state = this.m.deskStore.get(owner);
     const topic = state.topics?.find((t) => t.id === id);
-    if (!topic) return denied();
+    if (!topic || topic.archived) return denied();
     const agent = { actor: this.hub.assistantActor(), label: "assistant-tools" };
     const human = this.hub.recoveryIdentity(owner);
     const allowed = (operation: string) =>

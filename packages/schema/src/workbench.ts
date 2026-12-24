@@ -237,7 +237,7 @@ export const OpenTopic = z.strictObject({
   title: z.string().trim().min(1).max(180), home: TopicHome.optional(), scope: TopicScope.optional(),
 });
 export const DeskTopic = OpenTopic.extend({
-  id: TopicId, home: TopicHome, scope: TopicScope,
+  id: TopicId, home: TopicHome, scope: TopicScope, archived: z.literal(true).optional(),
   watching: z.array(idOf("task")).max(100), excluded: z.array(idOf("task")).max(100),
 });
 export type DeskTopic = z.infer<typeof DeskTopic>;
@@ -250,7 +250,11 @@ export const TopicAction = z.discriminatedUnion("op", [
 ]);
 export type TopicAction = z.infer<typeof TopicAction>;
 export const TopicCommand = z.strictObject({
-  request_id: RequestId, expected_revision: z.number().int().nonnegative().safe(), action: TopicAction,
+  request_id: RequestId, expected_revision: z.number().int().nonnegative().safe(), action: z.discriminatedUnion("op", [
+    ...TopicAction.options,
+    // Manual, owner-only action. Keep it out of the assistant tool schema.
+    z.strictObject({ op: z.literal("archive"), id: TopicId, archived: z.boolean() }),
+  ]),
 });
 export type TopicCommand = z.infer<typeof TopicCommand>;
 export const DeskStateUpdate = z.strictObject({

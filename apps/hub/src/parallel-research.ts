@@ -21,6 +21,7 @@ import type { Resources } from "./resources.ts";
 import type { AssistantMainConversations } from "./assistant-main.ts";
 
 interface ResearchServices {
+  deskStore: import("./desk-store.ts").DeskStore;
   assistantWork: import("./assistant-work.ts").AssistantWork;
   assistantStore: SqliteAssistantStore;
   assistantMain: AssistantMainConversations;
@@ -247,7 +248,9 @@ export class ParallelResearch {
            AND NOT EXISTS(SELECT 1 FROM research_questions n WHERE n.id=q.id AND n.seq>q.seq)
          ORDER BY closed,r.seq DESC LIMIT 12`).all(owner,b.conversation,revision,seq);
       const candidates=[];
+      const archived=this.m.deskStore.archivedTurns(owner);
       for (const row of rows) {
+        if (archived.has(row.turn)) continue;
         const state=this.result(row).state;
         if (!["running","queued","done","silent"].includes(state)) continue;
         const item=await this.statement(row).catch(()=>undefined);
@@ -591,7 +594,8 @@ export class ParallelResearch {
          AND (EXISTS(SELECT 1 FROM research_action_scope q WHERE q.question=? AND q.turn=a.turn)
               OR json_extract(i.input,'$.focus.scene.desk') IS ?)
        ORDER BY i.seq DESC LIMIT 6`).all(r.owner,r.conversation,b.watermark,r.seq,root,r.desk).reverse();
-    const earlier=await Promise.all(prior.map(p=>this.exchange(p).catch(()=>undefined)));
+    const archived=this.m.deskStore.archivedTurns(r.owner);
+    const earlier=await Promise.all(prior.filter(p=>!archived.has(p.turn)).map(p=>this.exchange(p).catch(()=>undefined)));
     const current = await this.statement(r);
     const statements = [...earlier.filter((item) => !!item), current];
     const dependency = await this.dependency(r.owner, r.conversation, r.request);
