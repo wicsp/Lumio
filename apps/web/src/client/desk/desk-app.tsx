@@ -789,7 +789,7 @@ export function PaperDeskApp({
                             <span className="pd-spine-dot" />
                           </button>
                           <div className="pd-pane-content">
-                            {desk.topic ? <TopicCard topic={desk.topic} papers={desk.primaryDocs} session={session}
+                            {desk.topic ? <TopicCard conversation={conversationId} topic={desk.topic} papers={desk.primaryDocs} session={session}
                               jobs={jobs}
                               runsUnavailable={activeJobs.error !== undefined || snapshot?.tasks.status === "rejected"}
                               runsLoading={activeJobs.loading || !snapshot}
