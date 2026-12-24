@@ -5,7 +5,7 @@ import { DraftStore, useDrafts } from "../../src/client/drafts.ts";
 
 const app = document.getElementById("app")!;
 const longTitle = "跨语言检索实验 · 第二轮样本筛选与误差分析、复核计划和后续安排";
-const widths = [320, 390, 820, 821, 1059, 1060, 1280, 1440, 1920];
+const widths = [320, 390, 768, 820, 859, 860, 995, 996, 1024, 1060, 1280, 1440, 1920];
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 
 function mount(topic: boolean) {
@@ -102,7 +102,7 @@ async function verify() {
     await settle();
     checkDesk(get(".pd-front h1").textContent!);
     const rail = box(".pd-discussion");
-    const docked = width >= 1060;
+    const docked = width >= 996;
     const expected = docked ? Math.min(width - 660, preferred) : width;
     assert(Math.abs(rail.width - expected) < 1, "rail width " + rail.width + " expected " + expected);
     // Note viewport hints can arrive after the initial layout. Let ResizeObserver
@@ -188,7 +188,7 @@ async function verify() {
         await switchDesk("ArrowUp", "布局测试");
         assert(initial === color(), "desk mark not restored");
       }
-      if (width >= 1060) {
+      if (width >= 996) {
         const handle = get(".pd-disc-handle");
         // Untrusted pointer events cannot acquire native capture. Only emulate that browser
         // state here. Exercise the actual pointer handler, persistence and CSS at each step.

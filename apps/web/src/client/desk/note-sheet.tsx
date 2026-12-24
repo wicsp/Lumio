@@ -173,13 +173,13 @@ export function NoteSheet({
     const sel = window.getSelection();
     const raw = sel?.toString().trim() ?? "";
     if (raw.length < 2 || raw.length > 800) return;
-    if (!sel?.rangeCount || !proseRef.current) return;
+    if (!sel?.rangeCount) return;
     const scope = sel.getRangeAt(0).commonAncestorContainer;
-    const inPdf = scrollRef.current?.querySelector(".pd-page-strip")?.contains(scope);
-    if (!inPdf && !proseRef.current.contains(scope)) return;
+    const inPdf = Boolean(scrollRef.current?.querySelector(".pd-page-strip")?.contains(scope));
+    if (!inPdf && !proseRef.current?.contains(scope)) return;
     const start = sel.getRangeAt(0).startContainer;
     const block = (start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement)?.closest("p, li, blockquote, [data-pdf-page]");
-    const snapped = snapSelection(block?.textContent ?? proseRef.current.textContent ?? "", raw);
+    const snapped = snapSelection(block?.textContent ?? proseRef.current?.textContent ?? "", raw);
     onSelectContext({
       docId: noteId,
       docTitle: currentTitle,
@@ -189,6 +189,22 @@ export function NoteSheet({
       granularity: inPdf ? "raw" : snapped.defaultGranularity,
     });
   }
+
+  const captureRef = useRef(captureFuzzySelection);
+  captureRef.current = captureFuzzySelection;
+  useEffect(() => {
+    if (!noteId || !onSelectContext || flipped || editingBody) return;
+    let timer: number | undefined;
+    const onSelectionChange = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => captureRef.current(), 140);
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [noteId, onSelectContext, flipped, editingBody]);
 
   // Viewport awareness: report the top visible paragraph(s) so the Whisper Bar knows what the user is reading.
   const reportViewport = useCallback(() => {
@@ -468,9 +484,9 @@ export function NoteSheet({
                             type="button"
                             onClick={() => void removeAnnotation(ann.id)}
                             aria-label="移除批注"
-                            className="text-[var(--pd-ink-3)] hover:text-[var(--pd-crimson)]"
+                            className="pd-touch-icon rounded p-1 -m-1 text-[var(--pd-ink-3)] hover:text-[var(--pd-crimson)]"
                           >
-                            <X className="h-3 w-3" />
+                            <X className="h-3.5 w-3.5" />
                           </button>
                         </div>
                         <button
@@ -529,7 +545,7 @@ export function NoteSheet({
           </div>
 
           {display && (
-            <dl className="grid grid-cols-[96px_1fr] gap-y-2.5 gap-x-4 text-[13px]">
+            <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-y-2.5 gap-x-4 text-[13px]">
               <dt className="text-[var(--pd-ink-3)]">类型</dt>
               <dd className="m-0 text-[var(--pd-ink)]">{display.note.type}</dd>
               <dt className="text-[var(--pd-ink-3)]">路径</dt>

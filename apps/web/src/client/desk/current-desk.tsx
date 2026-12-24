@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { t } from "../i18n.ts";
 import type { DeskModel } from "./state.ts";
 
@@ -10,11 +11,36 @@ export function deskColor(id: string) {
   return `oklch(var(--pd-mark-lightness) 0.11 ${(hash * 137.508) % 360})`;
 }
 
-export function CurrentDesk({ desk }: { desk: DeskModel }) {
-  return (
-    <span className="pd-current-desk" role="status" title={desk.name}>
+export function CurrentDesk({
+  desk,
+  onClick,
+  expanded,
+  showMenuHint,
+}: {
+  desk: DeskModel;
+  onClick?(): void;
+  expanded?: boolean;
+  showMenuHint?: boolean;
+}) {
+  const label = (
+    <span className="pd-current-desk-label" role="status">
       <span className="sr-only">{t("Current desk")} </span>
       <bdi>{desk.name}</bdi>
     </span>
+  );
+  if (!onClick) {
+    return <span className="pd-current-desk" title={desk.name}>{label}</span>;
+  }
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={desk.name}
+      aria-expanded={expanded}
+      className="pd-current-desk pd-current-desk-btn"
+    >
+      {label}
+      {showMenuHint && <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)] transition-transform ${expanded ? "rotate-180" : ""}`} />}
+    </button>
   );
 }

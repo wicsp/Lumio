@@ -1,8 +1,9 @@
 import { useResource } from "./resources.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Capture, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
-import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sparkles, Sun } from "lucide-react";
+import { CheckSquare, FileText, Inbox, Moon, PlayCircle, Plus, Search, Sparkles, Sun, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
+import { deskColor } from "./current-desk.tsx";
 import { ForegroundPicker } from "./foreground-picker.tsx";
 import { openUsageDialog } from "../ai-usage.ts";
 import { captureInput } from "../capture-input.ts";
@@ -127,44 +128,60 @@ export function BringToDeskModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/28 backdrop-blur-[4px] pt-[12vh] px-4"
+      className="pd-modal-backdrop pd-cmd-backdrop absolute inset-0 z-50 flex items-start justify-center bg-black/28 backdrop-blur-[4px]"
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div className="w-full max-w-[580px] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden">
-        <div className="flex items-center gap-2.5 border-b border-[var(--pd-edge)] px-4 py-3">
+      <div
+        role="dialog"
+        aria-label="拿资料上桌"
+        className="w-full max-w-[580px] max-h-full flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
+      >
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--pd-edge)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--pd-ink-3)] shrink-0" />
           <input
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value)}
             placeholder="搜一篇笔记、任务，或直接输入标题新建纸张摆上桌面…"
-            className="w-full text-[15px] text-[var(--pd-ink)] placeholder:text-[var(--pd-ink-3)] focus:outline-none"
+            className="w-full min-w-0 text-[15px] text-[var(--pd-ink)] placeholder:text-[var(--pd-ink-3)] focus:outline-none"
           />
-          <kbd className="rounded border border-[var(--pd-edge)] bg-[var(--pd-back)] px-1.5 py-0.5 text-[11px] text-[var(--pd-ink-3)]">
+          <kbd className="pd-hud-key shrink-0 rounded border border-[var(--pd-edge)] bg-[var(--pd-back)] px-1.5 py-0.5 text-[11px] text-[var(--pd-ink-3)]">
             ESC
           </kbd>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Close")}
+            className="pd-touch-icon shrink-0 rounded-lg p-1 text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         {error && (
-          <p className="mx-3 mt-2 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-1.5 text-xs text-[var(--pd-crimson)]">
+          <p className="mx-3 mt-2 shrink-0 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-1.5 text-xs text-[var(--pd-crimson)]">
             {error}
           </p>
         )}
 
-        <div className="max-h-[420px] overflow-y-auto p-2 space-y-1">
+        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
           {notes.map(note => (
             <div
               key={note.id}
-              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 hover:bg-[var(--pd-back)] transition-colors"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 hover:bg-[var(--pd-back)] transition-colors"
             >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => { onClose(); onAddPrimary({ kind: "note", id: note.id, title: note.title }); }}
+                className="flex items-center gap-2.5 min-w-[160px] flex-1 text-left"
+              >
                 <FileText className="h-4 w-4 shrink-0 text-[var(--pd-ink-3)]" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13.5px] font-medium text-[var(--pd-ink)]">{note.title}</div>
                   <div className="text-[11px] text-[var(--pd-ink-3)]">{note.type}</div>
                 </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                 <button
                   type="button"
                   onClick={() => { onClose(); onPullRef({ kind: "note", id: note.id, title: note.title }, "⌘K 搜索"); }}
@@ -186,16 +203,20 @@ export function BringToDeskModal({
           {tasks.map(task => (
             <div
               key={task.id}
-              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 hover:bg-[var(--pd-back)] transition-colors"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 hover:bg-[var(--pd-back)] transition-colors"
             >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => { onClose(); onAddPrimary({ kind: "task", id: task.id, title: task.title }); }}
+                className="flex items-center gap-2.5 min-w-[160px] flex-1 text-left"
+              >
                 <CheckSquare className="h-4 w-4 shrink-0 text-[var(--pd-ink-3)]" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13.5px] font-medium text-[var(--pd-ink)]">{task.title}</div>
                   <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Task")}</div>
                 </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                 <button
                   type="button"
                   onClick={() => { onClose(); onPullRef({ kind: "task", id: task.id, title: task.title }, "⌘K 搜索"); }}
@@ -213,34 +234,130 @@ export function BringToDeskModal({
               </div>
             </div>
           ))}
+        </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-[var(--pd-edge)] mt-2 pt-2.5 px-2 pb-1">
-            <span className="text-xs text-[var(--pd-ink-3)]">
-              {query.trim() ? `用「${query.trim()}」新建：` : "快速新建并摆上当前桌面："}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={creating}
-                onClick={() => void createBlankNote()}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-back)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>新建笔记纸</span>
-              </button>
-              <button
-                type="button"
-                disabled={creating}
-                onClick={() => void createQuickTask()}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-back)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>新建任务纸</span>
-              </button>
-            </div>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-dashed border-[var(--pd-edge)] bg-[var(--pd-paper)] px-4 py-2.5">
+          <span className="text-xs text-[var(--pd-ink-3)] truncate max-w-full">
+            {query.trim() ? `用「${query.trim()}」新建：` : "快速新建并摆上当前桌面："}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => void createBlankNote()}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-2.5 py-1.5 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-back)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建笔记纸</span>
+            </button>
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => void createQuickTask()}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-2.5 py-1.5 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-back)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建任务纸</span>
+            </button>
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export function DeskSwitcherPopover({
+  open,
+  desks,
+  activeDeskIdx,
+  modern,
+  onSelectDesk,
+  onOpenOverview,
+  onOpenNewTopic,
+  onClose,
+}: {
+  open: boolean;
+  desks: readonly DeskModel[];
+  activeDeskIdx: number;
+  modern: boolean;
+  onSelectDesk(deskId: string): void;
+  onOpenOverview(): void;
+  onOpenNewTopic(): void;
+  onClose(): void;
+}) {
+  if (!open) return null;
+
+  return (
+    <div
+      className="pd-popover-backdrop absolute inset-0 z-47"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <aside
+        aria-label="切换书桌"
+        className="pd-popover-panel pd-popover-narrow flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[var(--pd-edge)]">
+          <span className="text-xs font-semibold text-[var(--pd-ink)]">切换书桌</span>
+          <button type="button" onClick={onClose} className="shrink-0 text-xs text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">
+            收起
+          </button>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
+          {desks.map((desk, idx) => {
+            const active = idx === activeDeskIdx;
+            return (
+              <button
+                key={desk.id}
+                type="button"
+                aria-current={active ? "true" : undefined}
+                onClick={() => {
+                  onClose();
+                  onSelectDesk(desk.id);
+                }}
+                className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left transition-colors ${
+                  active
+                    ? "bg-[var(--pd-accent-soft)] text-[var(--pd-ink)] font-medium"
+                    : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0 flex-1">
+                  <span
+                    className="h-3.5 w-1 shrink-0 rounded-full"
+                    style={{ background: deskColor(desk.id) }}
+                  />
+                  <span className="pd-mono text-[11px] text-[var(--pd-ink-3)] shrink-0">
+                    {String(idx + 1).padStart(2, "0")}
+                  </span>
+                  <span className="truncate text-[13.5px] text-[var(--pd-ink)]">{desk.name}</span>
+                </span>
+                <span className="shrink-0 text-[11px] text-[var(--pd-ink-3)]">
+                  {desk.primaryDocs.length}/{MAX_PRIMARY_DOCS}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-dashed border-[var(--pd-edge)] px-3 py-2">
+          {modern ? (
+            <button
+              type="button"
+              onClick={() => { onClose(); onOpenNewTopic(); }}
+              className="rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-back)] px-2.5 py-1 text-xs font-medium text-[var(--pd-ink)] hover:bg-[var(--pd-paper)]"
+            >
+              ＋ 新建主题
+            </button>
+          ) : <span />}
+          <button
+            type="button"
+            onClick={() => { onClose(); onOpenOverview(); }}
+            className="text-xs text-[var(--pd-accent)] hover:underline"
+          >
+            鸟瞰全部书桌
+          </button>
+        </div>
+      </aside>
     </div>
   );
 }
@@ -390,48 +507,52 @@ export function CornerTrayPopover({
   }
 
   return (
-    <aside
-      aria-label="桌角托盘"
-      className="fixed top-[52px] left-1/2 -translate-x-1/2 z-48 w-[min(400px,calc(100vw-24px))] max-h-[72vh] flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
+    <div
+      className="pd-popover-backdrop absolute inset-0 z-47"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div className="flex items-center justify-between px-3.5 pt-3 pb-2 border-b border-[var(--pd-edge)]">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setTab("attention")}
-            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-              tab === "attention" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
-            }`}
-          >
-            待处理{decisions.length + notices.length > 0 ? ` (${decisions.length + notices.length})` : ""}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("inbox")}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-              tab === "inbox" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
-            }`}
-          >
-            <Inbox className="h-3 w-3" />
-            {t("Received material")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("runs")}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-              tab === "runs" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
-            }`}
-          >
-            <PlayCircle className="h-3 w-3" />
-            运行{runningCount > 0 ? ` (${runningCount})` : ""}
+      <aside
+        aria-label="桌角托盘"
+        className="pd-popover-panel pd-popover-wide flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-3 pb-2 border-b border-[var(--pd-edge)]">
+          <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none]">
+            <button
+              type="button"
+              onClick={() => setTab("attention")}
+              className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === "attention" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+              }`}
+            >
+              待处理{decisions.length + notices.length > 0 ? ` (${decisions.length + notices.length})` : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("inbox")}
+              className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === "inbox" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+              }`}
+            >
+              <Inbox className="h-3 w-3" />
+              {t("Received material")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("runs")}
+              className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === "runs" ? "bg-[var(--pd-ink)] text-[var(--pd-paper)]" : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-back)]"
+              }`}
+            >
+              <PlayCircle className="h-3 w-3" />
+              运行{runningCount > 0 ? ` (${runningCount})` : ""}
+            </button>
+          </div>
+          <button type="button" onClick={onClose} className="shrink-0 text-[11.5px] text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">
+            收起
           </button>
         </div>
-        <button type="button" onClick={onClose} className="text-[11.5px] text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">
-          收起
-        </button>
-      </div>
 
-      <div className="overflow-y-auto p-3.5 space-y-2.5">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5">
         {tab === "attention" && (
           <>
             {decisions.length === 0 && notices.length === 0 && (
@@ -629,6 +750,7 @@ export function CornerTrayPopover({
         )}
       </div>
     </aside>
+    </div>
   );
 }
 
@@ -642,14 +764,14 @@ export function DeskOverview({
   open: boolean;
   desks: readonly DeskModel[];
   activeDeskIdx: number;
-  onSelectDesk(deskIdx: number, paper?: PaperRef): void;
+  onSelectDesk(deskIdx: number, target?: PaperRef | "summary"): void;
   onClose(): void;
 }) {
+  if (!open) return null;
+
   return (
     <div
-      className={`fixed inset-0 z-38 overflow-y-auto px-6 sm:px-12 pt-16 pb-28 transition-all duration-300 ${
-        open ? "opacity-100 scale-100 pointer-events-auto" : "opacity-0 scale-105 pointer-events-none"
-      }`}
+      className="pd-overview-layer absolute inset-0 z-38 overflow-y-auto"
       style={{ background: "color-mix(in srgb, var(--pd-desk) 94%, transparent)", backdropFilter: "blur(16px)" }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
@@ -678,7 +800,7 @@ export function DeskOverview({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <button
                 type="button"
-                onClick={() => onSelectDesk(dIdx)}
+                onClick={() => onSelectDesk(dIdx, "summary")}
                 className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-summary)] p-3 text-left space-y-1 hover:border-[var(--pd-ink-2)] transition-colors"
               >
                 <span className="block text-[11px] text-[var(--pd-ink-3)]">00 · 状态卡</span>
@@ -697,7 +819,7 @@ export function DeskOverview({
                   className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3 text-left space-y-1 hover:border-[var(--pd-ink-2)] transition-colors"
                 >
                   <span className="block text-[11px] text-[var(--pd-ink-3)]">
-                    0{i + 1} · {doc.kind === "note" ? "笔记纸" : "任务纸"}
+                    0{i + 1} · {doc.kind === "note" ? "笔记纸" : doc.kind === "home" ? "主页纸" : "任务纸"}
                   </span>
                   <strong className="block pd-serif text-sm text-[var(--pd-ink)] truncate">
                     {doc.title ?? doc.id}
@@ -734,70 +856,77 @@ export function DeskQuickSettings({
   if (!open) return null;
   const currentLang = lang();
   return (
-    <aside
-      aria-label={t("Settings")}
-      className="fixed top-[52px] max-h-[calc(100dvh-68px)] overflow-y-auto left-1/2 -translate-x-1/2 z-48 w-[min(320px,calc(100vw-24px))] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-4 shadow-[var(--pd-shadow-float)] space-y-3.5"
+    <div
+      className="pd-popover-backdrop absolute inset-0 z-47"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold text-[var(--pd-ink)]">{name} · {t("Paper desk")}</span>
-        <button type="button" onClick={onClose} className="text-xs text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">收起</button>
-      </div>
-
-      <div className="flex items-center justify-between text-xs">
-        <span className="text-[var(--pd-ink-2)]">主题</span>
-        <button
-          type="button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1 text-[var(--pd-ink)]"
-        >
-          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          <span>{theme === "dark" ? "切到浅色" : "切到深色"}</span>
-        </button>
-      </div>
-
-      <div className="flex items-center justify-between text-xs">
-        <span className="text-[var(--pd-ink-2)]">{t("Language")}</span>
-        <button
-          type="button"
-          onClick={() => setLang(currentLang === "zh" ? "en" : "zh")}
-          className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1 text-[var(--pd-ink)]"
-        >
-          {currentLang === "zh" ? "English" : "中文"}
-        </button>
-      </div>
-
-      <ForegroundPicker session={session} />
-      <button
-        type="button"
-        onClick={() => { onClose(); openUsageDialog(session.client); }}
-        className="w-full rounded-lg py-1 text-left text-sm text-[var(--pd-ink)] hover:text-[var(--pd-accent)]"
+      <aside
+        aria-label={t("Settings")}
+        className="pd-popover-panel pd-popover-narrow flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
       >
-        {t("Usage & balance")}
-      </button>
+        <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-3 border-b border-[var(--pd-edge)]">
+          <span className="text-xs font-semibold text-[var(--pd-ink)] truncate">{name} · {t("Paper desk")}</span>
+          <button type="button" onClick={onClose} className="shrink-0 text-xs text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]">收起</button>
+        </div>
 
-      <div className="border-t border-dashed border-[var(--pd-edge)] pt-3 space-y-1.5">
-        <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Web interface")}</div>
-        <button
-          type="button"
-          onClick={() => {
-            onClose();
-            void setInterface("classic").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
-          }}
-          className="w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
-        >
-          {t("Classic interface")}
-        </button>
-      </div>
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[var(--pd-ink-2)]">主题</span>
+            <button
+              type="button"
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1 text-[var(--pd-ink)]"
+            >
+              {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              <span>{theme === "dark" ? "切到浅色" : "切到深色"}</span>
+            </button>
+          </div>
 
-      <div className="border-t border-dashed border-[var(--pd-edge)] pt-2.5 flex justify-end">
-        <button
-          type="button"
-          onClick={signOut}
-          className="text-xs text-[var(--pd-crimson)] hover:underline"
-        >
-          {t("Sign out")}
-        </button>
-      </div>
-    </aside>
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[var(--pd-ink-2)]">{t("Language")}</span>
+            <button
+              type="button"
+              onClick={() => setLang(currentLang === "zh" ? "en" : "zh")}
+              className="rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1 text-[var(--pd-ink)]"
+            >
+              {currentLang === "zh" ? "English" : "中文"}
+            </button>
+          </div>
+
+          <ForegroundPicker session={session} />
+          <button
+            type="button"
+            onClick={() => { onClose(); openUsageDialog(session.client); }}
+            className="w-full rounded-lg py-1 text-left text-sm text-[var(--pd-ink)] hover:text-[var(--pd-accent)]"
+          >
+            {t("Usage & balance")}
+          </button>
+
+          <div className="border-t border-dashed border-[var(--pd-edge)] pt-3 space-y-1.5">
+            <div className="text-[11px] text-[var(--pd-ink-3)]">{t("Web interface")}</div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                void setInterface("classic").catch(cause => onSpeak(cause instanceof Error ? cause.message : errorText(cause)));
+              }}
+              className="w-full rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-back)] px-2.5 py-1.5 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
+            >
+              {t("Classic interface")}
+            </button>
+          </div>
+
+          <div className="border-t border-dashed border-[var(--pd-edge)] pt-2.5 flex justify-end">
+            <button
+              type="button"
+              onClick={signOut}
+              className="text-xs text-[var(--pd-crimson)] hover:underline"
+            >
+              {t("Sign out")}
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
   );
 }

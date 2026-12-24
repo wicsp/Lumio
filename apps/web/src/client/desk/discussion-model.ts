@@ -56,9 +56,18 @@ export function quickPreview(text:string) {
   return first+"…";
 }
 
+export const DISCUSSION_MIN_WIDTH = 336;
+export const DISCUSSION_MAX_WIDTH = 660;
+export const DISCUSSION_MIN_DESK = 660;
+export const DISCUSSION_DOCK_BREAKPOINT = DISCUSSION_MIN_DESK + DISCUSSION_MIN_WIDTH;
+
+export function discussionMaxWidth(viewport: number) {
+  return Math.max(DISCUSSION_MIN_WIDTH, Math.min(DISCUSSION_MAX_WIDTH, Math.floor(viewport) - DISCUSSION_MIN_DESK));
+}
+
 export function discussionWidth(viewport: number, preferred: number) {
-  if (viewport < 1060) return { width: viewport, inset: 0 };
-  const width = Math.max(336, Math.min(Math.round(preferred), Math.min(660, viewport - 660)));
+  if (viewport < DISCUSSION_DOCK_BREAKPOINT) return { width: viewport, inset: 0 };
+  const width = Math.max(DISCUSSION_MIN_WIDTH, Math.min(Math.round(preferred), discussionMaxWidth(viewport)));
   return { width, inset: width };
 }
 

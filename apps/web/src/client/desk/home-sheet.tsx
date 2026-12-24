@@ -252,7 +252,7 @@ export function HomeSheet({
           )}
 
           {/* Compact Progress Strip */}
-          <div className="grid grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(112px,1fr))] gap-2.5">
             <div className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] px-3 py-2.5">
               <div className="text-[11px] text-[var(--pd-ink-3)]">待你处理</div>
               <div className={`mt-0.5 text-lg font-semibold ${needsTasks.length ? "text-[var(--pd-crimson)]" : "text-[var(--pd-ink)]"}`}>
@@ -403,7 +403,7 @@ export function HomeSheet({
               <div className="text-xs font-semibold tracking-wider text-[var(--pd-ink-3)]">
                 项目关联知识（{referencedNotes.length}）
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-2">
                 {referencedNotes.map(note => (
                   <button
                     key={note.id}
@@ -426,7 +426,7 @@ export function HomeSheet({
         <div className="pd-back space-y-5">
           <div className="text-[11.5px] text-[var(--pd-ink-3)]">纸张背面 · 项目元信息</div>
           <h2 className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">{project.title}</h2>
-          <dl className="grid grid-cols-[96px_1fr] gap-y-2.5 text-[13px]">
+          <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-y-2.5 text-[13px]">
             <dt className="text-[var(--pd-ink-3)]">ID</dt>
             <dd className="m-0 pd-mono text-xs">{project.id}</dd>
             <dt className="text-[var(--pd-ink-3)]">状态</dt>
