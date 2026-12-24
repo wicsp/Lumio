@@ -1,3 +1,5 @@
+import { prefersReducedMotion, useDeskGlide } from "./desk-glide.ts";
+import { useInputHistory } from "./input-progress.tsx";
 import { useResource } from "./resources.ts";
 import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import { Discussion } from "./discussion.tsx";
@@ -11,16 +13,26 @@ import {
   type LiveAnswer,
   type ReplyChoice,
 } from "./discussion-model.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { DeskActivityPopover, TopicDialog, TopicManageModal } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, Notice, TopicCommand } from "@lumio/schema";
 import {
   Activity,
   AlertCircle,
-  Columns2,
   FileText,
   Home,
   Inbox,
+  Check,
   Layers,
   LayoutGrid,
   Search,
@@ -47,18 +59,16 @@ import {
   DeskQuickSettings,
   DeskSwitcherPopover,
 } from "./overlays.tsx";
-import type { PaneLayoutControls } from "./pane-chrome.tsx";
+import type { EditMemoryEntry, SheetReorderProps } from "./pane-chrome.tsx";
 import { active as readingActive, readingFeed } from "./reading-feed.ts";
 import { studying, useResearch } from "./research.tsx";
 import { RightSheetBody } from "./right-sheet.tsx";
 import {
   addPrimaryPaper,
   buildDeskMaterials,
-  clampSplitRatio,
-  computeSplitWidths,
-  EXPLICIT_SPLIT_MIN_WIDTH,
-  GUTTER_WIDTH,
-  isSinglePane,
+  computeVisibleIdsFromGeometry,
+  insertPrimaryPaperAt,
+  isTwoUp,
   loadPersistedDesks,
   materialLabel,
   materialPaper,
@@ -66,19 +76,42 @@ import {
   MAX_PRIMARY_DOCS,
   nextMaterialId,
   paperKey,
+  referencePrimaryInsertIndex,
   reorderPrimaryPapers,
-  replaceFocusedSide,
-  resolveDeskLayout,
+  resolveFallbackVisibleIds,
+  resolveStripMode,
   savePersistedDesks,
   type DeskDecision,
   type DeskMaterial,
   type DeskModel,
-  type DeskSplitState,
+  type DeskReference,
   type PaperRef,
   type RightSheetPayload,
 } from "./state.ts";
 import { TaskSheet } from "./task-sheet.tsx";
+import { DeskPreviewLayer, DeskRail } from "./vertical-desk.tsx";
 import { WhisperBar, type ComposerTargetOption } from "./whisper-bar.tsx";
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+interface StripMemory {
+  scrollLeft: number;
+  width: number;
+  leftAnchorId?: string;
+}
+
+interface DragReorderState {
+  matId: string;
+  fromIdx: number;
+  targetIdx: number;
+  placement: "before" | "after";
+}
 
 export function PaperDeskApp({
   session,
@@ -115,7 +148,7 @@ export function PaperDeskApp({
   const [preferred, setPreferred] = useState(() => drafts().read<number>("discussion.width") ?? 410);
   const [view, setView] = useState<DiscussionView>("all");
   const [target, setTarget] = useState<ReplyChoice | undefined>(() => drafts().read<ReplyChoice>("discussion.target"));
-  const [jobTarget, setJobTarget] = useState<string>();
+  const [draftPrefix, setDraftPrefix] = useState<string>();
   const [unread, setUnread] = useState<Set<string>>(() => new Set());
   const arrived = useCallback((id: string) => setUnread(prev => (prev.has(id) ? prev : new Set([...prev, id]))), []);
   const read = useCallback(
@@ -131,7 +164,8 @@ export function PaperDeskApp({
   const rail = discussionWidth(screen, Number.isFinite(preferred) ? preferred : 410);
   const inset = chatOpen ? rail.inset : 0;
   const vw = Math.max(320, screen - inset);
-  const singlePane = isSinglePane(vw);
+  const twoUp = isTwoUp(vw);
+  const narrowScreen = !twoUp;
   const [openAt, setOpenAt] = useState<string>();
   const closeDiscussion = () => {
     setChatOpen(false);
@@ -152,13 +186,8 @@ export function PaperDeskApp({
   const [modern, setModern] = useState(false);
   const [deskPapers, setDeskPapers] = useState<Record<string, PaperRef[]>>(() => persisted.desks);
   const [activeDeskId, setActiveDeskId] = useState<string>(() => persisted.activeDeskId ?? "");
-  const [rightSheets, setRightSheets] = useState<Record<string, RightSheetPayload | undefined>>({});
+  const [rightRefs, setRightRefs] = useState<Record<string, DeskReference | undefined>>({});
   const [focusedByDesk, setFocusedByDesk] = useState<Record<string, string>>({});
-  const [splitByDesk, setSplitByDesk] = useState<Record<string, DeskSplitState | undefined>>({});
-  const [splitRatio, setSplitRatio] = useState<number>(() => drafts().read<number>("desk.splitRatio") ?? 0.5);
-  const splitRatioRef = useRef(splitRatio);
-  splitRatioRef.current = splitRatio;
-  const [draggingSplit, setDraggingSplit] = useState(false);
 
   const [deskMenuOpen, setDeskMenuOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
@@ -170,6 +199,7 @@ export function PaperDeskApp({
   const [conversationId, setConversationId] = useState<string>();
   const [liveChat, setLiveChat] = useState<LiveAnswer>();
   const [chatVersion, setChatVersion] = useState(0);
+  const receipts = useInputHistory(session, chatVersion, liveChat?.input.request_id, trayOpen);
   const workVersion = JSON.stringify([chatVersion, jobs.filter(j => j.spec.source?.task).map(j => [j.spec.id, j.status])]);
   const research = useResearch(session, conversationId, workVersion, liveChat?.input.request_id, arrived);
   const seenKey = "discussion.work." + conversationId;
@@ -193,34 +223,35 @@ export function PaperDeskApp({
 
   const [selection, setSelection] = useState<SnappedSelection>();
   const [viewportExcerpt, setViewportExcerpt] = useState<ViewportExcerpt>();
-  const [draggingChipId, setDraggingChipId] = useState<string>();
-  const [dropRightActive, setDropRightActive] = useState(false);
-
+  const [dragReorder, setDragReorder] = useState<DragReorderState | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const indexTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const paneElsRef = useRef<Record<string, HTMLElement | null>>({});
   const scrollMemoryRef = useRef<Map<string, number>>(new Map());
-  const programmaticSwipeUntil = useRef(0);
-  const swipeSettleTimer = useRef<number | undefined>(undefined);
+  const editMemoryRef = useRef<Map<string, EditMemoryEntry>>(new Map());
+  const stripMemoryRef = useRef<Map<string, StripMemory>>(new Map());
+  const preserveScrollLeftRef = useRef<{ deskId: string; scrollLeft: number } | undefined>(undefined);
+  const pendingScrollRef = useRef<{ deskId: string; alignId: string; smooth: boolean } | undefined>(undefined);
+  const programmaticScrollUntilRef = useRef(0);
+  const scrollRafRef = useRef<number | undefined>(undefined);
+  const scrollSettleTimerRef = useRef<number | undefined>(undefined);
   const hubHydratedRef = useRef(false);
   const hubUpdatedRef = useRef<string | undefined>(undefined);
   const hubRevisionRef = useRef<number>(0);
   const skipNextHubSaveRef = useRef(false);
-  const chipDragRef = useRef<{
-    deskId: string;
-    matId: string;
-    isPrimary: boolean;
-    startX: number;
-    startY: number;
-    moved: boolean;
-  } | null>(null);
-  const chipJustDraggedRef = useRef(false);
   const name = humans[0] ?? t("Me");
 
   const blockArrival = useRef(false);
   const openedProject = useRef(false);
   blockArrival.current =
-    topicDialog || topicManageOpen || activityOpen || overviewOpen || cmdOpen || trayOpen || settingsOpen || deskMenuOpen;
+    topicDialog ||
+    topicManageOpen ||
+    activityOpen ||
+    overviewOpen ||
+    cmdOpen ||
+    trayOpen ||
+    settingsOpen ||
+    deskMenuOpen ||
+    inspectorOpen;
 
   const receive = useCallback(
     (remote: DeskState, follow: boolean) => {
@@ -233,7 +264,7 @@ export function PaperDeskApp({
         setDeskPapers(remote.desks);
         const open = new Set(remote.topics?.filter(topic => !topic.archived).map(item => item.id));
         setActiveDeskId(old => (old.startsWith("desk_") && !open.has(old) ? "free" : old));
-        setRightSheets(prev =>
+        setRightRefs(prev =>
           Object.fromEntries(Object.entries(prev).filter(([id]) => !id.startsWith("desk_") || open.has(id))),
         );
       }
@@ -306,7 +337,6 @@ export function PaperDeskApp({
     vv?.addEventListener("resize", onResize);
     return () => {
       window.clearInterval(timer);
-      window.clearTimeout(swipeSettleTimer.current);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("orientationchange", onResize);
       vv?.removeEventListener("resize", onResize);
@@ -352,16 +382,41 @@ export function PaperDeskApp({
     desks.findIndex(d => d.id === (activeDeskId || (modern ? "free" : desks[0]?.id))),
   );
   const activeDesk = desks[activeDeskIdx] ?? desks[0]!;
-  const activeRightSheet = rightSheets[activeDesk.id];
+  const activeRightRef = rightRefs[activeDesk.id];
   const activeMaterials = useMemo(
-    () => buildDeskMaterials(activeDesk.id, activeDesk.primaryDocs, activeRightSheet),
-    [activeDesk.id, activeDesk.primaryDocs, activeRightSheet],
+    () => buildDeskMaterials(activeDesk.id, activeDesk.primaryDocs, activeRightRef),
+    [activeDesk.id, activeDesk.primaryDocs, activeRightRef],
   );
-  const activeSplit = splitByDesk[activeDesk.id];
-  const layout = useMemo(
-    () => resolveDeskLayout(activeMaterials, vw, focusedByDesk[activeDesk.id], activeSplit),
-    [activeMaterials, vw, focusedByDesk, activeDesk.id, activeSplit],
+  const stripMode = resolveStripMode(activeMaterials.length, vw);
+  const materialsKey = activeMaterials.map(m => m.id).join("|");
+
+  // Track which sheets are substantively visible inside the horizontal strip viewport.
+  const savedAnchor = stripMemoryRef.current.get(activeDesk.id)?.leftAnchorId;
+  const fallbackVisibleIds = useMemo(
+    () => resolveFallbackVisibleIds(activeMaterials, stripMode, savedAnchor, focusedByDesk[activeDesk.id]),
+    [activeMaterials, stripMode, savedAnchor, focusedByDesk, activeDesk.id],
   );
+  const [measuredVisible, setMeasuredVisible] = useState<{ deskId: string; ids: string[] }>({
+    deskId: activeDesk.id,
+    ids: fallbackVisibleIds,
+  });
+
+  const validIdSet = useMemo(() => new Set(activeMaterials.map(m => m.id)), [activeMaterials]);
+  const visibleIds = useMemo(() => {
+    if (measuredVisible.deskId === activeDesk.id && measuredVisible.ids.length > 0) {
+      const filtered = measuredVisible.ids.filter(id => validIdSet.has(id));
+      if (filtered.length > 0) return filtered;
+    }
+    return fallbackVisibleIds;
+  }, [measuredVisible, activeDesk.id, validIdSet, fallbackVisibleIds]);
+
+  const focusedId = useMemo(() => {
+    const raw = focusedByDesk[activeDesk.id];
+    if (raw && validIdSet.has(raw) && visibleIds.includes(raw)) return raw;
+    if (visibleIds[0] && validIdSet.has(visibleIds[0])) return visibleIds[0];
+    if (raw && validIdSet.has(raw)) return raw;
+    return activeMaterials[0]?.id;
+  }, [focusedByDesk, activeDesk.id, validIdSet, visibleIds, activeMaterials]);
 
   // Persist desk papers to Hub & localStorage
   const saving = useRef<Promise<void> | undefined>(undefined);
@@ -408,7 +463,7 @@ export function PaperDeskApp({
     };
   }, [hubKey, activeDesk.id, deskPapers, session, receive, activeDeskId]);
 
-  // Lightweight live brief for the active desk so top-left activity badge updates silently without flicker or layout shift.
+  // Lightweight live brief for the active desk so top-left activity badge updates silently.
   const tasks = (snapshot && settled(snapshot.tasks)) || [];
   const taskById = useMemo(() => new Map(tasks.map(item => [item.id, item])), [tasks]);
   const [briefReload, setBriefReload] = useState(0);
@@ -442,6 +497,17 @@ export function PaperDeskApp({
 
   const feed = readingFeed(session.client);
   const readingRows = useSyncExternalStore(feed.subscribe, feed.snapshot);
+  useEffect(() => {
+    const reconnect = () => {
+      if (!document.hidden) void feed.refresh();
+    };
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
+    return () => {
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", reconnect);
+    };
+  }, [feed]);
   const deskReadingCount = useMemo(() => {
     const docIds = activeDesk.primaryDocs.map(p => p.id);
     return readingRows.filter(
@@ -483,6 +549,203 @@ export function PaperDeskApp({
     return false;
   }, [runsUnavailable, briefRes.error, activeDesk, brief, tasks]);
 
+  // ── Horizontal Strip Scroll Geometry & Position Memory ──
+  const measureStripVisibility = useCallback((): string[] => {
+    const stage = stageRef.current;
+    if (!stage || stripMode === "empty") return [];
+    if (stripMode === "single") {
+      const only = activeMaterials[0]?.id;
+      const next = only ? [only] : [];
+      stripMemoryRef.current.set(activeDesk.id, {
+        scrollLeft: 0,
+        width: stage.clientWidth,
+        leftAnchorId: only,
+      });
+      setMeasuredVisible(prev =>
+        prev.deskId === activeDesk.id && arraysEqual(prev.ids, next) ? prev : { deskId: activeDesk.id, ids: next },
+      );
+      return next;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    if (stageRect.width <= 0) return [];
+    const boxes = activeMaterials.flatMap(mat => {
+      const el = paneElsRef.current[mat.id];
+      if (!el) return [];
+      const r = el.getBoundingClientRect();
+      return [{ id: mat.id, left: r.left, right: r.right, width: r.width }];
+    });
+    const next = computeVisibleIdsFromGeometry(
+      boxes,
+      { left: stageRect.left, right: stageRect.right },
+      stripMode === "two-up" ? 2 : 1,
+    );
+    stripMemoryRef.current.set(activeDesk.id, {
+      scrollLeft: stage.scrollLeft,
+      width: stage.clientWidth,
+      leftAnchorId: next[0],
+    });
+    setMeasuredVisible(prev =>
+      prev.deskId === activeDesk.id && arraysEqual(prev.ids, next) ? prev : { deskId: activeDesk.id, ids: next },
+    );
+    return next;
+  }, [activeDesk.id, activeMaterials, stripMode]);
+
+  const scrollStageToMaterial = useCallback(
+    (matId: string, smooth: boolean) => {
+      const stage = stageRef.current;
+      const paneEl = paneElsRef.current[matId];
+      if (!stage || !paneEl || stripMode === "empty" || stripMode === "single") return;
+      const padLeft = parseFloat(window.getComputedStyle(stage).paddingLeft) || 0;
+      const maxScroll = Math.max(0, stage.scrollWidth - stage.clientWidth);
+      const targetLeft = Math.max(0, Math.min(maxScroll, paneEl.offsetLeft - padLeft));
+      const useSmooth = smooth && !prefersReducedMotion();
+      programmaticScrollUntilRef.current = performance.now() + (useSmooth ? 420 : 80);
+      stage.scrollTo({ left: targetLeft, behavior: useSmooth ? "smooth" : "instant" });
+    },
+    [stripMode],
+  );
+
+  // Restore horizontal strip position on desk switch, resize, rotation, Discussion toggle, or promotion.
+  const lastRestoreRef = useRef({
+    deskId: "",
+    vw: 0,
+    mode: "",
+  });
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const prev = lastRestoreRef.current;
+    lastRestoreRef.current = { deskId: activeDesk.id, vw, mode: stripMode };
+    if (!stage || stripMode === "empty") return;
+
+    const preserved = preserveScrollLeftRef.current;
+    if (preserved && preserved.deskId === activeDesk.id) {
+      preserveScrollLeftRef.current = undefined;
+      const maxScroll = Math.max(0, stage.scrollWidth - stage.clientWidth);
+      programmaticScrollUntilRef.current = performance.now() + 80;
+      stage.scrollLeft = Math.max(0, Math.min(maxScroll, preserved.scrollLeft));
+      measureStripVisibility();
+      return;
+    }
+
+    const pendingScroll = pendingScrollRef.current;
+    if (pendingScroll && pendingScroll.deskId === activeDesk.id) {
+      pendingScrollRef.current = undefined;
+      scrollStageToMaterial(pendingScroll.alignId, pendingScroll.smooth);
+      if (!pendingScroll.smooth || prefersReducedMotion()) {
+        measureStripVisibility();
+      }
+      return;
+    }
+
+    const deskChanged = prev.deskId !== activeDesk.id;
+    const widthOrModeChanged = prev.vw !== vw || prev.mode !== stripMode;
+
+    if (stripMode === "single") {
+      measureStripVisibility();
+      return;
+    }
+
+    if (deskChanged || widthOrModeChanged) {
+      const saved = stripMemoryRef.current.get(activeDesk.id);
+      if (deskChanged && saved && Math.abs(saved.width - stage.clientWidth) <= 2) {
+        const maxScroll = Math.max(0, stage.scrollWidth - stage.clientWidth);
+        programmaticScrollUntilRef.current = performance.now() + 80;
+        stage.scrollLeft = Math.max(0, Math.min(maxScroll, saved.scrollLeft));
+      } else if (stripMode === "one-up" && focusedId) {
+        scrollStageToMaterial(focusedId, false);
+      } else if (saved?.leftAnchorId && validIdSet.has(saved.leftAnchorId)) {
+        scrollStageToMaterial(saved.leftAnchorId, false);
+      } else if (focusedId && validIdSet.has(focusedId)) {
+        scrollStageToMaterial(focusedId, false);
+      }
+    }
+    measureStripVisibility();
+  }, [activeDesk.id, vw, stripMode, materialsKey, validIdSet, focusedId, scrollStageToMaterial, measureStripVisibility]);
+
+  // Keep strip aligned when stage width changes (e.g., Discussion rail dock/undock or resize)
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || stripMode === "empty" || stripMode === "single" || typeof ResizeObserver === "undefined") return;
+    let lastW = stage.clientWidth;
+    let raf: number | undefined;
+    const ro = new ResizeObserver(() => {
+      const nextW = stage.clientWidth;
+      if (nextW <= 0 || Math.abs(nextW - lastW) <= 1) return;
+      lastW = nextW;
+      if (raf !== undefined) window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        raf = undefined;
+        const saved = stripMemoryRef.current.get(activeDesk.id);
+        const anchor = stripMode === "two-up" && saved?.leftAnchorId && validIdSet.has(saved.leftAnchorId) ? saved.leftAnchorId : focusedId;
+        if (anchor && validIdSet.has(anchor)) {
+          scrollStageToMaterial(anchor, false);
+        }
+        measureStripVisibility();
+      });
+    });
+    ro.observe(stage);
+    return () => {
+      ro.disconnect();
+      if (raf !== undefined) window.cancelAnimationFrame(raf);
+    };
+  }, [activeDesk.id, stripMode, validIdSet, focusedId, scrollStageToMaterial, measureStripVisibility]);
+
+  useLayoutEffect(() => () => {
+    if (scrollRafRef.current !== undefined) window.cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = undefined;
+    window.clearTimeout(scrollSettleTimerRef.current);
+  }, [activeDesk.id, materialsKey, stripMode]);
+
+  // Some trackpads send distinct wheel bursts. Let native scrolling accumulate the
+  // entire gesture before CSS snaps, without consuming deltas or picking a page.
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || stripMode === "single") return;
+    let timer: number | undefined;
+    const restoreSnap = () => { delete stage.dataset.wheeling; };
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey || (!event.shiftKey && Math.abs(event.deltaX) <= Math.abs(event.deltaY))) return;
+      stage.dataset.wheeling = "true";
+      programmaticScrollUntilRef.current = 0;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(restoreSnap, 100);
+    };
+    stage.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      stage.removeEventListener("wheel", onWheel);
+      restoreSnap();
+    };
+  }, [activeDesk.id, stripMode]);
+
+  const handleStageScroll = useCallback(() => {
+    if (scrollRafRef.current === undefined) {
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = undefined;
+        measureStripVisibility();
+        window.clearTimeout(scrollSettleTimerRef.current);
+        scrollSettleTimerRef.current = window.setTimeout(() => {
+          if (performance.now() < programmaticScrollUntilRef.current) return;
+          const settledVis = measureStripVisibility();
+          if (settledVis.length === 0) return;
+          setFocusedByDesk(prev => {
+            const cur = prev[activeDesk.id];
+            if (cur && settledVis.includes(cur)) return prev;
+            return { ...prev, [activeDesk.id]: settledVis[0]! };
+          });
+        }, 110);
+      });
+    }
+  }, [activeDesk.id, measureStripVisibility]);
+
+  const {
+    rootRef, viewportRef, deskStackRef, glidePreview, scrubIdx, switchDeskByIndex,
+    handleDeskPointerDown, handleDeskPointerMove, finishDeskTouch, suppressTopbarClickRef,
+    handleRailScrubMove, handleRailScrubEnd,
+  } = useDeskGlide(desks, activeDeskIdx, setActiveDeskId, blockArrival.current || (chatOpen && !rail.inset));
+
+  // ── Topic & Paper Actions ──
   async function changeTopic(action: TopicCommand["action"]) {
     if (dirty.size && (action.op === "open" || action.op === "close" || action.op === "archive" || action.op === "home")) {
       throw Error("请先保存正在编辑的内容");
@@ -498,7 +761,8 @@ export function PaperDeskApp({
       receive(state, action.op === "open" || action.op === "close" || action.op === "archive");
       if (action.op === "home") {
         const homeKey = paperKey({ kind: "note", id: action.home });
-        focusMaterial(action.id, homeKey);
+        setFocusedByDesk(prev => ({ ...prev, [action.id]: homeKey }));
+        pendingScrollRef.current = { deskId: action.id, alignId: homeKey, smooth: true };
       }
       setTopicDialog(false);
     } catch (error) {
@@ -507,73 +771,6 @@ export function PaperDeskApp({
     }
   }
 
-  // Touch-swipe synchronization & rotation restore
-  const scrollTouchStageTo = useCallback(
-    (matId: string, smooth: boolean) => {
-      const stage = stageRef.current;
-      if (!stage || layout.mode !== "touch-swipe") return;
-      const idx = activeMaterials.findIndex(m => m.id === matId);
-      if (idx < 0) return;
-      const targetLeft = idx * (stage.clientWidth || vw);
-      programmaticSwipeUntil.current = performance.now() + (smooth ? 420 : 120);
-      stage.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "instant" });
-    },
-    [layout.mode, activeMaterials, vw],
-  );
-
-  const swipeLayoutKey = JSON.stringify([activeDesk.id, layout.mode, vw, activeMaterials.map(m => m.id)]);
-  const lastSwipeKey = useRef("");
-  const pendingSwipeTarget = useRef<{ deskId: string; matId: string; smooth: boolean } | undefined>(undefined);
-
-  useLayoutEffect(() => {
-    if (layout.mode !== "touch-swipe") {
-      lastSwipeKey.current = "";
-      return;
-    }
-    const pendingTarget = pendingSwipeTarget.current?.deskId === activeDesk.id ? pendingSwipeTarget.current : undefined;
-    if (!pendingTarget && lastSwipeKey.current === swipeLayoutKey) return;
-    if (pendingTarget) pendingSwipeTarget.current = undefined;
-    lastSwipeKey.current = swipeLayoutKey;
-    const targetId = pendingTarget?.matId ?? layout.focusedId;
-    if (targetId) scrollTouchStageTo(targetId, pendingTarget?.smooth ?? false);
-  }, [swipeLayoutKey, layout.mode, layout.focusedId, activeDesk.id, scrollTouchStageTo]);
-
-  useLayoutEffect(() => {
-    if (layout.focusedId) {
-      indexTabRefs.current[layout.focusedId]?.scrollIntoView({ inline: "nearest", block: "nearest" });
-    }
-  }, [layout.focusedId, layout.showIndex, vw]);
-
-  const focusMaterial = useCallback((deskId: string, matId: string) => {
-    const current = focusedByDesk[deskId];
-    setFocusedByDesk(prev => prev[deskId] === matId ? prev : { ...prev, [deskId]: matId });
-    setSplitByDesk(prev => {
-      const split = prev[deskId];
-      if (!split) return prev;
-      const next = replaceFocusedSide(split, current, matId);
-      return next === split ? prev : { ...prev, [deskId]: next };
-    });
-  }, [focusedByDesk]);
-
-  useEffect(() => () => window.clearTimeout(swipeSettleTimer.current), [swipeLayoutKey]);
-
-  const handleTouchSwipeScroll = useCallback(
-    (stage: HTMLDivElement) => {
-      if (layout.mode !== "touch-swipe" || performance.now() < programmaticSwipeUntil.current) return;
-      window.clearTimeout(swipeSettleTimer.current);
-      swipeSettleTimer.current = window.setTimeout(() => {
-        if (performance.now() < programmaticSwipeUntil.current) return;
-        const width = stage.clientWidth || vw;
-        const idx = Math.max(0, Math.min(activeMaterials.length - 1, Math.round(stage.scrollLeft / Math.max(1, width))));
-        const nextMat = activeMaterials[idx];
-        if (!nextMat || nextMat.id === layout.focusedId) return;
-        focusMaterial(activeDesk.id, nextMat.id);
-      }, 120);
-    },
-    [layout.mode, layout.focusedId, activeMaterials, activeDesk.id, vw, focusMaterial],
-  );
-
-  // Core Material & Split Actions
   const updatePaperTitle = useCallback((deskId: string, paper: PaperRef, nextTitle: string) => {
     setDeskPapers(prev => {
       const list = prev[deskId];
@@ -584,62 +781,45 @@ export function PaperDeskApp({
     });
   }, []);
 
-  const selectMaterial = useCallback(
+  const focusAndReveal = useCallback(
     (deskId: string, matId: string, smooth = true) => {
-      focusMaterial(deskId, matId);
-      if (deskId === activeDesk.id && layout.mode === "touch-swipe") {
-        pendingSwipeTarget.current = { deskId, matId, smooth };
+      setFocusedByDesk(prev => (prev[deskId] === matId ? prev : { ...prev, [deskId]: matId }));
+      if (deskId === activeDesk.id) {
+        // Only scroll if the target is not already substantively visible on screen
+        if (!visibleIds.includes(matId)) {
+          scrollStageToMaterial(matId, smooth);
+        }
+      } else {
+        pendingScrollRef.current = { deskId, alignId: matId, smooth };
       }
     },
-    [activeDesk.id, layout.mode, focusMaterial],
+    [activeDesk.id, visibleIds, scrollStageToMaterial],
   );
 
-  const putMaterialOnRight = useCallback(
-    (deskId: string, targetId: string) => {
+  const reorderPrimary = useCallback(
+    (deskId: string, fromIdx: number, toIdx: number) => {
       const desk = desks.find(d => d.id === deskId);
-      const mats =
-        deskId === activeDesk.id
-          ? activeMaterials
-          : buildDeskMaterials(deskId, desk?.primaryDocs ?? [], rightSheets[deskId]);
-      if (mats.length < 2) {
-        setFocusedByDesk(prev => ({ ...prev, [deskId]: targetId }));
-        return;
+      const base = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= base.length || toIdx >= base.length) return;
+      const movedPaper = base[fromIdx]!;
+      const movedKey = paperKey(movedPaper);
+      setDeskPapers(prev => ({
+        ...prev,
+        [deskId]: reorderPrimaryPapers(prev[deskId] ?? base, fromIdx, toIdx),
+      }));
+      setFocusedByDesk(prev => ({ ...prev, [deskId]: movedKey }));
+      if (deskId === activeDesk.id) {
+        // Moving D to the left of B should reveal A D, not scroll past A.
+        const previous = toIdx < fromIdx ? base[toIdx - 1] : undefined;
+        const alignId = twoUp && previous ? paperKey(previous) : movedKey;
+        pendingScrollRef.current = { deskId, alignId, smooth: false };
       }
-      const curSplit = splitByDesk[deskId];
-      const curFocus = focusedByDesk[deskId];
-      const leftCandidate =
-        (curSplit?.leftId && curSplit.leftId !== targetId && mats.some(m => m.id === curSplit.leftId)
-          ? curSplit.leftId
-          : undefined) ??
-        (curFocus && curFocus !== targetId && mats.some(m => m.id === curFocus) ? curFocus : undefined) ??
-        mats.find(m => m.id !== targetId)?.id;
-      if (!leftCandidate) return;
-      setSplitByDesk(prev => ({ ...prev, [deskId]: { leftId: leftCandidate, rightId: targetId, locked: true } }));
-      setFocusedByDesk(prev => ({ ...prev, [deskId]: targetId }));
     },
-    [desks, activeDesk.id, activeMaterials, rightSheets, splitByDesk, focusedByDesk],
+    [desks, deskPapers, activeDesk.id, twoUp],
   );
-
-  const swapPanes = useCallback((deskId: string) => {
-    setSplitByDesk(prev => {
-      const cur = prev[deskId];
-      if (!cur) return prev;
-      return { ...prev, [deskId]: { leftId: cur.rightId, rightId: cur.leftId, locked: true } };
-    });
-    setSplitRatio(prev => {
-      const next = Number((1 - prev).toFixed(4));
-      drafts().write("desk.splitRatio", next);
-      return next;
-    });
-  }, []);
-
-  const returnToSingle = useCallback((deskId: string, keepId?: string) => {
-    setSplitByDesk(prev => ({ ...prev, [deskId]: undefined }));
-    if (keepId) setFocusedByDesk(prev => ({ ...prev, [deskId]: keepId }));
-  }, []);
 
   const addPrimary = useCallback(
-    (deskId: string, paper: PaperRef, options?: { focus?: boolean; onRight?: boolean }) => {
+    (deskId: string, paper: PaperRef, options?: { focus?: boolean }) => {
       const desk = desks.find(d => d.id === deskId);
       const base = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
       const res = addPrimaryPaper(base, paper);
@@ -654,21 +834,14 @@ export function PaperDeskApp({
         });
       }
       const key = paperKey(paper);
-      const shouldFocus = options?.focus !== false;
-      if (options?.onRight) {
-        const curLeft = focusedByDesk[deskId] ?? (base[0] ? paperKey(base[0]) : undefined);
-        if (curLeft && curLeft !== key) {
-          setSplitByDesk(prev => ({ ...prev, [deskId]: { leftId: curLeft, rightId: key, locked: true } }));
-        }
-      }
-      if (shouldFocus) {
-        focusMaterial(deskId, key);
-        if (deskId === activeDesk.id && singlePane) {
-          pendingSwipeTarget.current = { deskId, matId: key, smooth: true };
+      if (options?.focus !== false) {
+        setFocusedByDesk(prev => ({ ...prev, [deskId]: key }));
+        if (deskId === activeDesk.id) {
+          pendingScrollRef.current = { deskId, alignId: key, smooth: true };
         }
       }
     },
-    [desks, deskPapers, activeDesk.id, focusMaterial, focusedByDesk, singlePane],
+    [desks, deskPapers, activeDesk.id],
   );
 
   const putAwayPrimary = useCallback(
@@ -679,28 +852,11 @@ export function PaperDeskApp({
       const removedIdx = base.findIndex(item => paperKey(item) === key);
       const remaining = base.filter(item => paperKey(item) !== key);
       const neighbor = remaining[Math.max(0, removedIdx - 1)] ?? remaining[0];
-      const pair = splitByDesk[deskId];
-      const survivor = pair?.leftId === key ? pair.rightId : pair?.rightId === key ? pair.leftId : undefined;
-      const fallbackId = survivor ?? (neighbor ? paperKey(neighbor) : rightSheets[deskId] ? "reference" : undefined);
+      const fallbackId = neighbor ? paperKey(neighbor) : rightRefs[deskId] ? "reference" : undefined;
 
       setDeskPapers(prev => {
         const cur = prev[deskId] ?? base;
         return { ...prev, [deskId]: cur.filter(item => paperKey(item) !== key) };
-      });
-      setSplitByDesk(prev => {
-        const cur = prev[deskId];
-        if (!cur) return prev;
-        if (cur.leftId !== key && cur.rightId !== key) return prev;
-        const survivor = cur.leftId === key ? cur.rightId : cur.leftId;
-        const replacement = remaining.find(item => paperKey(item) !== survivor);
-        if (!replacement) return { ...prev, [deskId]: undefined };
-        return {
-          ...prev,
-          [deskId]:
-            cur.leftId === key
-              ? { ...cur, leftId: paperKey(replacement) }
-              : { ...cur, rightId: paperKey(replacement) },
-        };
       });
       setFocusedByDesk(prev => {
         if (prev[deskId] !== key) return prev;
@@ -710,63 +866,59 @@ export function PaperDeskApp({
         return next;
       });
       scrollMemoryRef.current.delete(`${deskId}:${key}`);
+      editMemoryRef.current.delete(`${deskId}:${key}`);
       setCue(`已将《${paper.title ?? paper.id}》收离桌面（文件仍安全保存在知识库中，随时按 ⌘K 拿回）。`);
     },
-    [desks, deskPapers, rightSheets, splitByDesk],
+    [desks, deskPapers, rightRefs],
   );
 
   const openRightSheet = useCallback(
-    (deskId: string, payload: RightSheetPayload, options?: { focus?: boolean; lock?: boolean }) => {
+    (deskId: string, payload: RightSheetPayload, options?: { focus?: boolean; afterId?: string }) => {
       const focusRef = options?.focus !== false;
       const desk = desks.find(d => d.id === deskId);
       const primaryDocs = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
-      const curSplit = splitByDesk[deskId];
-      const curFocus = focusedByDesk[deskId];
+      const curFocus = deskId === activeDesk.id ? focusedId : focusedByDesk[deskId];
+      if (!focusRef && curFocus === "reference") return;
 
-      const leftCandidate =
-        (curFocus && curFocus !== "reference" ? curFocus : undefined) ??
-        (curSplit?.leftId && curSplit.leftId !== "reference" ? curSplit.leftId : undefined) ??
+      const primaryIds = new Set(primaryDocs.map(paperKey));
+      const existingAfter = rightRefs[deskId]?.afterId;
+      const afterId =
+        (options?.afterId && primaryIds.has(options.afterId) ? options.afterId : undefined) ??
+        (curFocus && curFocus !== "reference" && primaryIds.has(curFocus) ? curFocus : undefined) ??
+        (existingAfter && primaryIds.has(existingAfter) ? existingAfter : undefined) ??
         (primaryDocs[0] ? paperKey(primaryDocs[0]) : undefined);
 
-      if (!focusRef && curFocus === "reference") return;
       scrollMemoryRef.current.delete(`${deskId}:ref`);
-      setRightSheets(prev => ({ ...prev, [deskId]: payload }));
-      if (leftCandidate && (focusRef || !curSplit?.locked)) {
-        setSplitByDesk(prev => ({
-          ...prev,
-          [deskId]: {
-            leftId: leftCandidate,
-            rightId: "reference",
-            locked: options?.lock ?? false,
-          },
-        }));
-      }
+      editMemoryRef.current.delete(`${deskId}:ref`);
+      setRightRefs(prev => ({ ...prev, [deskId]: { payload, afterId } }));
+
       if (focusRef) {
         setFocusedByDesk(prev => ({ ...prev, [deskId]: "reference" }));
-        if (deskId === activeDesk.id && singlePane) {
-          pendingSwipeTarget.current = { deskId, matId: "reference", smooth: true };
+        if (deskId === activeDesk.id) {
+          // On two-up wide screens, align the source sheet at left so source + reference sit side by side!
+          const alignId = twoUp && afterId ? afterId : "reference";
+          pendingScrollRef.current = { deskId, alignId, smooth: true };
+        }
+      } else if (deskId === activeDesk.id && twoUp && afterId) {
+        // Silent assistant placement on wide screen: ensure source + reference pair is visible if source is focused
+        if (curFocus === afterId) {
+          pendingScrollRef.current = { deskId, alignId: afterId, smooth: true };
         }
       }
     },
-    [desks, deskPapers, splitByDesk, focusedByDesk, activeDesk.id, singlePane],
+    [desks, deskPapers, activeDesk.id, focusedId, focusedByDesk, rightRefs, twoUp],
   );
 
   const closeRightSheet = useCallback(
     (deskId: string) => {
-      const curSplit = splitByDesk[deskId];
+      const entry = rightRefs[deskId];
       const desk = desks.find(d => d.id === deskId);
       const primaryDocs = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
       const fallbackId =
-        (curSplit?.leftId && curSplit.leftId !== "reference" ? curSplit.leftId : undefined) ??
-        (curSplit?.rightId && curSplit.rightId !== "reference" ? curSplit.rightId : undefined) ??
+        (entry?.afterId && primaryDocs.some(p => paperKey(p) === entry.afterId) ? entry.afterId : undefined) ??
         (primaryDocs[0] ? paperKey(primaryDocs[0]) : undefined);
 
-      setRightSheets(prev => ({ ...prev, [deskId]: undefined }));
-      setSplitByDesk(prev => {
-        const cur = prev[deskId];
-        if (!cur || (cur.leftId !== "reference" && cur.rightId !== "reference")) return prev;
-        return { ...prev, [deskId]: undefined };
-      });
+      setRightRefs(prev => ({ ...prev, [deskId]: undefined }));
       setFocusedByDesk(prev => {
         if (prev[deskId] !== "reference") return prev;
         if (fallbackId) return { ...prev, [deskId]: fallbackId };
@@ -775,49 +927,196 @@ export function PaperDeskApp({
         return next;
       });
       scrollMemoryRef.current.delete(`${deskId}:ref`);
+      editMemoryRef.current.delete(`${deskId}:ref`);
     },
-    [splitByDesk, desks, deskPapers],
+    [rightRefs, desks, deskPapers],
   );
 
   const promoteRightSheet = useCallback(
     (deskId: string) => {
-      const sheet = rightSheets[deskId];
-      if (!sheet || sheet.kind !== "ref") return;
+      const entry = rightRefs[deskId];
+      if (!entry || entry.payload.kind !== "ref") return;
+      const paper = entry.payload.paper;
       const desk = desks.find(d => d.id === deskId);
       const base = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
-      const res = addPrimaryPaper(base, sheet.paper);
+      const insertIdx = referencePrimaryInsertIndex(base, entry);
+      const res = insertPrimaryPaperAt(base, paper, insertIdx);
       if (res.full) {
         setCue(`每张桌子最多放 ${MAX_PRIMARY_DOCS} 篇主文档，请先收离一篇后再转正。`);
         return;
       }
-      const promotedKey = paperKey(sheet.paper);
-      if (res.added) {
-        setDeskPapers(prev => {
-          const next = addPrimaryPaper(prev[deskId] ?? base, sheet.paper);
-          return next.added ? { ...prev, [deskId]: next.list } : prev;
-        });
-      }
-      // Preserve scrollTop seamlessly across the ref -> primary promotion
+      const promotedKey = paperKey(paper);
       const prevScroll = scrollMemoryRef.current.get(`${deskId}:ref`);
       if (prevScroll !== undefined) {
         scrollMemoryRef.current.set(`${deskId}:${promotedKey}`, prevScroll);
         scrollMemoryRef.current.delete(`${deskId}:ref`);
       }
-      setRightSheets(prev => ({ ...prev, [deskId]: undefined }));
-      setSplitByDesk(prev => {
-        const cur = prev[deskId];
-        if (!cur) return prev;
-        if (cur.rightId === "reference" && cur.leftId !== promotedKey) {
-          return { ...prev, [deskId]: { leftId: cur.leftId, rightId: promotedKey, locked: true } };
+      const prevEdit = editMemoryRef.current.get(`${deskId}:ref`);
+      if (prevEdit) {
+        editMemoryRef.current.set(`${deskId}:${promotedKey}`, prevEdit);
+        editMemoryRef.current.delete(`${deskId}:ref`);
+      }
+
+      if (res.added) {
+        // Insert into the exact same strip slot and freeze horizontal scrollLeft -> zero jump!
+        if (deskId === activeDesk.id && stageRef.current) {
+          preserveScrollLeftRef.current = { deskId, scrollLeft: stageRef.current.scrollLeft };
         }
-        if (cur.leftId === "reference" && cur.rightId !== promotedKey) {
-          return { ...prev, [deskId]: { leftId: promotedKey, rightId: cur.rightId, locked: true } };
-        }
-        return { ...prev, [deskId]: undefined };
-      });
+        setDeskPapers(prev => {
+          const cur = prev[deskId] ?? base;
+          const next = insertPrimaryPaperAt(cur, paper, referencePrimaryInsertIndex(cur, entry));
+          return next.added ? { ...prev, [deskId]: next.list } : prev;
+        });
+      } else if (deskId === activeDesk.id) {
+        // Already open elsewhere as a primary sheet -> smoothly scroll to it
+        pendingScrollRef.current = { deskId, alignId: promotedKey, smooth: true };
+      }
+
+      setRightRefs(prev => ({ ...prev, [deskId]: undefined }));
       setFocusedByDesk(prev => ({ ...prev, [deskId]: promotedKey }));
     },
-    [rightSheets, desks, deskPapers],
+    [rightRefs, desks, deskPapers, activeDesk.id],
+  );
+
+  // ── Direct Drag-to-Reorder from Sheet Top Bar (supports auto-scroll across strip) ──
+  const startSheetDrag = useCallback(
+    (matId: string, fromIdx: number, startEvent: ReactPointerEvent<HTMLElement>) => {
+      if (activeDesk.primaryDocs.length < 2) return;
+      const pointerId = startEvent.pointerId;
+      const captureEl = startEvent.currentTarget as HTMLElement | null;
+      const startX = startEvent.clientX;
+      const startY = startEvent.clientY;
+      let engaged = false;
+      let captured = false;
+      let currentTargetIdx = fromIdx;
+      let currentPlacement: "before" | "after" = "before";
+      let lastClientX = startX;
+      let edgeScrollRaf: number | undefined;
+
+      const stopEdgeScroll = () => {
+        if (edgeScrollRaf !== undefined) {
+          window.cancelAnimationFrame(edgeScrollRaf);
+          edgeScrollRaf = undefined;
+        }
+      };
+
+      const computeDropTarget = (clientX: number) => {
+        const primaries = activeDesk.primaryDocs;
+        let bestIdx = fromIdx;
+        let bestDist = Infinity;
+        let placement: "before" | "after" = "before";
+        for (let i = 0; i < primaries.length; i++) {
+          const id = paperKey(primaries[i]!);
+          const el = paneElsRef.current[id];
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          const mid = rect.left + rect.width / 2;
+          const dist = Math.abs(clientX - mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+            placement = clientX < mid ? "before" : "after";
+          }
+        }
+        return { targetIdx: bestIdx, placement };
+      };
+
+      const tickEdgeScroll = () => {
+        edgeScrollRaf = undefined;
+        const stage = stageRef.current;
+        if (!stage || !engaged) return;
+        const rect = stage.getBoundingClientRect();
+        const edge = 68;
+        let delta = 0;
+        if (lastClientX < rect.left + edge) {
+          delta = -Math.ceil(((rect.left + edge - lastClientX) / edge) * 14);
+        } else if (lastClientX > rect.right - edge) {
+          delta = Math.ceil(((lastClientX - (rect.right - edge)) / edge) * 14);
+        }
+        if (delta !== 0) {
+          stage.scrollLeft += delta;
+          const hit = computeDropTarget(lastClientX);
+          if (hit.targetIdx !== currentTargetIdx || hit.placement !== currentPlacement) {
+            currentTargetIdx = hit.targetIdx;
+            currentPlacement = hit.placement;
+            setDragReorder({ matId, fromIdx, targetIdx: currentTargetIdx, placement: currentPlacement });
+          }
+          edgeScrollRaf = window.requestAnimationFrame(tickEdgeScroll);
+        }
+      };
+
+      const cleanup = () => {
+        stopEdgeScroll();
+        if (captured && captureEl?.hasPointerCapture?.(pointerId)) {
+          try { captureEl.releasePointerCapture(pointerId); } catch { /* ignore */ }
+        }
+        captured = false;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKey, true);
+      };
+
+      const onMove = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return;
+        lastClientX = e.clientX;
+        if (!engaged) {
+          if (Math.hypot(e.clientX - startX, e.clientY - startY) < 8) return;
+          engaged = true;
+          try {
+            captureEl?.setPointerCapture?.(pointerId);
+            captured = true;
+          } catch { /* ignore */ }
+          const hit = computeDropTarget(e.clientX);
+          currentTargetIdx = hit.targetIdx;
+          currentPlacement = hit.placement;
+          setDragReorder({ matId, fromIdx, targetIdx: currentTargetIdx, placement: currentPlacement });
+        } else {
+          const hit = computeDropTarget(e.clientX);
+          if (hit.targetIdx !== currentTargetIdx || hit.placement !== currentPlacement) {
+            currentTargetIdx = hit.targetIdx;
+            currentPlacement = hit.placement;
+            setDragReorder({ matId, fromIdx, targetIdx: currentTargetIdx, placement: currentPlacement });
+          }
+        }
+        if (edgeScrollRaf === undefined) {
+          edgeScrollRaf = window.requestAnimationFrame(tickEdgeScroll);
+        }
+      };
+
+      const onUp = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return;
+        cleanup();
+        if (engaged) {
+          let toIdx = currentTargetIdx;
+          if (currentPlacement === "after" && currentTargetIdx < fromIdx) toIdx = currentTargetIdx + 1;
+          else if (currentPlacement === "before" && currentTargetIdx > fromIdx) toIdx = currentTargetIdx - 1;
+          setDragReorder(null);
+          if (toIdx !== fromIdx) {
+            reorderPrimary(activeDesk.id, fromIdx, toIdx);
+          }
+        }
+      };
+
+      const onCancel = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return;
+        cleanup();
+        if (engaged) setDragReorder(null);
+      };
+
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        cleanup();
+        setDragReorder(null);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKey, true);
+    },
+    [activeDesk.id, activeDesk.primaryDocs, reorderPrimary],
   );
 
   function showJob(jobId: string, title: string) {
@@ -844,7 +1143,7 @@ export function PaperDeskApp({
     return undefined;
   }, [activeDesk, addPrimary]);
 
-  // Keyboard shortcuts: ⌘K, Esc, Option+Up/Down, Alt+W, [ / ]
+  // Keyboard shortcuts: ⌘K, Esc, Option+Up/Down, Alt+W, [ / ], Option+[ / Option+] (reorder)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
@@ -875,48 +1174,68 @@ export function PaperDeskApp({
         return;
       }
       if (inEditable) return;
-      if (event.altKey && event.key === "ArrowDown") {
+      if (event.altKey && !event.shiftKey && event.key === "ArrowDown") {
         event.preventDefault();
-        const next = desks[(activeDeskIdx + 1) % desks.length];
-        if (next) setActiveDeskId(next.id);
+        if (desks.length > 1) switchDeskByIndex((activeDeskIdx + 1) % desks.length, true);
+        return;
       }
-      if (event.altKey && event.key === "ArrowUp") {
+      if (event.altKey && !event.shiftKey && event.key === "ArrowUp") {
         event.preventDefault();
-        const prev = desks[(activeDeskIdx - 1 + desks.length) % desks.length];
-        if (prev) setActiveDeskId(prev.id);
+        if (desks.length > 1) switchDeskByIndex((activeDeskIdx - 1 + desks.length) % desks.length, true);
+        return;
       }
       if (event.altKey && !event.metaKey && !event.ctrlKey && (event.code === "KeyW" || event.key.toLowerCase() === "w")) {
         event.preventDefault();
-        if (layout.focusedId === "reference" && rightSheets[activeDesk.id]) {
+        if (focusedId === "reference" && rightRefs[activeDesk.id]) {
           closeRightSheet(activeDesk.id);
         } else {
-          const focusedMat = activeMaterials.find(m => m.id === layout.focusedId);
+          const focusedMat = activeMaterials.find(m => m.id === focusedId);
           if (focusedMat?.kind === "primary") {
             putAwayPrimary(activeDesk.id, focusedMat.paper);
-          } else if (rightSheets[activeDesk.id]) {
+          } else if (rightRefs[activeDesk.id]) {
             closeRightSheet(activeDesk.id);
           }
         }
+        return;
       }
+      // Keyboard reorder (no drag needed): Alt+[ / Alt+] or Alt+Shift+ArrowLeft / ArrowRight
+      if (
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        (event.code === "BracketLeft" ||
+          event.code === "BracketRight" ||
+          (event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")))
+      ) {
+        const focusedMat = activeMaterials.find(m => m.id === focusedId);
+        if (focusedMat?.kind === "primary" && activeDesk.primaryDocs.length >= 2) {
+          event.preventDefault();
+          const dir = event.code === "BracketRight" || event.key === "ArrowRight" ? 1 : -1;
+          const nextIdx = focusedMat.index + dir;
+          if (nextIdx >= 0 && nextIdx < activeDesk.primaryDocs.length) {
+            reorderPrimary(activeDesk.id, focusedMat.index, nextIdx);
+          }
+        }
+        return;
+      }
+      // Navigate along the horizontal paper strip: [ and ]
       if (!event.altKey && !event.metaKey && !event.ctrlKey && (event.key === "[" || event.key === "]")) {
         if (activeMaterials.length < 2) return;
         event.preventDefault();
         const dir: -1 | 1 = event.key === "]" ? 1 : -1;
-        if (layout.mode === "split") {
-          const otherId = layout.activeSide === "right" ? layout.leftId : layout.rightId;
-          const nextId = nextMaterialId(activeMaterials, layout.focusedId, dir, otherId);
-          if (nextId) {
-            selectMaterial(activeDesk.id, nextId, true);
-          } else if (otherId) {
-            // Only 2 materials on screen: [ focuses left, ] focuses right
-            setFocusedByDesk(prev => ({
-              ...prev,
-              [activeDesk.id]: dir === 1 ? layout.rightId! : layout.leftId!,
-            }));
+        const nextId = nextMaterialId(activeMaterials, focusedId, dir);
+        if (nextId) {
+          setFocusedByDesk(prev => ({ ...prev, [activeDesk.id]: nextId }));
+          if (!visibleIds.includes(nextId)) {
+            if (stripMode === "two-up" && dir === 1) {
+              // Moving right past the visible pair: align previous sheet on left so [prev, next] stay paired!
+              const nextIdx = activeMaterials.findIndex(m => m.id === nextId);
+              const leftPartner = activeMaterials[Math.max(0, nextIdx - 1)];
+              scrollStageToMaterial(leftPartner ? leftPartner.id : nextId, true);
+            } else {
+              scrollStageToMaterial(nextId, true);
+            }
           }
-        } else {
-          const nextId = nextMaterialId(activeMaterials, layout.focusedId, dir);
-          if (nextId) selectMaterial(activeDesk.id, nextId, true);
         }
       }
     };
@@ -936,11 +1255,15 @@ export function PaperDeskApp({
     activeDeskIdx,
     activeDesk,
     activeMaterials,
-    layout,
-    rightSheets,
+    focusedId,
+    visibleIds,
+    stripMode,
+    rightRefs,
+    switchDeskByIndex,
     closeRightSheet,
     putAwayPrimary,
-    selectMaterial,
+    reorderPrimary,
+    scrollStageToMaterial,
   ]);
 
   // Global decisions & notices for Corner Tray (桌角管全局)
@@ -971,11 +1294,10 @@ export function PaperDeskApp({
     [jobs],
   );
 
-  // Equal-weight left/right focus for WhisperBar!
-  // Clicking the right temporary reference makes IT the assistant focus, and left becomes related material.
-  const focusedMat = activeMaterials.find(m => m.id === layout.focusedId);
-  const companionId =
-    layout.mode === "split" ? (layout.activeSide === "right" ? layout.leftId : layout.rightId) : undefined;
+  // Context rules: focused visible sheet is primary context; ONLY the currently visible neighbor
+  // is sent as related material. Offscreen sheets never enter context.
+  const focusedMat = activeMaterials.find(m => m.id === focusedId);
+  const companionId = visibleIds.find(id => id !== focusedId);
   const companionMat = companionId ? activeMaterials.find(m => m.id === companionId) : undefined;
   const assistantFocus =
     materialResourceRef(focusedMat, activeDesk.project) ?? materialResourceRef(companionMat, activeDesk.project);
@@ -984,39 +1306,39 @@ export function PaperDeskApp({
 
   const targetOptions: ComposerTargetOption[] = useMemo(() => {
     const opts: ComposerTargetOption[] = [];
-    if (layout.mode === "split") {
-      const leftMat = activeMaterials.find(m => m.id === layout.leftId);
-      const rightMat = activeMaterials.find(m => m.id === layout.rightId);
+    const visMats = visibleIds
+      .map(id => activeMaterials.find(m => m.id === id))
+      .filter((m): m is DeskMaterial => Boolean(m));
+
+    if (visMats.length >= 2) {
+      const [leftMat, rightMat] = [visMats[0]!, visMats[1]!];
       const leftPaper = materialPaper(leftMat);
       const rightPaper = materialPaper(rightMat);
-      if (leftMat) {
-        const leftFocus = materialResourceRef(leftMat, activeDesk.project);
-        opts.push({
-          id: leftMat.id,
-          label: materialLabel(leftMat),
-          side: "left",
-          isReference: leftMat.kind === "reference",
-          focus: leftFocus,
-          related: rightPaper && rightPaper.id !== leftFocus?.id ? rightPaper : undefined,
-        });
-      }
-      if (rightMat) {
-        const rightFocus = materialResourceRef(rightMat, activeDesk.project);
-        opts.push({
-          id: rightMat.id,
-          label: materialLabel(rightMat),
-          side: "right",
-          isReference: rightMat.kind === "reference",
-          focus: rightFocus,
-          related: leftPaper && leftPaper.id !== rightFocus?.id ? leftPaper : undefined,
-        });
-      }
-    } else if (focusedMat) {
+      const leftFocus = materialResourceRef(leftMat, activeDesk.project);
+      const rightFocus = materialResourceRef(rightMat, activeDesk.project);
       opts.push({
-        id: focusedMat.id,
-        label: materialLabel(focusedMat),
-        isReference: focusedMat.kind === "reference",
-        focus: materialResourceRef(focusedMat, activeDesk.project),
+        id: leftMat.id,
+        label: materialLabel(leftMat),
+        side: "left",
+        isReference: leftMat.kind === "reference",
+        focus: leftFocus,
+        related: rightPaper && rightPaper.id !== leftFocus?.id ? rightPaper : undefined,
+      });
+      opts.push({
+        id: rightMat.id,
+        label: materialLabel(rightMat),
+        side: "right",
+        isReference: rightMat.kind === "reference",
+        focus: rightFocus,
+        related: leftPaper && leftPaper.id !== rightFocus?.id ? leftPaper : undefined,
+      });
+    } else if (visMats[0]) {
+      const only = visMats[0];
+      opts.push({
+        id: only.id,
+        label: materialLabel(only),
+        isReference: only.kind === "reference",
+        focus: materialResourceRef(only, activeDesk.project),
       });
     }
     opts.push({
@@ -1027,7 +1349,7 @@ export function PaperDeskApp({
         : undefined,
     });
     return opts;
-  }, [layout, activeMaterials, focusedMat, activeDesk]);
+  }, [visibleIds, activeMaterials, activeDesk]);
 
   const activePrimaryPaper =
     focusedMat?.kind === "primary"
@@ -1068,40 +1390,18 @@ export function PaperDeskApp({
     signOut();
   }
 
-  // Split widths for draggable gutter
-  const splitWidths = useMemo(() => computeSplitWidths(vw, splitRatio), [vw, splitRatio]);
-  const stageStyle =
-    layout.mode === "split"
-      ? ({
-          gridTemplateColumns: `${splitWidths.left}px ${GUTTER_WIDTH}px ${splitWidths.right}px`,
-        } as React.CSSProperties)
-      : undefined;
-
-  const canSplitNow = vw >= EXPLICIT_SPLIT_MIN_WIDTH && activeMaterials.length >= 2;
-
-  function buildPaneControls(mat: DeskMaterial): PaneLayoutControls | undefined {
-    if (layout.mode === "split") {
-      return {
-        canSwap: true,
-        onSwap: () => swapPanes(activeDesk.id),
-        canSingle: true,
-        onSingle: () => returnToSingle(activeDesk.id, mat.id),
-      };
-    }
-    if (layout.mode === "single" && canSplitNow) {
-      const other = activeMaterials.find(m => m.id !== mat.id);
-      if (other) {
-        return {
-          canSplit: true,
-          onSplit: () => putMaterialOnRight(activeDesk.id, other.id),
-        };
-      }
-    }
-    return undefined;
+  function buildReorderProps(mat: Extract<DeskMaterial, { kind: "primary" }>): SheetReorderProps | undefined {
+    const total = activeDesk.primaryDocs.length;
+    if (total < 2) return undefined;
+    return {
+      index: mat.index,
+      total,
+      onMove: toIdx => reorderPrimary(activeDesk.id, mat.index, toIdx),
+      onStartDrag: e => startSheetDrag(mat.id, mat.index, e),
+    };
   }
 
   function renderMaterialBody(mat: DeskMaterial, isFocused: boolean, isVisible: boolean) {
-    const paneControls = buildPaneControls(mat);
     if (mat.kind === "reference") {
       const payload = mat.payload;
       return (
@@ -1111,10 +1411,13 @@ export function PaperDeskApp({
           isVisible={isVisible}
           scrollKey={mat.key}
           scrollMemory={scrollMemoryRef.current}
-          paneControls={paneControls}
           onResolveReference={paper => {
             if (payload.kind !== "ref") return;
-            setRightSheets(prev => (prev[activeDesk.id] === payload ? { ...prev, [activeDesk.id]: { ...payload, paper } } : prev));
+            setRightRefs(prev =>
+              prev[activeDesk.id]?.payload === payload
+                ? { ...prev, [activeDesk.id]: { ...prev[activeDesk.id]!, payload: { ...payload, paper } } }
+                : prev,
+            );
           }}
           onSelectContext={sel => {
             setFocusedByDesk(prev => (prev[activeDesk.id] === "reference" ? prev : { ...prev, [activeDesk.id]: "reference" }));
@@ -1127,7 +1430,9 @@ export function PaperDeskApp({
           }}
           session={session}
           revision={revision}
-          onPullRef={(paper, src) => openRightSheet(activeDesk.id, { kind: "ref", paper, sourceTitle: src })}
+          onPullRef={(paper, src) =>
+            openRightSheet(activeDesk.id, { kind: "ref", paper, sourceTitle: src }, { afterId: mat.afterId })
+          }
           onPromote={() => promoteRightSheet(activeDesk.id)}
           onClose={() => closeRightSheet(activeDesk.id)}
           onRefresh={() => refresh()}
@@ -1137,6 +1442,7 @@ export function PaperDeskApp({
     }
 
     const paper = mat.paper;
+    const reorder = buildReorderProps(mat);
     if (paper.kind === "home" && activeDesk.project) {
       return (
         <HomeSheet
@@ -1146,9 +1452,11 @@ export function PaperDeskApp({
           isVisible={isVisible}
           scrollKey={mat.key}
           scrollMemory={scrollMemoryRef.current}
-          paneControls={paneControls}
+          reorder={reorder}
           canPutAway
-          onPullRef={(refPaper, src) => openRightSheet(activeDesk.id, { kind: "ref", paper: refPaper, sourceTitle: src })}
+          onPullRef={(refPaper, src) =>
+            openRightSheet(activeDesk.id, { kind: "ref", paper: refPaper, sourceTitle: src }, { afterId: mat.id })
+          }
           onOpenCmd={() => setCmdOpen(true)}
           onPutAway={() => putAwayPrimary(activeDesk.id, paper)}
           onRefresh={() => refresh(["tasks", "attention", "notices"])}
@@ -1166,10 +1474,13 @@ export function PaperDeskApp({
           isVisible={isVisible}
           scrollKey={mat.key}
           scrollMemory={scrollMemoryRef.current}
-          paneControls={paneControls}
+          editMemory={editMemoryRef.current}
+          reorder={reorder}
           canPutAway
           onTitleResolved={title => updatePaperTitle(activeDesk.id, paper, title)}
-          onPullRef={(refPaper, src) => openRightSheet(activeDesk.id, { kind: "ref", paper: refPaper, sourceTitle: src })}
+          onPullRef={(refPaper, src) =>
+            openRightSheet(activeDesk.id, { kind: "ref", paper: refPaper, sourceTitle: src }, { afterId: mat.id })
+          }
           onSelectContext={sel => {
             setFocusedByDesk(prev => (prev[activeDesk.id] === mat.id ? prev : { ...prev, [activeDesk.id]: mat.id }));
             setSelection(sel);
@@ -1194,10 +1505,12 @@ export function PaperDeskApp({
         isVisible={isVisible}
         scrollKey={mat.key}
         scrollMemory={scrollMemoryRef.current}
-        paneControls={paneControls}
+        reorder={reorder}
         canPutAway
         onTitleResolved={title => updatePaperTitle(activeDesk.id, paper, title)}
-        onPullRef={(refPaper, src) => openRightSheet(activeDesk.id, { kind: "ref", paper: refPaper, sourceTitle: src })}
+        onPullRef={(refPaper, src) =>
+          openRightSheet(activeDesk.id, { kind: "ref", paper: refPaper, sourceTitle: src }, { afterId: mat.id })
+        }
         onPutAway={() => putAwayPrimary(activeDesk.id, paper)}
         onRefresh={() => refresh(["tasks", "attention", "notices"])}
         onSpeak={setCue}
@@ -1205,17 +1518,21 @@ export function PaperDeskApp({
     );
   }
 
+  const previewDesk = glidePreview ? desks[glidePreview.targetIdx] : undefined;
+
   return (
     <div
-      className={`pd-root pd-workbench h-full w-full overflow-hidden ${draggingSplit ? "is-resizing-split" : ""}`}
+      ref={rootRef}
+      className={`pd-root pd-workbench h-full w-full overflow-hidden ${dragReorder ? "is-reordering" : ""}`}
       data-discussion={chatOpen ? (inset ? "dock" : "overlay") : undefined}
-      data-single-pane={singlePane ? "true" : undefined}
+      data-single-pane={narrowScreen ? "true" : undefined}
+      data-has-rail={desks.length > 1 ? "true" : undefined}
       style={
         {
           "--discussion-inset": inset + "px",
           "--discussion-width": rail.width + "px",
           "--current-desk-color": deskColor(activeDesk.id),
-        } as React.CSSProperties
+        } as CSSProperties
       }
       onClick={e => {
         if (!selection || e.detail > 1) return;
@@ -1240,8 +1557,21 @@ export function PaperDeskApp({
         />
       )}
 
-      {/* Global Top Bar */}
-      <header className="pd-topbar pd-top-center">
+      {/* Global Top Bar (also supports touch vertical drag to glide between desks) */}
+      <header
+        className="pd-topbar pd-top-center"
+        onPointerDown={handleDeskPointerDown}
+        onPointerMove={handleDeskPointerMove}
+        onPointerUp={e => finishDeskTouch(e, false)}
+        onPointerCancel={e => finishDeskTouch(e, true)}
+        onClickCapture={e => {
+          if (suppressTopbarClickRef.current && e.detail !== 0) {
+            suppressTopbarClickRef.current = false;
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+      >
         <div className="pd-topbar-left">
           <img src="/assets/icon.svg" alt="" aria-hidden="true" className="pd-brand-dot" />
           <CurrentDesk
@@ -1348,6 +1678,7 @@ export function PaperDeskApp({
           <button
             type="button"
             aria-expanded={trayOpen}
+            aria-label="桌角"
             onClick={() => {
               setTrayOpen(v => !v);
               setDeskMenuOpen(false);
@@ -1357,8 +1688,8 @@ export function PaperDeskApp({
             className={`pd-hud-pill ${trayOpen ? "is-active" : ""}`}
           >
             <span className="relative inline-flex items-center">
-              <Inbox size={15} strokeWidth={1.6} />
-              {(cornerCount > 0 || globalRunningCount > 0) && (
+              {receipts.saved ? <Check size={15} className="text-[var(--pd-sage)]" /> : <Inbox size={15} strokeWidth={1.6} />}
+              {(cornerCount > 0 || globalRunningCount > 0 || receipts.issues.length > 0) && (
                 <span
                   className={`absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full ${
                     globalRunningCount > 0 && decisions.length === 0 ? "animate-pulse" : ""
@@ -1374,7 +1705,7 @@ export function PaperDeskApp({
                 />
               )}
             </span>
-            <span className="pd-hud-label-sm">桌角</span>
+            <span className="pd-hud-label-sm" aria-live="polite">{receipts.saved ? t("Saved") : "桌角"}</span>
             {cornerCount > 0 ? (
               <span className={`pd-hud-count pd-hud-detail ${decisions.length > 0 ? "is-crimson" : ""}`}>
                 {cornerCount}
@@ -1416,328 +1747,140 @@ export function PaperDeskApp({
         </div>
       </header>
 
-      {/* Main Spine-Free Reading Viewport */}
+      {/* Main 2D Spatial Viewport: Left Vertical Desk Rail + Vertical Desk Stack + Horizontal Paper Strip */}
       <main
+        onPointerDown={e => {
+          if ((e.target as Element).closest(".pd-desk-rail-track, .pd-pane")) return;
+          handleDeskPointerDown(e);
+        }}
+        onPointerMove={handleDeskPointerMove}
+        onPointerUp={e => finishDeskTouch(e, false)}
+        onPointerCancel={e => finishDeskTouch(e, true)}
         ref={viewportRef}
         className={`pd-viewport ${overviewOpen ? "in-overview" : ""}`}
-        data-layout={layout.mode}
+        data-layout={stripMode}
       >
-        <section
-          key={activeDesk.id}
-          className="pd-desk-row"
-          data-single-pane={singlePane ? "true" : undefined}
-          data-has-index={layout.showIndex ? "true" : undefined}
-        >
-          {/* Slender Horizontal Material Index — ONLY shown when offscreen materials exist */}
-          {layout.showIndex && (
-            <nav className="pd-material-index" aria-label="本桌材料索引">
-              <div className="pd-material-index-track">
-                {activeMaterials.map(mat => {
-                  const isLeft = layout.mode === "split" && layout.leftId === mat.id;
-                  const isRight = layout.mode === "split" && layout.rightId === mat.id;
-                  const isFocused = layout.focusedId === mat.id;
-                  const isOnScreen = isLeft || isRight || (layout.mode !== "split" && isFocused);
-                  const isRef = mat.kind === "reference";
-                  const refKind =
-                    isRef
-                      ? mat.payload.kind === "approval"
-                        ? "kind-approval"
-                        : mat.payload.kind === "job"
-                          ? "kind-job"
-                          : "kind-ref"
-                      : "";
-                  const label = materialLabel(mat);
-                  const canPutRight = canSplitNow && !isRight && !(layout.mode === "single" && activeMaterials.length < 2);
-                  return (
-                    <div
-                      key={mat.key}
-                      className={`pd-index-chip-wrap ${draggingChipId === mat.id ? "is-dragging" : ""} ${
-                        isOnScreen ? "is-onscreen" : ""
-                      } ${isFocused ? "is-focused" : ""} ${refKind}`}
-                    >
-                      <button
-                        ref={el => {
-                          indexTabRefs.current[mat.id] = el;
-                        }}
-                        type="button"
-                        aria-current={isFocused ? "true" : undefined}
-                        title={
-                          mat.kind === "primary"
-                            ? `${label}（点击切换当前栏 · 拖动可重排或放到右侧并排）`
-                            : `${label}（点击查看 · 拖到右半区可并排）`
-                        }
-                        className="pd-index-chip"
-                        onClick={() => {
-                          if (chipJustDraggedRef.current) {
-                            chipJustDraggedRef.current = false;
-                            return;
-                          }
-                          selectMaterial(activeDesk.id, mat.id, true);
-                        }}
-                        onPointerDown={e => {
-                          if (e.button !== 0 && e.pointerType === "mouse") return;
-                          if (layout.mode === "touch-swipe") return;
-                          chipJustDraggedRef.current = false;
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                          chipDragRef.current = {
-                            deskId: activeDesk.id,
-                            matId: mat.id,
-                            isPrimary: mat.kind === "primary",
-                            startX: e.clientX,
-                            startY: e.clientY,
-                            moved: false,
-                          };
-                        }}
-                        onPointerMove={e => {
-                          const drag = chipDragRef.current;
-                          if (!drag || drag.deskId !== activeDesk.id || drag.matId !== mat.id) return;
-                          const dx = e.clientX - drag.startX;
-                          const dy = e.clientY - drag.startY;
-                          if (!drag.moved && Math.hypot(dx, dy) < 10) return;
-                          drag.moved = true;
-                          setDraggingChipId(mat.id);
+        <DeskRail
+          desks={desks}
+          activeDeskIdx={activeDeskIdx}
+          scrubIdx={scrubIdx}
+          onSelectDesk={idx => switchDeskByIndex(idx, true)}
+          onScrubMove={handleRailScrubMove}
+          onScrubEnd={handleRailScrubEnd}
+        />
 
-                          const vpRect = viewportRef.current?.getBoundingClientRect();
-                          const overRightDrop =
-                            canSplitNow &&
-                            vpRect !== undefined &&
-                            e.clientY > vpRect.top + 48 &&
-                            e.clientX >= vpRect.left + vpRect.width * 0.5;
-                          setDropRightActive(overRightDrop);
-                        }}
-                        onPointerUp={e => {
-                          const drag = chipDragRef.current;
-                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                            e.currentTarget.releasePointerCapture(e.pointerId);
-                          }
-                          if (drag?.moved) {
-                            chipJustDraggedRef.current = true;
-                            const vpRect = viewportRef.current?.getBoundingClientRect();
-                            const overRightDrop =
-                              canSplitNow &&
-                              vpRect !== undefined &&
-                              e.clientY > vpRect.top + 48 &&
-                              e.clientX >= vpRect.left + vpRect.width * 0.5;
-                            if (overRightDrop) {
-                              putMaterialOnRight(activeDesk.id, mat.id);
-                            } else if (drag.isPrimary) {
-                              // Drop on an actual tab. Counting pixels here would skip tabs on slow drags.
-                              const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest(".pd-index-chip-wrap");
-                              const from = activeDesk.primaryDocs.findIndex(p => paperKey(p) === mat.id);
-                              const to = hit ? activeDesk.primaryDocs.findIndex(p =>
-                                hit.contains(indexTabRefs.current[paperKey(p)] ?? null)) : -1;
-                              if (from >= 0 && to >= 0 && from !== to) {
-                                // An implicitly focused first sheet must not change when its index moves.
-                                if (layout.focusedId) focusMaterial(activeDesk.id, layout.focusedId);
-                                setDeskPapers(prev => ({
-                                  ...prev,
-                                  [activeDesk.id]: reorderPrimaryPapers(activeDesk.primaryDocs, from, to),
-                                }));
-                              }
-                            }
-                          }
-                          chipDragRef.current = null;
-                          setDraggingChipId(undefined);
-                          setDropRightActive(false);
-                        }}
-                        onPointerCancel={() => {
-                          chipDragRef.current = null;
-                          setDraggingChipId(undefined);
-                          setDropRightActive(false);
-                        }}
-                      >
-                        {isLeft && <span className={`pd-index-badge ${isFocused ? "is-active" : ""}`}>左</span>}
-                        {isRight && <span className={`pd-index-badge ${isFocused ? "is-active" : ""}`}>右</span>}
-                        {!isLeft && !isRight && isRef && (
-                          <span className={`pd-index-badge ${refKind}`}>
-                            {mat.payload.kind === "approval" ? "审" : mat.payload.kind === "job" ? "产" : "参"}
-                          </span>
-                        )}
-                        <span className="pd-index-label">{label}</span>
+        <div ref={deskStackRef} className="pd-desk-stack">
+          {previewDesk && glidePreview?.position === "above" && (
+            <DeskPreviewLayer
+              desk={previewDesk}
+              position="above"
+              twoUp={twoUp}
+              leftAnchorId={stripMemoryRef.current.get(previewDesk.id)?.leftAnchorId}
+            />
+          )}
+
+          <section
+            key={activeDesk.id}
+            className="pd-desk-row"
+            data-single-pane={narrowScreen ? "true" : undefined}
+          >
+            {stripMode === "empty" ? (
+              <div className="pd-empty-desk">
+                <div className="pd-empty-desk-inner">
+                  <h1 className="pd-sheet-title">{activeDesk.name}</h1>
+                  {(activeDesk.topic?.scope || activeDesk.project?.goal) && (
+                    <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)] line-clamp-2">
+                      {activeDesk.topic?.scope || activeDesk.project?.goal}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    <button type="button" onClick={() => setCmdOpen(true)} className="pd-btn pd-btn-primary">
+                      <Search size={14} strokeWidth={1.6} />
+                      <span>拿资料上桌</span>
+                    </button>
+                    {openHomeForDesk && (
+                      <button type="button" onClick={openHomeForDesk} className="pd-btn">
+                        {activeDesk.topic ? <FileText size={14} strokeWidth={1.6} /> : <Home size={14} strokeWidth={1.6} />}
+                        <span>{activeDesk.topic ? "打开首页" : "打开项目主页"}</span>
                       </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* Modeless Continuous Horizontal Paper Strip (native overflow-x auto + scroll-snap) */
+              <div
+                ref={stageRef}
+                className="pd-stage"
+                data-layout={stripMode}
+                data-count={activeMaterials.length}
+                onPointerDownCapture={() => {
+                  programmaticScrollUntilRef.current = 0;
+                  window.clearTimeout(scrollSettleTimerRef.current);
+                }}
+                onScroll={handleStageScroll}
+              >
+                {activeMaterials.map(mat => {
+                  const isVisible = visibleIds.includes(mat.id);
+                  const isFocused = focusedId === mat.id;
+                  const refKindCls =
+                    mat.kind === "reference"
+                      ? mat.payload.kind === "approval"
+                        ? "reference kind-approval"
+                        : mat.payload.kind === "job"
+                          ? "reference kind-job"
+                          : "reference"
+                      : "";
+                  const isDragging = dragReorder?.matId === mat.id;
+                  const dropSide =
+                    dragReorder &&
+                    mat.kind === "primary" &&
+                    dragReorder.matId !== mat.id &&
+                    dragReorder.targetIdx === mat.index
+                      ? dragReorder.placement
+                      : undefined;
 
-                      {canPutRight && (
-                        <button
-                          type="button"
-                          aria-label={`将《${label}》放到右侧并排`}
-                          title="放到右侧并排查看"
-                          onClick={e => {
-                            e.stopPropagation();
-                            putMaterialOnRight(activeDesk.id, mat.id);
-                          }}
-                          className="pd-index-split-btn"
-                        >
-                          <Columns2 size={12} strokeWidth={1.6} />
-                        </button>
-                      )}
-                    </div>
+                  return (
+                    <article
+                      key={mat.key}
+                      ref={el => {
+                        paneElsRef.current[mat.id] = el;
+                      }}
+                      data-mat-id={mat.id}
+                      data-peeking={!isVisible || undefined}
+                      data-pane-side={stripMode === "single" ? "single" : "strip"}
+                      data-pd-pane-active={isFocused && isVisible ? "true" : undefined}
+                      data-drop-indicator={dropSide}
+                      onPointerDownCapture={() => {
+                        if (focusedByDesk[activeDesk.id] !== mat.id) {
+                          setFocusedByDesk(prev => ({ ...prev, [activeDesk.id]: mat.id }));
+                        }
+                      }}
+                      onClick={() => {
+                        // Clicking/tapping a peeking adjacent sheet smoothly glides it fully into view
+                        if (!isVisible && stripMode !== "single") {
+                          scrollStageToMaterial(mat.id, true);
+                        }
+                      }}
+                      className={`pd-pane ${refKindCls} ${isFocused ? "active" : ""} ${isDragging ? "is-dragging" : ""}`}
+                    >
+                      {renderMaterialBody(mat, isFocused, isVisible)}
+                    </article>
                   );
                 })}
               </div>
-            </nav>
+            )}
+          </section>
+
+          {previewDesk && glidePreview?.position === "below" && (
+            <DeskPreviewLayer
+              desk={previewDesk}
+              position="below"
+              twoUp={twoUp}
+              leftAnchorId={stripMemoryRef.current.get(previewDesk.id)?.leftAnchorId}
+            />
           )}
-
-          {/* Empty Desk State */}
-          {layout.mode === "empty" ? (
-            <div className="pd-empty-desk">
-              <div className="pd-empty-desk-inner">
-                <h1 className="pd-sheet-title">{activeDesk.name}</h1>
-                {(activeDesk.topic?.scope || activeDesk.project?.goal) && (
-                  <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)] line-clamp-2">
-                    {activeDesk.topic?.scope || activeDesk.project?.goal}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                  <button type="button" onClick={() => setCmdOpen(true)} className="pd-btn pd-btn-primary">
-                    <Search size={14} strokeWidth={1.6} />
-                    <span>拿资料上桌</span>
-                  </button>
-                  {openHomeForDesk && (
-                    <button type="button" onClick={openHomeForDesk} className="pd-btn">
-                      {activeDesk.topic ? <FileText size={14} strokeWidth={1.6} /> : <Home size={14} strokeWidth={1.6} />}
-                      <span>{activeDesk.topic ? "打开首页" : "打开项目主页"}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* Unified Reading Stage (single / split / touch-swipe) — preserves all sheets mounted */
-            <div
-              ref={stageRef}
-              className="pd-stage"
-              data-layout={layout.mode}
-              style={stageStyle}
-              onPointerDownCapture={() => {
-                programmaticSwipeUntil.current = 0;
-                window.clearTimeout(swipeSettleTimer.current);
-              }}
-              onScroll={e => handleTouchSwipeScroll(e.currentTarget)}
-            >
-              {activeMaterials.map(mat => {
-                const isLeft = layout.mode === "split" && layout.leftId === mat.id;
-                const isRight = layout.mode === "split" && layout.rightId === mat.id;
-                const isFocused = layout.focusedId === mat.id;
-                const isVisible =
-                  layout.mode === "touch-swipe"
-                    ? true
-                    : layout.mode === "split"
-                      ? isLeft || isRight
-                      : layout.leftId === mat.id;
-                const paneSide =
-                  layout.mode === "touch-swipe"
-                    ? "swipe"
-                    : layout.mode === "split"
-                      ? isLeft
-                        ? "left"
-                        : isRight
-                          ? "right"
-                          : "offscreen"
-                      : isVisible
-                        ? "single"
-                        : "offscreen";
-                const refKindCls =
-                  mat.kind === "reference"
-                    ? mat.payload.kind === "approval"
-                      ? "reference kind-approval"
-                      : mat.payload.kind === "job"
-                        ? "reference kind-job"
-                        : "reference"
-                    : "";
-                const gridStyle: React.CSSProperties | undefined =
-                  layout.mode === "split"
-                    ? isLeft
-                      ? { gridColumn: 1, gridRow: 1 }
-                      : isRight
-                        ? { gridColumn: 3, gridRow: 1 }
-                        : undefined
-                    : layout.mode === "single" && isVisible
-                      ? { gridColumn: "1 / -1", gridRow: 1 }
-                      : undefined;
-
-                return (
-                  <article
-                    key={mat.key}
-                    hidden={!isVisible}
-                    aria-hidden={!isVisible || undefined}
-                    data-pane-side={paneSide}
-                    data-pd-pane-active={isFocused && isVisible ? "true" : undefined}
-                    onPointerDownCapture={() => {
-                      if (focusedByDesk[activeDesk.id] !== mat.id) {
-                        setFocusedByDesk(prev => ({ ...prev, [activeDesk.id]: mat.id }));
-                      }
-                    }}
-                    className={`pd-pane ${refKindCls} ${isFocused ? "active" : ""}`}
-                    style={gridStyle}
-                  >
-                    {renderMaterialBody(mat, isFocused, isVisible)}
-                  </article>
-                );
-              })}
-
-              {/* Draggable Center Gutter in Split Mode (generous range for PDFs) */}
-              {layout.mode === "split" && (
-                <div
-                  className="pd-split-gutter"
-                  role="separator"
-                  tabIndex={0}
-                  aria-label="拖动调整左右两栏宽度"
-                  aria-orientation="vertical"
-                  aria-valuenow={Math.round(clampSplitRatio(splitRatio, vw) * 100)}
-                  aria-valuemin={26}
-                  aria-valuemax={74}
-                  title="拖动调整两栏宽度 · 双击均分"
-                  style={{ gridColumn: 2, gridRow: 1 }}
-                  onDoubleClick={() => {
-                    setSplitRatio(0.5);
-                    drafts().write("desk.splitRatio", 0.5);
-                  }}
-                  onPointerDown={e => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    e.preventDefault();
-                    setDraggingSplit(true);
-                  }}
-                  onPointerMove={e => {
-                    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-                    const rect = stageRef.current?.getBoundingClientRect();
-                    if (!rect || rect.width <= 0) return;
-                    const nextRatio = clampSplitRatio((e.clientX - rect.left) / rect.width, rect.width);
-                    splitRatioRef.current = nextRatio;
-                    setSplitRatio(nextRatio);
-                  }}
-                  onPointerUp={e => {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                    }
-                    setDraggingSplit(false);
-                    drafts().write("desk.splitRatio", clampSplitRatio(splitRatioRef.current, vw));
-                  }}
-                  onPointerCancel={() => setDraggingSplit(false)}
-                  onKeyDown={e => {
-                    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                      e.preventDefault();
-                      const delta = e.key === "ArrowLeft" ? -0.04 : 0.04;
-                      const next = clampSplitRatio(splitRatio + delta, vw);
-                      setSplitRatio(next);
-                      drafts().write("desk.splitRatio", next);
-                    } else if (e.key === "Home" || e.key === "0") {
-                      e.preventDefault();
-                      setSplitRatio(0.5);
-                      drafts().write("desk.splitRatio", 0.5);
-                    }
-                  }}
-                />
-              )}
-
-              {/* Visual Drop Hint when dragging an index item into the right half to side-by-side */}
-              {dropRightActive && (
-                <div className="pd-drop-right-hint" aria-hidden="true">
-                  <span>松开以放到右侧并排查看</span>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+        </div>
       </main>
 
       {/* Overlays: Topic Switcher, Desk Activity, Topic Manage, Overview, ⌘K, Corner Tray, Context, Quick Settings */}
@@ -1750,7 +1893,9 @@ export function PaperDeskApp({
         onClose={() => setDeskMenuOpen(false)}
         onSelectDesk={deskId => {
           setOverviewOpen(false);
-          setActiveDeskId(deskId);
+          const idx = desks.findIndex(d => d.id === deskId);
+          if (idx >= 0) switchDeskByIndex(idx, true);
+          else setActiveDeskId(deskId);
         }}
         onOpenHome={openHomeForDesk}
         onOpenTopicManage={activeDesk.topic ? () => setTopicManageOpen(true) : undefined}
@@ -1809,6 +1954,7 @@ export function PaperDeskApp({
         desks={desks}
         activeDeskIdx={activeDeskIdx}
         onClose={() => setOverviewOpen(false)}
+        onReorderPaper={reorderPrimary}
         onSelectDesk={(deskIdx, targetPaper) => {
           const targetDesk = desks[deskIdx];
           setOverviewOpen(false);
@@ -1817,9 +1963,7 @@ export function PaperDeskApp({
           if (targetPaper) {
             const key = paperKey(targetPaper);
             setFocusedByDesk(prev => ({ ...prev, [targetDesk.id]: key }));
-            if (singlePane) {
-              pendingSwipeTarget.current = { deskId: targetDesk.id, matId: key, smooth: false };
-            }
+            pendingScrollRef.current = { deskId: targetDesk.id, alignId: key, smooth: false };
           }
         }}
       />
@@ -1836,6 +1980,17 @@ export function PaperDeskApp({
       />
 
       <CornerTrayPopover
+        receipts={receipts}
+        onChat={() => {
+          setOpenAt(undefined);
+          setChatOpen(true);
+          setView("all");
+          setCue("");
+        }}
+        onFollowReading={job => {
+          setDraftPrefix("对后台精读 " + job + " 补充问题，请另做一次关联精读。");
+          document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus();
+        }}
         open={trayOpen}
         onClose={() => setTrayOpen(false)}
         session={session}
@@ -1877,7 +2032,7 @@ export function PaperDeskApp({
         onSpeak={setCue}
       />
 
-      {/* Discussion Rail */}
+      {/* Discussion Rail (stays fixed outside vertical desk stack) */}
       {chatOpen && (
         <Discussion
           session={session}
@@ -1887,7 +2042,7 @@ export function PaperDeskApp({
           live={liveChat}
           desk={activeDesk}
           desks={desks}
-          reference={activeRightSheet?.kind === "ref" ? activeRightSheet.paper : undefined}
+          reference={activeRightRef?.payload.kind === "ref" ? activeRightRef.payload.paper : undefined}
           jobs={jobs}
           decisions={decisions}
           view={view}
@@ -1910,7 +2065,7 @@ export function PaperDeskApp({
             document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus();
           }}
           followJob={id => {
-            setJobTarget(id);
+            setDraftPrefix(t("Regarding run {0}: ", id));
             document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus();
           }}
           openDecision={decision => {
@@ -1929,7 +2084,7 @@ export function PaperDeskApp({
         />
       )}
 
-      {/* Single Bottom-Centered Composer */}
+      {/* Single Bottom-Centered Composer (stays fixed outside vertical desk stack) */}
       <WhisperBar
         openDocument={id => addPrimary(activeDesk.id, { kind: "note", id })}
         session={session}
@@ -1938,7 +2093,7 @@ export function PaperDeskApp({
         deskId={activeDesk.id}
         reference={relatedPaper}
         targetOptions={targetOptions}
-        onFocusTarget={id => selectMaterial(activeDesk.id, id, true)}
+        onFocusTarget={id => focusAndReveal(activeDesk.id, id, true)}
         selection={selection?.docId === assistantFocus?.id ? selection : undefined}
         viewport={viewportExcerpt?.docId === assistantFocus?.id ? viewportExcerpt : undefined}
         onChangeGranularity={g => setSelection(prev => (prev ? { ...prev, granularity: g } : prev))}
@@ -1956,15 +2111,16 @@ export function PaperDeskApp({
         deskName={activeDesk.name}
         replyTarget={target}
         clearReply={() => setTarget(undefined)}
-        jobTarget={jobTarget}
-        clearJob={() => setJobTarget(undefined)}
-        autoExpand={(!activeRightSheet || activeRightSheet.kind === "ref") && !blockArrival.current && !dirty.size}
+        draftPrefix={draftPrefix}
+        clearPrefix={() => setDraftPrefix(undefined)}
+        autoExpand={(!activeRightRef || activeRightRef.payload.kind === "ref") && !blockArrival.current && !dirty.size}
         onCue={setCue}
         onClearCue={() => setCue("")}
         onConversationReady={setConversationId}
         onLiveChange={setLiveChat}
         onChatUpdated={() => {
           setChatVersion(v => v + 1);
+          void feed.refresh();
           refresh(["tasks", "notices"]);
         }}
         onExpandChat={id => {
@@ -1995,11 +2151,10 @@ export function PaperDeskApp({
           if (slot === "primary") {
             addPrimary(destDeskId, paper, { focus: true });
           } else {
-            // Do not steal user's reading focus when the assistant places a reference alongside
             openRightSheet(
               destDeskId,
               { kind: "ref", paper, sourceTitle: note ?? "助手递来的参考" },
-              { focus: false, lock: false },
+              { focus: false },
             );
           }
         }}

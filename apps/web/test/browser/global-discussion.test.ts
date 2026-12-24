@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { DiscussionPage, DiscussionItem, DiscussionQuery, MainInput } from "@lumio/schema";
 import { timeline, pendingSpeech, speechKey, pendingReplies, workLabel, quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
-import { computeSplitWidths } from "../../src/client/desk/state.ts";
+import { resolveStripMode } from "../../src/client/desk/state.ts";
 
 const desk = "desk_00000000000000000000000001";
 const sent = "2026-12-17T09:00:00Z";
@@ -18,7 +18,7 @@ test("docking uses remaining width, mobile overlays and leaves both reading pane
   expect(discussionWidth(1440, 410)).toEqual({ width: 410, inset: 410 });
   expect(discussionWidth(1100, 900).inset).toBe(440);
   const view = 1440 - discussionWidth(1440, 410).inset;
-  expect(computeSplitWidths(view, 0.5)).toEqual({ left: 510, right: 510 });
+  expect(resolveStripMode(3, view)).toBe("two-up");
 });
 test("one reply can belong to its origin and another desk sharing a paper", () => {
   const input = MainInput.parse({

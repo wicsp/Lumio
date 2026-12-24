@@ -12,7 +12,7 @@ import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fu
 import { Manuscript, useManuscript } from "./manuscript.tsx";
 import { NoteBody } from "./note-body.tsx";
 import { readingBody } from "./reading-body.ts";
-import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
+import { maybeStartBarDrag, SheetReorderHandle, usePaneScroll, type EditMemoryEntry, type SheetReorderProps } from "./pane-chrome.tsx";
 import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
@@ -30,7 +30,8 @@ export function NoteSheet({
   isVisible = true,
   scrollKey,
   scrollMemory,
-  paneControls,
+  editMemory,
+  reorder,
   sourceTitle,
   canPutAway,
   onTitleResolved,
@@ -52,7 +53,8 @@ export function NoteSheet({
   isVisible?: boolean;
   scrollKey?: string;
   scrollMemory?: Map<string, number>;
-  paneControls?: PaneLayoutControls;
+  editMemory?: Map<string, EditMemoryEntry>;
+  reorder?: SheetReorderProps;
   sourceTitle?: string;
   canPutAway?: boolean;
   onTitleResolved?(title: string, id?: string): void;
@@ -92,10 +94,11 @@ export function NoteSheet({
     Boolean(noteId && !isReference),
   );
 
+  const effectiveScrollKey = scrollKey ?? `note:${id}`;
   const [flipped, setFlipped] = useState(false);
-  const [editingBody, setEditingBody] = useState(false);
+  const [editingBody, setEditingBody] = useState(() => Boolean(editMemory?.get(effectiveScrollKey)?.editing));
   const [titleDraft, setTitleDraft] = useState("");
-  const [bodyDraft, setBodyDraft] = useState("");
+  const [bodyDraft, setBodyDraft] = useState<string>();
   const [saveState, setSaveState] = useState<"" | "saving" | "saved" | "error">("");
   const [saveError, setSaveError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -119,10 +122,21 @@ export function NoteSheet({
   const { titleScrolledOut, handleScroll } = usePaneScroll(
     scrollRef,
     titleRef,
-    scrollKey ?? `note:${id}`,
-    isVisible && Boolean(doc.data || note.data),
+    effectiveScrollKey,
+    // Restore against the final header and editor, not the shorter read-only placeholder.
+    Boolean(note.data && (!editable || doc.error || (doc.data && bodyDraft !== undefined))),
     scrollMemory,
   );
+
+  useEffect(() => {
+    if (!editMemory) return;
+    const prev = editMemory.get(effectiveScrollKey);
+    if (editingBody) {
+      editMemory.set(effectiveScrollKey, { ...prev, editing: true });
+    } else if (prev?.editing) {
+      editMemory.set(effectiveScrollKey, { ...prev, editing: false });
+    }
+  }, [editMemory, effectiveScrollKey, editingBody]);
 
   const display = doc.data?.document ?? note.data;
   const html = useMemo(
@@ -292,8 +306,12 @@ export function NoteSheet({
       }}
     >
       {/* Unified Sticky Sheet Header Bar — never repeats the big title until it scrolls out */}
-      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
+      <div
+        onPointerDown={e => maybeStartBarDrag(e, reorder)}
+        className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""} ${reorder && reorder.total >= 2 ? "is-draggable" : ""}`}
+      >
         <div className="pd-sheet-meta">
+          <SheetReorderHandle reorder={reorder} />
           {titleScrolledOut && !flipped ? (
             <span className="pd-sheet-sticky-title" title={currentTitle}>{currentTitle}</span>
           ) : (
@@ -381,7 +399,6 @@ export function NoteSheet({
               </button>
             )
           )}
-          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 
@@ -407,7 +424,7 @@ export function NoteSheet({
                   value={titleDraft}
                   onChange={e => {
                     const next = e.target.value;
-                    paper.current?.change(next, bodyDraft);
+                    paper.current?.change(next, bodyDraft ?? display.body);
                     onTitleResolved?.(next || display.note.title);
                   }}
                   onBlur={() => void paper.current?.flush()}
@@ -430,7 +447,7 @@ export function NoteSheet({
               {/* Scheme A: Fixed comfortable reading column + reserved margin whitespace -> 0px reflow */}
               <div className="pd-body-grid mt-6">
                 <div className="min-w-0">
-                  {editingBody && editable && noteId ? (
+                  {editingBody && editable && noteId && bodyDraft !== undefined ? (
                     <div className="space-y-3">
                       <div className="pd-editor-host pt-2 border-t border-[var(--pd-edge)]">
                         <NoteBody
@@ -439,6 +456,19 @@ export function NoteSheet({
                           title={titleDraft}
                           value={bodyDraft}
                           imageOrigins={imageOrigins}
+                          initialSelection={
+                            editMemory?.get(effectiveScrollKey)?.anchor !== undefined
+                              ? {
+                                  anchor: editMemory.get(effectiveScrollKey)!.anchor!,
+                                  head: editMemory.get(effectiveScrollKey)!.head ?? editMemory.get(effectiveScrollKey)!.anchor!,
+                                }
+                              : undefined
+                          }
+                          onSelectionChange={sel => {
+                            if (!editMemory) return;
+                            const prev = editMemory.get(effectiveScrollKey);
+                            editMemory.set(effectiveScrollKey, { editing: prev?.editing ?? true, anchor: sel.anchor, head: sel.head });
+                          }}
                           onChange={(next, composing) => {
                             paper.current?.change(titleDraft, next, composing);
                           }}

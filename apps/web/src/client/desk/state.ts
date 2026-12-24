@@ -1,14 +1,8 @@
 import type { DeskTopic, JobAttention, Proposal, ResourceRef, WorkAttention, WorkProject } from "@lumio/schema";
 
 export const MAX_PRIMARY_DOCS = 4;
-export const SINGLE_PANE_BREAKPOINT = 860;
-export const GUTTER_WIDTH = 10;
-/** Explicit user-chosen side-by-side stays open down to 880px (950px -> ~470px each). */
-export const EXPLICIT_SPLIT_MIN_WIDTH = 880;
-/** Unlocked temporary reference folds back into index when each pane would drop below 480px. */
-export const TEMP_REF_MIN_PANE = 480;
-export const TEMP_REF_MIN_WIDTH = TEMP_REF_MIN_PANE * 2 + GUTTER_WIDTH;
-export const MIN_SPLIT_PANE_WIDTH = 320;
+/** Available width at which 2+ sheets naturally lay side-by-side (A B -> B C -> C D). */
+export const TWO_UP_MIN_WIDTH = 900;
 
 export type PaperKind = "home" | "note" | "task";
 
@@ -27,6 +21,12 @@ export type RightSheetPayload =
   | { kind: "ref"; paper: PaperRef; sourceTitle: string }
   | { kind: "approval"; decision: DeskDecision }
   | { kind: "job"; jobId: string; title?: string };
+
+export interface DeskReference {
+  payload: RightSheetPayload;
+  /** Material ID that opened this reference; placed immediately to its right on the strip. */
+  afterId?: string;
+}
 
 export interface DeskModel {
   id: string;
@@ -74,47 +74,54 @@ export function savePersistedDesks(hub: string, data: PersistedDeskMap): void {
 
 export type DeskMaterial =
   | { kind: "primary"; id: string; key: string; paper: PaperRef; index: number }
-  | { kind: "reference"; id: "reference"; key: string; payload: RightSheetPayload };
+  | { kind: "reference"; id: "reference"; key: string; payload: RightSheetPayload; afterId?: string };
 
-export interface DeskSplitState {
-  leftId: string;
-  rightId: string;
-  /** True when user explicitly arranged side-by-side; false for auto-opened temporary references. */
-  locked: boolean;
+export type StripLayoutMode = "empty" | "single" | "two-up" | "one-up";
+
+export function isTwoUp(viewportWidth: number): boolean {
+  return viewportWidth >= TWO_UP_MIN_WIDTH;
 }
 
-export type DeskLayoutMode = "empty" | "touch-swipe" | "single" | "split";
-
-export interface ResolvedDeskLayout {
-  mode: DeskLayoutMode;
-  leftId?: string;
-  rightId?: string;
-  focusedId?: string;
-  activeSide: "left" | "right";
-  /** True when a desired split is temporarily folded because available width is too narrow. */
-  foldedSplit: boolean;
-  /** Slender horizontal index is shown ONLY when offscreen materials exist (or single-pane >= 2). */
-  showIndex: boolean;
-  visibleIds: readonly string[];
-}
-
-export function isSinglePane(viewportWidth: number): boolean {
-  return viewportWidth < SINGLE_PANE_BREAKPOINT;
+export function resolveStripMode(count: number, viewportWidth: number): StripLayoutMode {
+  if (count <= 0) return "empty";
+  if (count === 1) return "single";
+  return isTwoUp(viewportWidth) ? "two-up" : "one-up";
 }
 
 export function buildDeskMaterials(
   deskId: string,
   primaryDocs: readonly PaperRef[],
-  rightSheet?: RightSheetPayload,
+  rightRef?: DeskReference,
 ): DeskMaterial[] {
   const list: DeskMaterial[] = primaryDocs.map((paper, index) => {
     const id = paperKey(paper);
     return { kind: "primary", id, key: `${deskId}:${id}`, paper, index };
   });
-  if (rightSheet) {
-    list.push({ kind: "reference", id: "reference", key: `${deskId}:ref`, payload: rightSheet });
+  if (rightRef) {
+    const refMat: DeskMaterial = {
+      kind: "reference",
+      id: "reference",
+      key: `${deskId}:ref`,
+      payload: rightRef.payload,
+      afterId: rightRef.afterId,
+    };
+    const anchorIdx = rightRef.afterId ? list.findIndex(item => item.id === rightRef.afterId) : -1;
+    if (anchorIdx >= 0) {
+      list.splice(anchorIdx + 1, 0, refMat);
+    } else {
+      list.push(refMat);
+    }
   }
   return list;
+}
+
+export function referencePrimaryInsertIndex(
+  primaryDocs: readonly PaperRef[],
+  rightRef?: DeskReference,
+): number {
+  if (!rightRef?.afterId) return primaryDocs.length;
+  const idx = primaryDocs.findIndex(paper => paperKey(paper) === rightRef.afterId);
+  return idx >= 0 ? idx + 1 : primaryDocs.length;
 }
 
 export function materialLabel(mat: DeskMaterial): string {
@@ -167,132 +174,81 @@ export function materialResourceRef(
   return undefined;
 }
 
-export function canKeepSplit(vw: number, locked: boolean): boolean {
-  if (isSinglePane(vw)) return false;
-  return locked ? vw >= EXPLICIT_SPLIT_MIN_WIDTH : vw >= TEMP_REF_MIN_WIDTH;
+export function resolveFallbackVisibleIds(
+  materials: readonly DeskMaterial[],
+  mode: StripLayoutMode,
+  leftAnchorId: string | undefined,
+  focusedId: string | undefined,
+): string[] {
+  if (mode === "empty" || materials.length === 0) return [];
+  if (mode === "single") return [materials[0]!.id];
+
+  const findIdx = (id?: string) => (id ? materials.findIndex(m => m.id === id) : -1);
+  const anchorIdx = findIdx(leftAnchorId);
+  const focusIdx = findIdx(focusedId);
+
+  if (mode === "one-up") {
+    const idx = anchorIdx >= 0 ? anchorIdx : focusIdx >= 0 ? focusIdx : 0;
+    return [materials[idx]!.id];
+  }
+
+  // two-up: show a contiguous pair [leftIdx, leftIdx + 1]
+  const rawIdx = anchorIdx >= 0 ? anchorIdx : focusIdx >= 0 ? focusIdx : 0;
+  const maxStart = Math.max(0, materials.length - 2);
+  const startIdx = Math.max(0, Math.min(maxStart, rawIdx));
+  return materials.slice(startIdx, startIdx + 2).map(m => m.id);
 }
 
-export function clampSplitRatio(ratio: number, viewportWidth: number): number {
-  const usable = Math.max(1, viewportWidth - GUTTER_WIDTH);
-  const minByPx = Math.min(0.45, MIN_SPLIT_PANE_WIDTH / usable);
-  const min = Math.max(0.26, minByPx);
-  const max = Math.min(0.74, 1 - minByPx);
-  if (min >= max) return 0.5;
-  return Math.max(min, Math.min(max, Number.isFinite(ratio) ? ratio : 0.5));
-}
-
-export function computeSplitWidths(viewportWidth: number, ratio: number): { left: number; right: number } {
-  const usable = Math.max(200, Math.round(viewportWidth) - GUTTER_WIDTH);
-  const clamped = clampSplitRatio(ratio, viewportWidth);
-  const left = Math.round(usable * clamped);
-  return { left, right: Math.max(100, usable - left) };
+export interface PaneBox {
+  id: string;
+  left: number;
+  right: number;
+  width: number;
 }
 
 /**
- * Resolve the active desk's layout mode, visible pane(s), focus side, and index visibility.
- *
- * Rules:
- * - 0 materials -> empty desk.
- * - Narrow viewports (< 860px) -> touch-swipe single pane; index shown iff materials.length >= 2.
- * - Explicit split (locked=true) stays side-by-side down to 880px (950px -> ~470px each),
- *   temporarily folding below 880px and auto-restoring once width returns.
- * - Unlocked temporary reference stays side-by-side when each pane >= 480px (vw >= 970px),
- *   temporarily folding back into the index below 970px and auto-restoring once width returns.
- * - Index bar is shown ONLY when there are offscreen materials (materials.length > visibleIds.length).
- *   When 2 materials are both on screen -> NO index bar!
+ * Determine which panes are substantively visible inside the horizontal strip viewport.
+ * Adjacent peeking page edges (~16-44px) fall well below the visibility threshold so
+ * offscreen papers never leak into AI context.
  */
-export function resolveDeskLayout(
-  materials: readonly DeskMaterial[],
-  viewportWidth: number,
-  focusedId: string | undefined,
-  split: DeskSplitState | undefined,
-): ResolvedDeskLayout {
-  if (materials.length === 0) {
-    return {
-      mode: "empty",
-      activeSide: "left",
-      foldedSplit: false,
-      showIndex: false,
-      visibleIds: [],
-    };
+export function computeVisibleIdsFromGeometry(
+  panes: readonly PaneBox[],
+  stage: { left: number; right: number },
+  maxVisible: number,
+): string[] {
+  if (panes.length === 0 || maxVisible <= 0) return [];
+  const scored: Array<{ id: string; overlap: number; ratio: number; order: number }> = [];
+  for (let i = 0; i < panes.length; i++) {
+    const p = panes[i]!;
+    if (p.width <= 0) continue;
+    const overlap = Math.max(0, Math.min(p.right, stage.right) - Math.max(p.left, stage.left));
+    const ratio = overlap / p.width;
+    scored.push({ id: p.id, overlap, ratio, order: i });
   }
-
-  const ids = new Set(materials.map(m => m.id));
-  const validSplit =
-    split && split.leftId !== split.rightId && ids.has(split.leftId) && ids.has(split.rightId)
-      ? split
-      : undefined;
-
-  const resolvedFocus =
-    focusedId && ids.has(focusedId)
-      ? focusedId
-      : validSplit
-        ? validSplit.leftId
-        : materials[0]!.id;
-
-  if (isSinglePane(viewportWidth)) {
-    return {
-      mode: "touch-swipe",
-      leftId: resolvedFocus,
-      focusedId: resolvedFocus,
-      activeSide: "left",
-      foldedSplit: Boolean(validSplit),
-      showIndex: materials.length >= 2,
-      visibleIds: [resolvedFocus],
-    };
+  const substantial = scored.filter(item => item.ratio >= 0.45 && item.overlap >= 120);
+  if (substantial.length > 0) {
+    if (substantial.length <= maxVisible) return substantial.map(item => item.id);
+    return [...substantial]
+      .sort((a, b) => b.overlap - a.overlap)
+      .slice(0, maxVisible)
+      .sort((a, b) => a.order - b.order)
+      .map(item => item.id);
   }
-
-  if (validSplit && canKeepSplit(viewportWidth, validSplit.locked)) {
-    const activeSide: "left" | "right" = resolvedFocus === validSplit.rightId ? "right" : "left";
-    const onScreenFocus = activeSide === "right" ? validSplit.rightId : validSplit.leftId;
-    const visibleIds = [validSplit.leftId, validSplit.rightId];
-    return {
-      mode: "split",
-      leftId: validSplit.leftId,
-      rightId: validSplit.rightId,
-      focusedId: onScreenFocus,
-      activeSide,
-      foldedSplit: false,
-      showIndex: materials.length > visibleIds.length,
-      visibleIds,
-    };
-  }
-
-  return {
-    mode: "single",
-    leftId: resolvedFocus,
-    focusedId: resolvedFocus,
-    activeSide: "left",
-    foldedSplit: Boolean(validSplit),
-    showIndex: materials.length > 1,
-    visibleIds: [resolvedFocus],
-  };
-}
-
-// A folded pair still has a focused side. Keep it up to date even while only one sheet fits.
-export function replaceFocusedSide(split: DeskSplitState, current: string | undefined, target: string): DeskSplitState {
-  if (target === split.leftId || target === split.rightId) return split;
-  return current === split.rightId
-    ? { leftId: split.leftId, rightId: target, locked: true }
-    : { ...split, leftId: target };
+  const best = [...scored].sort((a, b) => b.overlap - a.overlap)[0];
+  return best && best.overlap > 0 ? [best.id] : [panes[0]!.id];
 }
 
 export function nextMaterialId(
   materials: readonly DeskMaterial[],
   currentId: string | undefined,
   dir: -1 | 1,
-  excludeId?: string,
 ): string | undefined {
   if (materials.length === 0) return undefined;
   const start = currentId ? materials.findIndex(m => m.id === currentId) : 0;
   const idx = start >= 0 ? start : 0;
-  for (let step = 1; step <= materials.length; step++) {
-    const candidateIdx = idx + dir * step;
-    if (candidateIdx < 0 || candidateIdx >= materials.length) break;
-    const candidate = materials[candidateIdx];
-    if (candidate && candidate.id !== excludeId) return candidate.id;
-  }
-  return undefined;
+  const candidateIdx = idx + dir;
+  if (candidateIdx < 0 || candidateIdx >= materials.length) return undefined;
+  return materials[candidateIdx]?.id;
 }
 
 export function paperKey(paper: PaperRef): string {
@@ -311,6 +267,24 @@ export function addPrimaryPaper(
     return { list: [...current], added: false, full: true };
   }
   return { list: [...current, paper], added: true, full: false };
+}
+
+export function insertPrimaryPaperAt(
+  current: readonly PaperRef[],
+  paper: PaperRef,
+  index: number,
+): { list: PaperRef[]; added: boolean; full: boolean } {
+  const key = paperKey(paper);
+  if (current.some(item => paperKey(item) === key)) {
+    return { list: [...current], added: false, full: false };
+  }
+  if (current.length >= MAX_PRIMARY_DOCS) {
+    return { list: [...current], added: false, full: true };
+  }
+  const next = [...current];
+  const clamped = Math.max(0, Math.min(next.length, index));
+  next.splice(clamped, 0, paper);
+  return { list: next, added: true, full: false };
 }
 
 export function reorderPrimaryPapers(current: readonly PaperRef[], fromIdx: number, toIdx: number): PaperRef[] {

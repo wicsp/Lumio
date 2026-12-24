@@ -1,74 +1,183 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { ArrowLeftRight, Columns2, Maximize2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowRightToLine, GripHorizontal } from "lucide-react";
 
-export interface PaneLayoutControls {
-  canSwap?: boolean;
-  onSwap?(): void;
-  canSingle?: boolean;
-  onSingle?(): void;
-  canSplit?: boolean;
-  onSplit?(): void;
+export interface EditMemoryEntry {
+  editing: boolean;
+  anchor?: number;
+  head?: number;
 }
 
-export function PaneLayoutButtons({ controls }: { controls?: PaneLayoutControls }) {
-  if (!controls) return null;
-  const { canSwap, onSwap, canSingle, onSingle, canSplit, onSplit } = controls;
-  if (!canSwap && !canSingle && !canSplit) return null;
-  return (
-    <>
-      {canSplit && onSplit && (
-        <button
-          type="button"
-          onClick={onSplit}
-          title="并排查看另一篇材料"
-          aria-label="并排查看"
-          className="pd-sheet-action pd-sheet-layout-btn"
-        >
-          <Columns2 size={13.5} strokeWidth={1.6} />
-          <span className="pd-sheet-action-label">并排</span>
-        </button>
-      )}
-      {canSwap && onSwap && (
-        <button
-          type="button"
-          onClick={onSwap}
-          title="交换左右两栏"
-          aria-label="交换两栏"
-          className="pd-sheet-action pd-sheet-layout-btn"
-        >
-          <ArrowLeftRight size={13.5} strokeWidth={1.6} />
-        </button>
-      )}
-      {canSingle && onSingle && (
-        <button
-          type="button"
-          onClick={onSingle}
-          title="回到单栏居中阅读"
-          aria-label="回单栏"
-          className="pd-sheet-action pd-sheet-layout-btn"
-        >
-          <Maximize2 size={13} strokeWidth={1.6} />
-          <span className="pd-sheet-action-label">单栏</span>
-        </button>
-      )}
-    </>
-  );
+export interface SheetReorderProps {
+  index: number;
+  total: number;
+  onMove(toIndex: number): void;
+  onStartDrag?(event: ReactPointerEvent<HTMLElement>): void;
 }
 
 /**
- * Preserves per-document scrollTop across hidden/visible switches, pane swaps,
- * split folding, and orientation changes; and detects when the main document
- * title has scrolled out of view so the sticky pane header reveals a short title.
+ * Tactile reorder handle at the top of primary sheets:
+ * - Drag directly left/right to rearrange sheets on the horizontal strip (mouse & touch).
+ * - Click / tap (without dragging) to open a compact move menu (no drag required; keyboard & touch friendly).
+ */
+export function SheetReorderHandle({ reorder }: { reorder?: SheetReorderProps }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const movedRef = useRef(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenuOpen(false);
+      wrapRef.current?.querySelector("button")?.focus();
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [menuOpen]);
+
+  if (!reorder || reorder.total < 2) return null;
+  const { index, total, onMove, onStartDrag } = reorder;
+
+  return (
+    <div ref={wrapRef} className="pd-reorder-wrap">
+      <button
+        type="button"
+        aria-label="拖动或点击调整纸张顺序"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        title="按住拖动重排顺序 · 点击可快速移动"
+        className={`pd-drag-handle ${menuOpen ? "is-open" : ""}`}
+        onPointerDown={e => {
+          if (e.button !== 0 && e.pointerType === "mouse") return;
+          movedRef.current = false;
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const track = (ev: PointerEvent) => {
+            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 6) {
+              movedRef.current = true;
+              setMenuOpen(false);
+            }
+          };
+          const stop = () => {
+            window.removeEventListener("pointermove", track);
+            window.removeEventListener("pointerup", stop);
+            window.removeEventListener("pointercancel", stop);
+          };
+          window.addEventListener("pointermove", track);
+          window.addEventListener("pointerup", stop);
+          window.addEventListener("pointercancel", stop);
+          onStartDrag?.(e);
+        }}
+        onClick={() => {
+          if (movedRef.current) {
+            movedRef.current = false;
+            return;
+          }
+          setMenuOpen(v => !v);
+        }}
+      >
+        <GripHorizontal size={14} strokeWidth={1.6} />
+      </button>
+
+      {menuOpen && (
+        <div role="menu" aria-label="移动纸张位置" className="pd-reorder-menu">
+          <button
+            type="button"
+            role="menuitem"
+            disabled={index <= 0}
+            onClick={() => {
+              setMenuOpen(false);
+              onMove(index - 1);
+            }}
+            className="pd-reorder-item"
+          >
+            <ArrowLeft size={13} strokeWidth={1.6} />
+            <span className="flex-1">向左移</span>
+            <kbd className="pd-kbd">⌥[</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={index >= total - 1}
+            onClick={() => {
+              setMenuOpen(false);
+              onMove(index + 1);
+            }}
+            className="pd-reorder-item"
+          >
+            <ArrowRight size={13} strokeWidth={1.6} />
+            <span className="flex-1">向右移</span>
+            <kbd className="pd-kbd">⌥]</kbd>
+          </button>
+          {total >= 3 && index > 1 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onMove(0);
+              }}
+              className="pd-reorder-item"
+            >
+              <ArrowLeftToLine size={13} strokeWidth={1.6} />
+              <span className="flex-1">移到最前</span>
+            </button>
+          )}
+          {total >= 3 && index < total - 2 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onMove(total - 1);
+              }}
+              className="pd-reorder-item"
+            >
+              <ArrowRightToLine size={13} strokeWidth={1.6} />
+              <span className="flex-1">移到最后</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Start drag-reorder from non-interactive empty space in a sheet's sticky top bar (mouse only). */
+export function maybeStartBarDrag(
+  e: ReactPointerEvent<HTMLElement>,
+  reorder?: SheetReorderProps,
+) {
+  if (!reorder || reorder.total < 2 || !reorder.onStartDrag) return;
+  if (e.pointerType !== "mouse" || e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest("button, a, input, select, textarea, summary, [role=menu], .pd-reorder-wrap")) return;
+  reorder.onStartDrag(e);
+}
+
+/**
+ * Preserves per-document scrollTop across desk switches, promotion, resize, and
+ * orientation changes; and detects when the main document title has scrolled out
+ * of view so the sticky pane header reveals a short title.
  */
 export function usePaneScroll(
   scrollRef: RefObject<HTMLDivElement | null>,
   titleRef: RefObject<HTMLElement | null>,
   scrollKey: string,
-  isVisible: boolean,
+  contentReady: boolean,
   scrollMemory?: Map<string, number>,
 ) {
   const [titleScrolledOut, setTitleScrolledOut] = useState(false);
-  const wasVisible = useRef(isVisible);
+  const restoredForRef = useRef<string | undefined>(undefined);
 
   const checkTitle = useCallback(() => {
     const scroller = scrollRef.current;
@@ -90,28 +199,28 @@ export function usePaneScroll(
   const handleScroll = useCallback(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
-    if (isVisible && scrollMemory) {
+    if (contentReady && scrollMemory) {
       scrollMemory.set(scrollKey, scroller.scrollTop);
     }
     checkTitle();
-  }, [scrollRef, scrollKey, isVisible, scrollMemory, checkTitle]);
+  }, [scrollRef, scrollKey, contentReady, scrollMemory, checkTitle]);
 
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller) return;
-    if (isVisible && (!wasVisible.current || scroller.scrollTop === 0)) {
+    if (!scroller || !contentReady) return;
+    if (restoredForRef.current !== scrollKey || scroller.scrollTop === 0) {
       const saved = scrollMemory?.get(scrollKey);
       if (saved !== undefined && saved > 0 && scroller.scrollTop !== saved) {
         scroller.scrollTop = saved;
       }
+      restoredForRef.current = scrollKey;
       checkTitle();
     }
-    wasVisible.current = isVisible;
-  }, [isVisible, scrollKey, scrollRef, scrollMemory, checkTitle]);
+  }, [contentReady, scrollKey, scrollRef, scrollMemory, checkTitle]);
 
   useEffect(() => {
-    if (isVisible) checkTitle();
-  }, [isVisible, checkTitle]);
+    if (contentReady) checkTitle();
+  }, [contentReady, checkTitle]);
 
   return { titleScrolledOut, handleScroll };
 }

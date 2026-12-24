@@ -25,11 +25,11 @@ test("desk colors distinguish adjacent topic IDs and stay stable on return", () 
   expect(deskColor(first)).toBe(color);
 });
 
-test("material shortcuts skip the opposite pane and follow desk order without wrapping", () => {
+test("material shortcuts follow desk order without wrapping", () => {
   const docs = ["a", "b", "c"].map(id => ({ kind: "note" as const, id }));
   const materials = buildDeskMaterials("free", docs);
-  expect(nextMaterialId(materials, "note:a", 1, "note:b")).toBe("note:c");
-  expect(nextMaterialId(materials, "note:c", -1, "note:b")).toBe("note:a");
+  expect(nextMaterialId(materials, "note:a", 1)).toBe("note:b");
+  expect(nextMaterialId(materials, "note:c", -1)).toBe("note:b");
   expect(nextMaterialId(materials, "note:a", -1)).toBeUndefined();
   const reordered = buildDeskMaterials("free", reorderPrimaryPapers(docs, 1, 0));
   expect(reordered.map(m => m.key)).toEqual([materials[1]!.key, materials[0]!.key, materials[2]!.key]);

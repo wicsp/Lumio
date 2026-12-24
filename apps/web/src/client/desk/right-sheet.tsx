@@ -7,7 +7,7 @@ import { ago } from "../format.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
 import type { SnappedSelection, ViewportExcerpt } from "./fuzzy-selection.ts";
-import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
+import { usePaneScroll } from "./pane-chrome.tsx";
 import { useResource } from "./resources.ts";
 import { NoteSheet } from "./note-sheet.tsx";
 import { TaskSheet } from "./task-sheet.tsx";
@@ -19,7 +19,6 @@ function ApprovalSheetBody({
   isVisible = true,
   scrollKey,
   scrollMemory,
-  paneControls,
   onClose,
   onRefresh,
   onSpeak,
@@ -29,7 +28,6 @@ function ApprovalSheetBody({
   isVisible?: boolean;
   scrollKey?: string;
   scrollMemory?: Map<string, number>;
-  paneControls?: PaneLayoutControls;
   onClose(): void;
   onRefresh(): void;
   onSpeak(text: string): void;
@@ -139,7 +137,6 @@ function ApprovalSheetBody({
           >
             <X size={14} strokeWidth={1.6} />
           </button>
-          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 
@@ -218,7 +215,6 @@ function JobSheetBody({
   isVisible = true,
   scrollKey,
   scrollMemory,
-  paneControls,
   onPullRef,
   onClose,
   onRefresh,
@@ -231,7 +227,6 @@ function JobSheetBody({
   isVisible?: boolean;
   scrollKey?: string;
   scrollMemory?: Map<string, number>;
-  paneControls?: PaneLayoutControls;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onClose(): void;
   onRefresh(): void;
@@ -318,7 +313,6 @@ function JobSheetBody({
           >
             <X size={14} strokeWidth={1.6} />
           </button>
-          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 
@@ -411,7 +405,6 @@ export function RightSheetBody({
   isVisible = true,
   scrollKey,
   scrollMemory,
-  paneControls,
   onSelectContext,
   onViewportContext,
   onPullRef,
@@ -428,7 +421,6 @@ export function RightSheetBody({
   isVisible?: boolean;
   scrollKey?: string;
   scrollMemory?: Map<string, number>;
-  paneControls?: PaneLayoutControls;
   onSelectContext?(selection: SnappedSelection): void;
   onViewportContext?(viewport: ViewportExcerpt): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
@@ -445,7 +437,6 @@ export function RightSheetBody({
         isVisible={isVisible}
         scrollKey={scrollKey}
         scrollMemory={scrollMemory}
-        paneControls={paneControls}
         onClose={onClose}
         onRefresh={onRefresh}
         onSpeak={onSpeak}
@@ -462,7 +453,6 @@ export function RightSheetBody({
         isVisible={isVisible}
         scrollKey={scrollKey}
         scrollMemory={scrollMemory}
-        paneControls={paneControls}
         onPullRef={onPullRef}
         onClose={onClose}
         onRefresh={onRefresh}
@@ -481,7 +471,6 @@ export function RightSheetBody({
         isVisible={isVisible}
         scrollKey={scrollKey}
         scrollMemory={scrollMemory}
-        paneControls={paneControls}
         sourceTitle={payload.sourceTitle}
         onTitleResolved={title => {
           if (payload.paper.title !== title) onResolveReference({ ...payload.paper, title });
@@ -511,7 +500,6 @@ export function RightSheetBody({
       isVisible={isVisible}
       scrollKey={scrollKey}
       scrollMemory={scrollMemory}
-      paneControls={paneControls}
       sourceTitle={payload.sourceTitle}
       onSelectContext={onSelectContext}
       onViewportContext={onViewportContext}

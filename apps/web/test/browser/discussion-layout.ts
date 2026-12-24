@@ -16,6 +16,7 @@ function mount(topic: boolean) {
   const paper = { kind: "note", id: note.id, title: note.title };
   let doc = { document: { note, frontmatter: {}, body: "第一组样本已经完成初步标注。" }, revision: "test" };
   const otherPaper = { ...paper, id: "idea_00000000000000000000000002", title: "第二组样本" };
+  const third = { ...paper, id: "idea_00000000000000000000000003", title: "第三组样本" };
   const spread = location.search.includes("spread");
   // Exercise the interval between desk metadata and the editable note arriving.
   const loaded = spread ? new Promise<void>(resolve => {
@@ -26,9 +27,10 @@ function mount(topic: boolean) {
     note: { ...note, id: otherPaper.id, title: otherPaper.title },
     body: "# 第二组样本\n\n第二组样本需要复核。\n\n# 结论\n\n保留其他标题。",
   } };
-  const documentFor = (id: string) => id === otherPaper.id ? second : doc;
+  const documentFor = (id: string) => id === otherPaper.id ? second : id === third.id
+    ? { ...doc, document: { ...doc.document, note: { ...note, id: third.id, title: third.title } } } : doc;
   const desk = {
-    revision: 1, active_desk: topic ? id : "free", desks: { free: [], [id]: spread ? [paper, otherPaper] : [paper], [other]: [paper] },
+    revision: 1, active_desk: topic ? id : "free", desks: { free: [], [id]: spread ? [paper, otherPaper, third] : [paper], [other]: [paper] },
     topics: [
       { id, title: "布局测试", scope: "", watching: [], excluded: [] },
       { id: other, title: longTitle, scope: "", watching: [], excluded: [] },
@@ -44,9 +46,12 @@ function mount(topic: boolean) {
     executionOverview: async () => ({ standalone_attention: { total: 0 } }), jobAttention: empty,
     supportsTopics: () => true, supportsSharedInput: () => true,
     deskState: async () => desk, saveDeskState: async () => desk, deskBrief: async () => ({ signals: [] }),
-    mainInputs: async () => ({ items: [] }), jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: empty,
+    mainInputs: async () => ({ items: [] }), jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: async () => [{
+      request_id: "old", created: report.finished, items: [{ kind: "link", name: "过去收到的链接", state: "ready" }],
+    }],
+    captures: async () => ({ captures: [] }),
     search: async () => ({ hits: [] }), notices: async () => ({ notices: [] }),
-    readingFeed: undefined, readings: empty,
+    readingFeed: undefined, readings: async () => [{ job, status: "done", desk: other, sources: [] }],
     show: async (key: string) => { await loaded; return documentFor(key).document; },
     knowledgeDocument: async (key: string) => documentFor(key),
     updateNote: async (_id: string, { title, body }: { title: string; body: string }) => {
@@ -203,6 +208,7 @@ async function verify() {
         assert(body.scrollTop > 0, "latest Lumio message not located");
         const switchDesk = async (key: string, name: string) => {
           view.contentWindow!.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true }));
+          for (let i = 0; i < 120 && get(".pd-topbar .pd-current-desk bdi").textContent !== name; i++) await frame();
           await settle();
           checkDesk(name);
         };
@@ -262,7 +268,7 @@ async function verify() {
       }
     }
   }
-  status.textContent = "two documents";
+  status.textContent = "continuous strip";
   view.width = "1360";
   view.height = "820";
   view.style.transform = "scale(" + Math.min(1, (innerWidth - 8) / 1360) + ")";
@@ -271,28 +277,48 @@ async function verify() {
     view.src = "/?spread";
   });
   const doc = view.contentDocument!;
-  const splitButton = ".pd-pane.active .pd-sheet-layout-btn";
-  for (let i = 0; i < 120 && !doc.querySelector(splitButton); i++) await frame();
-  const beforeLoad = box(splitButton);
+  const handle = ".pd-pane.active .pd-drag-handle";
+  for (let i = 0; i < 120 && !doc.querySelector(handle); i++) await frame();
+  const beforeLoad = box(handle);
   view.contentWindow!.dispatchEvent(new Event("release-documents"));
-  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-title-input").length !== 2; i++) await frame();
+  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-title-input").length !== 3; i++) await frame();
   await settle();
-  assert(doc.querySelectorAll(".pd-title-input").length === 2, "editor controls missing");
+  assert(doc.querySelectorAll(".pd-title-input").length === 3, "editor controls missing");
   const hit = doc.elementFromPoint(beforeLoad.x + beforeLoad.width / 2, beforeLoad.y + beforeLoad.height / 2);
-  assert(get(splitButton).contains(hit) && Math.abs(box(splitButton).left - beforeLoad.left) <= 1,
-    "layout action shifted when editor loaded");
-  assert(doc.querySelectorAll(".pd-index-chip").length === 2, "missing material index");
-  assert(!doc.querySelector(".pd-spine"), "unexpected spine");
+  assert(get(handle).contains(hit) && Math.abs(box(handle).left - beforeLoad.left) <= 1,
+    "drag handle shifted when editor loaded");
+  assert(!doc.querySelector(".pd-material-index, .pd-spine, .pd-split-gutter"), "redundant controls");
+  const composer = get(".pd-whisper-wrap");
+  assert(!/正在阅读|后台精读|过去收到的链接/.test(composer.textContent!), "stale status above input");
+  get('button[aria-label="桌角"]').click();
+  await settle();
+  const tray = get('aside[aria-label="桌角托盘"]');
+  const tabs = tray.querySelectorAll<HTMLButtonElement>(".pd-seg-btn");
+  tabs[1]!.click();
+  await settle();
+  get('[title="最近接收"]').click();
+  await settle();
+  assert(tray.textContent!.includes("过去收到的链接"), "input history unavailable");
+  tabs[2]!.click();
+  await settle();
+  assert(tray.textContent!.includes("后台精读"), "reading history unavailable");
+  get(".pd-popover-header .pd-icon-btn").click();
+  await settle();
   get(".pd-target-trigger").click();
   await settle();
   get(".pd-target-menu");
   get(".pd-target-trigger").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await settle();
   assert(!doc.querySelector(".pd-target-menu, .pd-viewport.in-overview"), "Escape should only dismiss the target menu");
-  get(".pd-index-chip-wrap:last-child .pd-index-split-btn").click();
-  await settle();
-  const right = get('[data-pane-side="right"]');
-  assert(!doc.querySelector(".pd-material-index"), "redundant index in split");
+  const stage = get(".pd-stage");
+  const [left, right, last] = Array.from(stage.querySelectorAll<HTMLElement>(".pd-pane"));
+  if (!left || !right || !last) throw new Error("missing sheets");
+  const inside = (sheet: HTMLElement) => {
+    const r = sheet.getBoundingClientRect(), bounds = stage.getBoundingClientRect();
+    return Math.min(r.right, bounds.right) - Math.max(r.left, bounds.left) >= r.width * .95;
+  };
+  assert(inside(left) && inside(right) && !inside(last), "first pair");
+  assert(stage.scrollWidth > stage.clientWidth, "no native horizontal overflow");
   assert(!right.querySelector("[data-reading]")?.textContent?.includes("第二组样本第二组样本"), "duplicate title");
   assert(right.querySelector("[data-reading] h2")?.textContent === "结论", "incorrect heading suppression");
   right.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -300,17 +326,46 @@ async function verify() {
   assert(get(".pd-target-trigger").title.includes("第二组样本"), "wrong input target");
   get(".pd-whisper-disc-btn").click();
   await verifyOpen(1360, 410);
-  assert(box('[data-pane-side="right"]').width === 470, "explicit split lost at 950px");
+  assert(inside(left) && inside(right), "two visible sheets at 950px");
   view.width = "1024";
   await settle();
-  assert(get(".pd-stage").dataset.layout === "touch-swipe", "split failed to fold");
+  assert(inside(right) && !inside(left) && !inside(last), "wrong focus after narrowing");
   assert(view.contentWindow!.getComputedStyle(get(".pd-pane-content")).overscrollBehaviorX === "auto",
     "paper traps horizontal gestures");
-  assert(get(".pd-index-chip[aria-current=true]").textContent!.includes("第二组样本"), "lost right focus");
+  assert(get(".pd-target-trigger").title.includes("第二组样本"), "lost right focus");
   view.width = "1360";
   await settle();
-  assert(get('[data-pane-side="right"]') === right, "remounted on resize");
-  assert(!doc.querySelector(".pd-material-index"), "split failed to restore");
+  assert(inside(right) && right.isConnected, "remounted or lost focus on resize");
+  stage.scrollLeft = stage.scrollWidth;
+  await settle();
+  assert(!inside(left) && inside(right) && inside(last), "last pair unreachable");
+  last.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  await settle();
+  assert(get(".pd-target-trigger").title.includes("第三组样本"), "wrong target after scrolling");
+  const down = (key: string) =>
+    view.contentWindow!.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true }));
+  const waitForDesk = async (name: string) => {
+    for (let i = 0; i < 120 && get(".pd-topbar .pd-current-desk bdi").textContent !== name; i++) await frame();
+    assert(get(".pd-topbar .pd-current-desk bdi").textContent === name, "failed desk change to " + name);
+    await settle();
+  };
+  const scroll = last.querySelector<HTMLElement>(".pd-pane-content")!;
+  scroll.scrollTop = 440;
+  await settle();
+  const before = scroll.scrollTop;
+  assert(before > 0, "test paper not scrollable");
+  down("ArrowUp");
+  await waitForDesk("自由书桌");
+  assert(!doc.querySelector(".pd-stage"), "free desk not empty");
+  down("ArrowDown");
+  await waitForDesk("布局测试");
+  for (let i = 0; i < 120 && doc.querySelectorAll(".pd-title-input").length !== 3; i++) await frame();
+  const restored = get(".pd-pane.active .pd-pane-content");
+  assert(get(".pd-stage").scrollLeft > 0 && get(".pd-target-trigger").title.includes("第三组样本"),
+    "lost strip position crossing empty desk");
+  assert(Math.abs(restored.scrollTop - before) <= 1, "lost reading position " + restored.scrollTop);
+  assert(restored.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, bubbles: true, cancelable: true })),
+    "article wheel captured by desk");
   status.textContent = "PASS · " + checks + " samples · max center error " + maxError + "px";
 }
 
