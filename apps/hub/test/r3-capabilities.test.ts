@@ -989,9 +989,10 @@ test("Lumio publishes one synthesized task result despite repeated delivery and 
     packet=JSON.stringify(input.messages);
     return {content:JSON.stringify({action:"say",content:"I checked the result."}),tool_calls:[]};
   }};
-  await finish(job,"done");
+  // The periodic delivery worker may run as soon as the job finishes. Establish the pending input first.
   const pending = {action:"accept", conversation, request_id:requestId(), message:"Still typing", attachments:0, sent:new Date().toISOString()};
   await checked("/v2/assistant/inputs",MainInputPage,pending);
+  await finish(job,"done");
   await hub.modules.delivery.drain();
   const db=hub.store.db;
   expect(db.query("SELECT attempts,outcome FROM assistant_findings WHERE job=?").get(job.spec.id)).toEqual({attempts:0,outcome:null});
