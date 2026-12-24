@@ -729,6 +729,12 @@ test("a task can appear at multiple scales without a project, attention is tempo
     const b = state.active_desk!;
     const signals = async (desk: string) =>
       DeskBrief.parse(await (await f.call("desk/brief?desk=" + desk)).json()).signals;
+    const cards = f.hub.modules.topicCards;
+    const snapshot = await cards.inputs(f.actor.id, a);
+    await task({ title: "Different topic" });
+    expect((await cards.inputs(f.actor.id, a)).fingerprint).toBe(snapshot.fingerprint);
+    await cards.read(f.actor.id, a, true);
+    expect(f.requests).toHaveLength(0);
     expect((await signals(a))?.map((s) => s.reason)).toEqual(["reference", "dependency"]);
     state = await send({ op: "attention", id: b, task: experiment.id, mode: "exclude" }, state.revision);
     state = await send({ op: "attention", id: b, task: other.id, mode: "watch" }, state.revision);
@@ -982,6 +988,8 @@ test("authorized terminal findings trigger ordinary maintenance once, never expo
     f.draft(null);
     await f.drain();
     const source = f.hub.modules.assistantStore.messages(f.main).find((m) => m.role === "user")!.id;
+    await speakOnPage(f, "Use the new measurement protocol.");
+    await f.drain();
     const memory = f.hub.modules.noteMemory!;
     const task = jobs.create(
       { runtime, run: { kind: "command", argv: ["/bin/true"] }, workdir: "~", timeout_seconds: 30 },
@@ -1016,6 +1024,7 @@ test("authorized terminal findings trigger ordinary maintenance once, never expo
     await f.restart();
     await f.drain();
     const sent = f.requests.at(-1)!.messages[1]!.content;
+    expect(JSON.parse(sent).laterCorrections).toEqual(["Use the new measurement protocol."]);
     expect(JSON.parse(sent).findings.map((v: { job: string }) => v.job)).toEqual([task.spec.id, read.spec.id]);
     expect(sent).not.toContain("unfiltered-tool-report");
     expect(sent).not.toContain("x".repeat(32));
@@ -1111,24 +1120,23 @@ test("recover abandoned unplanned events once and avoid replay after recovery", 
   } finally { await f.close(); }
 });
 
-test("a newer correction preempts failed idle planning and owns its evidence", async () => {
+test("each correction owns its evidence without scheduling a second idle model pass", async () => {
   const f = await fixture();
   try {
     await speakOnPage(f, "Use an offline label.");
     f.draft({ edits: [{ index: 0, text: "Saved offline." }] });
     await f.drain();
-    f.draft({ edits: [{ index: 0, replace: "never present", text: "stale" }] });
-    await expect(f.drain()).rejects.toBeInstanceOf(Error);
+    const before = f.requests.length;
+    await f.restart();
+    await f.drain();
+    expect(f.requests).toHaveLength(before);
     await speakOnPage(f, "Call it waiting to sync.");
     f.draft({ edits: [{ index: 0, replace: "Saved offline.", text: "Waiting to sync." }] });
     await f.drain();
     expect((await f.doc(id)).document.body).toContain("Waiting to sync.");
     expect((await f.page(id)).versions[0]!.evidence.map(e => e.text)).toEqual(["Call it waiting to sync."]);
-    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events WHERE event LIKE 'review:%' ORDER BY seq LIMIT 1").get())
-      .toEqual({ state: "superseded" });
-    f.draft({ edits: [] });
-    await f.drain();
-    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events ORDER BY seq DESC LIMIT 1").get()).toEqual({ state: "done" });
+    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events WHERE event LIKE 'review:%'").get()).toBeNull();
+    expect(f.hub.store.db.query("SELECT state FROM note_maintenance_events ORDER BY seq DESC LIMIT 1").get()).toEqual({ state: "applied" });
   } finally { await f.close(); }
 });
 
@@ -1473,5 +1481,66 @@ test("the final answer links an applied edit locally even when the model guessed
     const reply = chat.messages.at(-1)!.content;
     expect(reply).not.toContain("https://lumio.app");
     expect(reply.split("](lumio:" + id + ")")).toHaveLength(2);
+  } finally { await f.close(); }
+});
+
+test("an unrelated foreground save does not retire pending ideas and is only correction context", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    await f.chat("Hypothesis: compression matters.");
+    plan.push(async () => [{ name: "writing__save", args: { op: "create", kind: "decision", title: "Other", text: "Use two GPUs." } }]);
+    await f.chat("Use two GPUs.");
+    await f.restart();
+    f.draft(null);
+    await f.drain();
+    await f.drain();
+    const calls = f.requests.filter(r => r.messages[0]?.content.startsWith("Organize"));
+    expect(calls).toHaveLength(1);
+    const packet = JSON.parse(calls[0]!.messages[1]!.content);
+    expect(packet.exchanges.map((e: {user:string}) => e.user)).toEqual(["Hypothesis: compression matters."]);
+    expect(packet.laterCorrections).toContain("Use two GPUs.");
+  } finally {
+    await f.close();
+  }
+});
+
+test("one unsafe memory cannot suppress unrelated maintenance or enter its prompt", async () => {
+  const f = await fixture();
+  try {
+    const marker = "sk-" + "x".repeat(32);
+    await f.edit(id, marker);
+    const { revision } = await f.doc(id);
+    // Emulate a pre-existing candidate now caught by the sensitive text check.
+    const rule = { note:id, revision, mode:"conditional", writer:"ai", sources:[], resources:[], topics:[], priority:1, locked:false };
+    f.hub.store.db.query("INSERT INTO note_memory_rules VALUES(?,?,?,?)")
+      .run(f.hub.modules.revisions!.journal.root, f.actor.id, id, JSON.stringify(rule));
+    await f.chat("Retain the independent finding.");
+    await f.drain();
+    const packet = f.requests.find(r => r.messages[0]?.content.startsWith("Organize"))?.messages[1]?.content;
+    expect(packet).toContain("Retain the independent finding.");
+    expect(packet).not.toContain(marker);
+    expect((await f.catalog()).rules).toHaveLength(2);
+  } finally {
+    await f.close();
+  }
+});
+
+test("an unrelated desk can accept input during a draft without restarting it", async () => {
+  const f = await fixture();
+  try {
+    await speakOnPage(f,"Remember the uncertainty estimate.");
+    f.draft({ edits:[{index:0,text:"95% interval."}] });
+    f.beforeDraft(async () => {
+      const request_id = randomUUID();
+      const response = await f.call("assistant/inputs", {
+        action:"accept", conversation:f.main, request_id, message:"Unrelated",
+        attachments:0, sent:new Date().toISOString(), focus:{section:"knowledge",primary:{module:"knowledge", id:f.ids[1]}},
+      });
+      expect(response.ok).toBe(true);
+    });
+    await f.drain();
+    expect((await f.doc(id)).document.body).toContain("95% interval.");
+    expect(f.requests.filter(r => r.messages[0]?.content.startsWith("Organize"))).toHaveLength(1);
   } finally { await f.close(); }
 });

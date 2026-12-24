@@ -1,6 +1,6 @@
 import { deviceFiles } from "./device-files.ts";
 import { bindPlanFiles } from "./file-citations.ts";
-import { applyMaintenance, organize, validatePlan, type MaintenanceDraft } from "./maintenance.ts";
+import { applyMaintenance, organize, memoryOption, validatePlan, type MaintenanceDraft } from "./maintenance.ts";
 import {
   LinksResult,
   FinalJobStatus,
@@ -64,6 +64,8 @@ export class NoteMemory {
         seq INTEGER PRIMARY KEY,root TEXT,owner TEXT,scope TEXT,conversation TEXT,event TEXT,message TEXT,
         job TEXT,summary TEXT,at INTEGER,batch TEXT,state TEXT DEFAULT 'pending', UNIQUE(root,owner,event));
       CREATE INDEX IF NOT EXISTS note_events_ready ON note_maintenance_events(root,owner,scope,batch,seq);`);
+    // Retire unscheduled legacy reviews without touching prepared journals.
+    this.db.query("UPDATE note_maintenance_events SET batch=event,state='superseded' WHERE root=? AND batch IS NULL AND event LIKE 'review:%'").run(this.root);
   }
   private rules(owner: string): Rule[] {
     return this.db
@@ -81,7 +83,7 @@ export class NoteMemory {
     const pending = this.db
       .query<{ pending: number }, [string, string, string]>(
         `SELECT 1 AS pending FROM note_memory_jobs WHERE root=? AND owner=? AND scope=? AND completed IS NOT watermark AND attempts<3
-        UNION ALL SELECT 1 FROM note_maintenance_events WHERE root=?1 AND owner=?2 AND scope=?3 AND batch IS NULL AND event NOT LIKE 'review:%' LIMIT 1`,
+        UNION ALL SELECT 1 FROM note_maintenance_events WHERE root=?1 AND owner=?2 AND scope=?3 AND batch IS NULL LIMIT 1`,
       )
       .get(this.root, owner, rule.resources[0] ?? "free");
     return !!pending;
@@ -253,13 +255,6 @@ export class NoteMemory {
         const origin = JSON.parse(row.origin);
         return origin.source === message && origin.writer === "ai" && !origin.maintenance;
       });
-    // New work supersedes a delayed idle review. Never put future review
-    // rows in the same batch as live statements, or delay a new statement.
-    this.db
-      .query(
-        "DELETE FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND event LIKE 'review:%' AND batch IS NULL",
-      )
-      .run(this.root, owner, scope);
     this.db
       .query(
         `INSERT OR IGNORE INTO note_maintenance_events(root,owner,scope,conversation,event,message,job,summary,at,state,batch)
@@ -284,17 +279,6 @@ export class NoteMemory {
   // mutating an in-flight plan. Failed batches remain inspectable without
   // blocking the next one. No replay of pre-upgrade conversation history.
   private collect(now: number) {
-    // Only the single worker collects. A failed idle review without a saved
-    // plan has no side effects and must never hold a newer correction hostage.
-    this.db.query(`UPDATE note_memory_jobs AS j SET completed=watermark,messages='[]'
-      WHERE j.root=? AND j.watermark LIKE 'review:%' AND j.completed IS NOT j.watermark AND j.plan IS NULL
-        AND EXISTS (SELECT 1 FROM note_maintenance_events e WHERE e.root=j.root AND e.owner=j.owner
-          AND e.scope=j.scope AND e.batch IS NULL AND e.event NOT LIKE 'review:%')
-      RETURNING owner,scope,watermark`).all(this.root).forEach(row => {
-      const { owner, scope, watermark } = row as Pick<Job, "owner" | "scope" | "watermark">;
-      this.db.query("UPDATE note_maintenance_events SET state='superseded' WHERE root=? AND owner=? AND scope=? AND batch=?")
-        .run(this.root, owner, scope, watermark);
-    });
     // Recover unplanned batches stranded by the earlier collector. Never replay
     // a journalled write, a saved draft, or an already retried recovery.
     this.db.query(`UPDATE note_maintenance_events AS e SET batch=NULL,state='recovered'
@@ -310,7 +294,7 @@ export class NoteMemory {
          SELECT 1 FROM note_memory_jobs j WHERE j.root=e.root AND j.owner=e.owner AND j.scope=e.scope
           AND j.completed IS NOT j.watermark AND j.attempts<3)
        GROUP BY e.owner,e.scope HAVING max(e.at)<=?3 OR min(e.at)<=?4 OR count(*)>=12
-       ORDER BY min(e.event LIKE 'review:%'),min(e.at) LIMIT 1`,
+       ORDER BY min(e.at) LIMIT 1`,
       )
       .get(this.root, now, now - 5000, now - 30000);
     if (!scope) return;
@@ -494,19 +478,31 @@ export class NoteMemory {
       this.modules.assistantMain.isMain(owner, conversation) &&
       !!this.db.query("SELECT 1 FROM note_memory_jobs" + where).get(...key);
     const inputs=this.modules.assistantStore.inputs;
-    const accepted=inputs.highWater(conversation);
-    const active = () => this.modules.assistantStore.latestTurn(conversation)?.status === "running" ||
-      inputs.command(owner,{action:"list",conversation,pending:true},this.now().toISOString()).items.some(i=>i.status==="waiting");
+    // A different, known home can progress independently. Unknown focus waits.
+    const sameScope = (desk?: string, page?: string) => {
+      const home = desk && this.modules.deskStore.get(owner).topics?.find(t => t.id === desk)?.home;
+      return !(home || page) || (home || page) === scope;
+    };
+    const active = () => {
+      const store = this.modules.assistantStore;
+      const running = store.latestTurn(conversation);
+      if (running?.status === "running") {
+        const message = store.userMessage(conversation, running.id);
+        const input = message && publicInput(this.modules, owner, message.id);
+        if (sameScope(input?.desk, input?.page)) return true;
+      }
+      return inputs.command(owner, {action:"list", conversation, pending:true, text:true}, this.now().toISOString())
+        .items.some(i => i.status === "waiting" && now - Date.parse(i.accepted) < 30000 && sameScope(i.input?.focus?.scene?.desk, i.input?.focus?.primary?.id));
+    };
     if(active()){
       this.db.query("UPDATE note_memory_jobs SET due=?"+where).run(now+2500,...key);
       return;
     }
-    const head = () => this.db.query<{seq:number;message:string;state:string},[string,string,string]>(
-      "SELECT seq,message,state FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND event=message ORDER BY seq DESC LIMIT 1"
-    ).get(this.root,owner,scope);
-    const newer=head();
-    const decision=newer?.seq??0;
-    const currentDecision=()=>(head()?.seq??0)===decision && inputs.highWater(conversation)===accepted && !active();
+    const head = () => this.db.query<{seq:number},[string,string,string]>(
+      "SELECT seq FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND event=message ORDER BY seq DESC LIMIT 1"
+    ).get(this.root,owner,scope)?.seq ?? 0;
+    const decision = head();
+    const currentDecision = () => head() === decision && !active();
     // A prepared group is recovered through its version journal. An unpublished
     // plan is disposable and must be rebuilt after another decision.
     const reset = () => this.db.transaction(()=>{
@@ -516,45 +512,20 @@ export class NoteMemory {
     const saved = job.plan ? JSON.parse(job.plan) : undefined;
     const partial = saved?.group && this.modules.revisions!.journal.maintenanceGroup(owner,saved.group).length;
     if(saved && !partial && saved.decision!==decision){reset();return;}
-    if(!partial && newer?.state==="foreground" && rows.every(r=>r.seq<newer.seq)){
-      done("superseded");return;
-    }
+    // Only already journalled work from the retired idle reviewer can resume.
+    if (!partial && watermark.startsWith("review:")) return done("superseded");
     const ids: string[] = [];
-    for (const id of JSON.parse(job.messages) as string[]) if (await this.allowed(owner, identity, [id])) ids.push(id);
+    for (const id of JSON.parse(job.messages) as string[]) {
+      const input = publicInput(this.modules, owner, id);
+      if (input && !containsSensitiveText(input.message.content) && await this.allowed(owner, identity, [id])) ids.push(id);
+    }
     if (!ids.length) {
       done("unavailable");
       return;
     }
-    const review = rows.find((r) => r.event.startsWith("review:"));
-    if (review) {
-      // Reopening a stale review after a manual correction or group undo
-      // must never reconstruct the superseded draft.
-      const journal = this.modules.revisions!.journal;
-      const prior = journal.maintenanceGroup(owner, review.event.slice("review:".length));
-      if (
-        !prior.length ||
-        rows.length > 1 ||
-        !(
-          await Promise.all(
-            prior.map(async (r) => {
-              const doc = await this.ordinary(owner, identity, r.note).catch(() => undefined);
-              return doc?.revision === revisionHash(r.target);
-            }),
-          )
-        ).every(Boolean)
-      ) {
-        done("superseded");
-        return;
-      }
-    }
     const findings = [];
     for (const row of rows)
       if (ids.includes(row.message) && row.job && row.summary && (await this.allowed(owner, identity, [row.job]))) {
-        // Results for superseded inputs remain available in the delivery record.
-        const source=this.db.query<{seq:number},[string,string,string]>(
-          "SELECT seq FROM note_maintenance_events WHERE root=? AND owner=? AND event=?"
-        ).get(this.root,owner,row.message);
-        if(newer && source && source.seq<newer.seq && !ids.includes(newer.message)) continue;
         const job = this.hub.executionStore.get(row.job);
         if (!job || !FinalJobStatus.safeParse(job.status).success || job.status === "cancelled") continue;
         const task = job.spec.source?.task;
@@ -574,12 +545,20 @@ export class NoteMemory {
     // Persist only a bounded stage name. Never log text, model output, or provider errors.
     const stage = (name: string) => {
       this.db.query("UPDATE note_maintenance_events SET state=? WHERE root=? AND owner=? AND scope=? AND batch=?")
-        .run((job.attempts >= 2 ? "last:" : "retry:") + name, ...key);
+        .run((job.attempts >= 2 ? "failed:" : "retry:") + name, ...key);
     };
     stage("evidence");
     const exchanges = await this.exchanges(ids, owner, conversation, identity);
+    const human = this.hub.recoveryIdentity(owner);
+    const shared = () =>
+      process.env.LUMIO_SHARED_WRITING !== "0" &&
+      process.env.LUMIO_VERSION_WRITES !== "0" &&
+      this.decide(actor, { operation: "knowledge.document" }).result === "allow";
+    // Keep reusable personal preferences in free conversation. A shared
+    // document has one write path and never creates a parallel memory note.
+    const documentsOnly = shared() && (scope !== "free" || findings.length > 0);
     const candidates = [];
-    for (const r of this.rules(owner).sort((a, b) => b.priority - a.priority)) {
+    for (const r of documentsOnly || job.plan ? [] : this.rules(owner).sort((a, b) => b.priority - a.priority)) {
       if (candidates.length >= 5) break;
       if (
         r.writer !== "ai" ||
@@ -590,7 +569,8 @@ export class NoteMemory {
       )
         continue;
       const doc = await this.accessible(owner, identity, r).catch(() => undefined);
-      if (r.sources.length + ids.length <= 100 && doc?.revision === r.revision && doc.document.body.length <= 2000)
+      if (r.sources.length + ids.length <= 100 && doc?.revision === r.revision && doc.document.body.length <= 2000 &&
+          !containsSensitiveText(doc.document.note.title) && !containsSensitiveText(doc.document.body))
         candidates.push({
           note: r.note,
           revision: r.revision,
@@ -598,11 +578,6 @@ export class NoteMemory {
           body: doc.document.body,
         });
     }
-    const human = this.hub.recoveryIdentity(owner);
-    const shared = () =>
-      process.env.LUMIO_SHARED_WRITING !== "0" &&
-      process.env.LUMIO_VERSION_WRITES !== "0" &&
-      this.decide(actor, { operation: "knowledge.document" }).result === "allow";
     stage("candidates");
     const available =
       shared() && !job.plan
@@ -621,32 +596,23 @@ export class NoteMemory {
       partial: document.body.length > 10000,
       home: document.note.id === scope,
     }));
-    const pending = () =>
-      this.db
-        .query<
-          EventRow,
-          [string, string, string]
-        >("SELECT * FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND batch IS NULL ORDER BY seq DESC LIMIT 4")
-        .all(this.root, owner, scope);
-    stage("corrections");
-    const ahead = pending();
-    const laterCorrections = [];
-    for (const event of ahead.slice().reverse()) {
-      const later = publicInput(this.modules, owner, event.message);
-      if (later && (await this.allowed(owner, identity, [event.message])))
-        laterCorrections.push(later.message.content.slice(0, 1000));
-    }
     let draft: Draft | MaintenanceDraft;
     if (job.plan) draft = JSON.parse(job.plan);
     else {
-      // Scan text that can contain secrets. A server-generated SHA-256 revision
-      // can contain a valid Luhn substring and suppress every later update.
-      if (
-        exchanges.some((e) => containsSensitiveText(e.user) || containsSensitiveText(e.answer ?? "")) ||
-        candidates.some((c) => containsSensitiveText(c.title) || containsSensitiveText(c.body))
-      ) {
-        done();
-        return;
+      // A late job refers to the original statement, not its arrival time.
+      // Include subsequent decisions even when already written or processed.
+      const corrections = this.db.query<{message:string}, [string,string,string,string]>(
+        `SELECT message FROM note_maintenance_events
+          WHERE root=?1 AND owner=?2 AND scope=?3 AND event=message
+          AND seq > (SELECT min(seq) FROM note_maintenance_events WHERE root=?1 AND owner=?2
+            AND scope=?3 AND event IN (SELECT value FROM json_each(?4)))
+          AND message NOT IN (SELECT value FROM json_each(?4)) ORDER BY seq DESC LIMIT 6`
+      ).all(this.root, owner, scope, JSON.stringify(ids));
+      const laterCorrections = [];
+      for (const { message } of corrections.reverse()) {
+        const later = publicInput(this.modules, owner, message);
+        if (later && !containsSensitiveText(later.message.content) && await this.allowed(owner, identity, [message]))
+          laterCorrections.push(later.message.content.slice(0, 1000));
       }
       const receipts = deviceFiles(this.hub).citations;
       const turns = ids.map(id => (publicInput(this.modules, owner, id) ?? denied()).turn.id);
@@ -659,7 +625,7 @@ export class NoteMemory {
             ...selected.settings,
             tools: [],
             messages: [
-              { role: "system", content: organize },
+              { role: "system", content: documentsOnly ? organize : organize + memoryOption },
               {
                 role: "user",
                 content: JSON.stringify({
@@ -667,8 +633,7 @@ export class NoteMemory {
                   ...(files.length && { fileSources: files.map(({ source, name, read }, index) => ({ index, source, name, read })) }),
                   findings,
                   ordinary,
-                  memories: candidates,
-                  review: !!review,
+                  ...(!documentsOnly && { memories: candidates }),
                   ...(job.attempts && { retry: "Use a minimal valid plan. Copy unique exact passages from the current body, including punctuation. Omit optional fields when absent. Return null if nothing to change." }),
                   laterCorrections,
                 }),
@@ -678,34 +643,17 @@ export class NoteMemory {
           { signal: AbortSignal.any([this.modules.signal, AbortSignal.timeout(45000)]), token() {} },
         ),
       );
-      stage("response");
-      if(!currentDecision()){
-        if(review) done("superseded"); else reset();
-        return;
-      }
-      if (!current() || response.tool_calls.length || response.content.length > 25000) return;
-      if (pending()[0]?.seq !== ahead[0]?.seq && rows.length >= 12 && job.attempts === 0) {
-        // Re-evaluate a full batch once with fresher correction context.
+      if (!current()) return;
+      if (!currentDecision()) return reset();
+      stage("invalid_response");
+      if (response.tool_calls.length || response.content.length > 25000) {
         this.db.query("UPDATE note_memory_jobs SET due=?" + where).run(now + 5000, ...key);
         return;
       }
-      if (pending()[0]?.seq !== ahead[0]?.seq && rows.length < 12) {
-        if (review) {
-          done("superseded");
-          return;
-        }
-        // A correction arrived while the model was drafting. Reassemble the
-        // batch before writing. Full batches keep draining under sustained load.
-        this.db.transaction(() => {
-          this.db
-            .query("UPDATE note_maintenance_events SET batch=NULL WHERE root=? AND owner=? AND scope=? AND batch=?")
-            .run(...key);
-          this.db.query("DELETE FROM note_memory_jobs" + where).run(...key);
-        })();
-        return;
-      }
+      stage("parse");
       const result = JSON.parse(response.content.trim().replace(/^\x60{3}(?:json)?\s*|\x60{3}$/g, ""));
-      if (result === null || containsSensitiveText(response.content) ||
+      if (containsSensitiveText(response.content)) return done("sensitive");
+      if (result === null ||
           (Array.isArray(result?.edits) && !result.edits.length && result.create == null)) {
         done();
         return;
@@ -722,10 +670,6 @@ export class NoteMemory {
           this.db.query("UPDATE note_memory_jobs SET due=?" + where).run(this.now().getTime() + 5000, ...key);
           throw error;
         }
-        if (review && plan.create) {
-          done("superseded");
-          return;
-        }
         const sources = [...ids, ...new Set(findings.flatMap((f) => (f.task ? [f.job, f.task] : [f.job])))];
         const refs = available.map((d) => ({ note: d.document.note.id!, revision: d.revision }));
         draft = {
@@ -738,7 +682,7 @@ export class NoteMemory {
         };
       } else {
         if (
-          typeof result.title !== "string" ||
+          documentsOnly || typeof result.title !== "string" ||
           !result.title.trim() ||
           result.title.length > 180 ||
           typeof result.body !== "string" ||
@@ -814,14 +758,6 @@ export class NoteMemory {
         guard,
       );
       done("applied");
-      if (!review && scope.startsWith("idea_") && !pending().length && journal.maintenanceGroup(owner, group).length) {
-        // One quiet pass per change group. This pass cannot recursively schedule itself.
-        this.db
-          .query(
-            "INSERT OR IGNORE INTO note_maintenance_events(root,owner,scope,conversation,event,message,at) VALUES(?,?,?,?,?,?,?)",
-          )
-          .run(this.root, owner, scope, conversation, "review:" + group, ids.at(-1)!, now + 120000);
-      }
       return;
     }
     const previous = this.rules(owner).find((r) => r.note === draft.note);

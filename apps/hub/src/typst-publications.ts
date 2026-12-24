@@ -1,6 +1,6 @@
 import { PiHandoff, RevisionCommand, TypstEdition, TypstPublished } from "@lumio/schema";
 import { readKnowledgeDocument, type VersionOrigin } from "@lumio/storage";
-import { containsSensitiveText } from "@lumio/foundation";
+import { containsSensitiveText } from "./security-review.ts";
 import type { HubConfig } from "./config.ts";
 import type { HubStore } from "./store.ts";
 import type { SharedModules } from "./shared-writing.ts";
@@ -102,7 +102,9 @@ export class TypstPublications {
     const found = await files.run(owner,{op:"search",query:name},record.spec.runtime,m.signal);
     const matches = found.files.filter(f=>f.name.split("/").at(-1) === name);
     const hit = matches[0];
-    if (!hit || matches.length !== 1 || found.truncated || hit.copies?.length || hit.verification !== "content") return conflict();
+    // DeviceFiles already groups content-verified copies by digest. Different
+    // manifests with the same name still conflict. Both siblings are rehashed.
+    if (!hit || matches.length !== 1 || found.truncated || hit.verification !== "content") return conflict();
     const file = await files.content(owner,hit.ref,m.signal) ?? conflict();
     if (file.hit.source !== hit.source || file.hit.name !== hit.name) return conflict();
     const { edition, pdf, zip } = await publishPair(files, owner, hit.ref, file,
@@ -113,14 +115,16 @@ export class TypstPublications {
     const block = `[${edition}.pdf](lumio:${pdf}) · [${edition}.zip](lumio:${zip})\n\n\x60${hit.ref}\x60`;
     const prior = hub.db.query<{receipt:string},[string,string]>(
       "SELECT receipt FROM typst_publications WHERE owner=? AND task=? ORDER BY rowid DESC LIMIT 1").get(owner,task);
+    // A trashed edition stays in trash. A permission failure is not a deletion.
+    const previous = prior && TypstPublished.parse(JSON.parse(prior.receipt)).note;
     let note: string;
-    if (!prior) {
+    if (!previous || hub.db.query("SELECT 1 FROM knowledge_trash WHERE id=?").get(previous)) {
       const created = await m.collectionAuthoring.create(human, {
         request_id, note:{kind:"idea", title, tags:[], derived_from:[msg]}, body:block,
       },this.now(),{origin,guard});
       note = created.id;
     } else {
-      note = TypstPublished.parse(JSON.parse(prior.receipt)).note;
+      note = previous;
       if (!m.revisions || !this.config.vault || (await m.resources.resolve(note,agent)).status !== "visible") return denied();
       const {document,revision} = await readKnowledgeDocument(this.config.vault,note,{stateDir:this.config.stateDir});
       if (!document.body.includes(block)) {

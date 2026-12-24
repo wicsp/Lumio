@@ -466,10 +466,10 @@ export class ParallelResearch {
   reconcile() {
     this.m.assistantStore.inputs.deliveries.reconcile((job) => {
       const r = this.row(job);
-      if (!r || this.binding(r.owner)?.revision !== r.revision || this.hub.executionStore.cancelRequested(job))
-        return "failed";
+      if (!r || this.hub.executionStore.cancelRequested(job)) return "failed";
       const status = this.jobs.get(job).status;
-      return status === "done" && r.output ? "done" : active.has(status) ? "active" : "failed";
+      if (status === "done" && r.output) return "done";
+      return active.has(status) && this.binding(r.owner)?.revision === r.revision ? "active" : "failed";
     });
   }
   route(owner: string, value: MainInput, seq: number) {
