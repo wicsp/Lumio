@@ -1,7 +1,10 @@
+import { InputReceipts, type useInputHistory } from "./input-progress.tsx";
+import { ReadingShelf } from "./reading-shelf.tsx";
 import { useResource } from "./resources.ts";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Capture, DeskTopic, InboxIntentResult, Job, Notice, TopicCommand, WorkTask } from "@lumio/schema";
 import {
+  ArrowLeft,
   ArrowRight,
   BarChart3,
   CheckSquare,
@@ -215,7 +218,7 @@ export function BringToDeskModal({
                       onClick={() => { onClose(); onPullRef({ kind: "note", id: note.id, title: note.title }, "⌘K 搜索"); }}
                       className="pd-btn pd-btn-ghost pd-btn-sm !h-7"
                     >
-                      右侧参考
+                      旁侧参考
                     </button>
                     <button
                       type="button"
@@ -255,7 +258,7 @@ export function BringToDeskModal({
                       onClick={() => { onClose(); onPullRef({ kind: "task", id: task.id, title: task.title }, "⌘K 搜索"); }}
                       className="pd-btn pd-btn-ghost pd-btn-sm !h-7"
                     >
-                      右侧参考
+                      旁侧参考
                     </button>
                     <button
                       type="button"
@@ -461,6 +464,9 @@ export function DeskSwitcherPopover({
 }
 
 export function CornerTrayPopover({
+  receipts,
+  onChat,
+  onFollowReading,
   open,
   onClose,
   session,
@@ -477,6 +483,9 @@ export function CornerTrayPopover({
   onRefresh,
   onSpeak,
 }: {
+  receipts: ReturnType<typeof useInputHistory>;
+  onChat(): void;
+  onFollowReading(job: string): void;
   open: boolean;
   onClose(): void;
   session: Session;
@@ -517,6 +526,20 @@ export function CornerTrayPopover({
   }, [open, tab, session]);
 
   if (!open) return null;
+
+  const recentInputs = (issuesOnly: boolean) => (
+    <InputReceipts
+      groups={issuesOnly ? receipts.issues : receipts.groups}
+      refresh={receipts.refresh}
+      session={session}
+      open={id => {
+        onClose();
+        onPullRef({ kind: id.startsWith("task_") ? "task" : "note", id }, t("Recent inputs"));
+      }}
+      chat={() => { onClose(); onChat(); }}
+      notify={text => { onClose(); onSpeak(text); }}
+    />
+  );
 
   const runningCount = jobs.filter(j => j.status === "running" || j.status === "queued").length;
 
@@ -654,7 +677,8 @@ export function CornerTrayPopover({
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
           {tab === "attention" && (
             <>
-              {decisions.length === 0 && notices.length === 0 && (
+              {recentInputs(true)}
+              {decisions.length === 0 && notices.length === 0 && !receipts.issues.length && (
                 <p className="py-8 text-center text-[13px] text-[var(--pd-ink-3)]">桌角很安静，暂无待处理事项。</p>
               )}
 
@@ -718,6 +742,7 @@ export function CornerTrayPopover({
 
           {tab === "inbox" && (
             <>
+              {recentInputs(false)}
               {session.client.supportsSharedInput?.() ? (
                 <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("Use the input below to add material.")}</p>
               ) : (
@@ -827,6 +852,13 @@ export function CornerTrayPopover({
 
           {tab === "runs" && (
             <>
+              <ReadingShelf
+                session={session}
+                desk={activeDeskId ?? "free"}
+                all
+                follow={job => { onClose(); onFollowReading(job); }}
+                open={id => { onClose(); onPullRef({ kind: "note", id }, "后台精读"); }}
+              />
               {history.length === 0 ? (
                 <p className="py-8 text-center text-[13px] text-[var(--pd-ink-3)]">最近没有执行记录。</p>
               ) : (
@@ -887,12 +919,14 @@ export function DeskOverview({
   desks,
   activeDeskIdx,
   onSelectDesk,
+  onReorderPaper,
   onClose,
 }: {
   open: boolean;
   desks: readonly DeskModel[];
   activeDeskIdx: number;
   onSelectDesk(deskIdx: number, target?: PaperRef): void;
+  onReorderPaper?(deskId: string, fromIdx: number, toIdx: number): void;
   onClose(): void;
 }) {
   if (!open) return null;
@@ -957,19 +991,53 @@ export function DeskOverview({
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     {desk.primaryDocs.map((doc, i) => (
-                      <button
+                      <div
                         key={paperKey(doc)}
-                        type="button"
-                        onClick={() => onSelectDesk(dIdx, doc)}
-                        className="rounded-2xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-4 text-left space-y-1.5 transition-all hover:-translate-y-0.5 hover:border-[var(--pd-edge-strong)] hover:shadow-[var(--pd-shadow-subtle)]"
+                        className="group relative rounded-2xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] transition-all hover:-translate-y-0.5 hover:border-[var(--pd-edge-strong)] hover:shadow-[var(--pd-shadow-subtle)]"
                       >
-                        <span className="block pd-mono text-[11px] text-[var(--pd-ink-4)]">
-                          {String(i + 1).padStart(2, "0")} · {doc.kind === "note" ? "笔记" : doc.kind === "home" ? "主页" : "任务"}
-                        </span>
-                        <strong className="block text-[14px] font-semibold text-[var(--pd-ink)] truncate">
-                          {doc.title ?? doc.id}
-                        </strong>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectDesk(dIdx, doc)}
+                          className="w-full p-4 text-left space-y-1.5"
+                        >
+                          <span className="block pd-mono text-[11px] text-[var(--pd-ink-4)]">
+                            {String(i + 1).padStart(2, "0")} · {doc.kind === "note" ? "笔记" : doc.kind === "home" ? "主页" : "任务"}
+                          </span>
+                          <strong className="block text-[14px] font-semibold text-[var(--pd-ink)] truncate">
+                            {doc.title ?? doc.id}
+                          </strong>
+                        </button>
+                        {onReorderPaper && desk.primaryDocs.length >= 2 && (
+                          <div className="pd-overview-reorder">
+                            <button
+                              type="button"
+                              disabled={i === 0}
+                              aria-label={`将《${doc.title ?? doc.id}》左移`}
+                              title="向左移"
+                              onClick={e => {
+                                e.stopPropagation();
+                                onReorderPaper(desk.id, i, i - 1);
+                              }}
+                              className="pd-overview-move-btn"
+                            >
+                              <ArrowLeft size={12} strokeWidth={1.7} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={i === desk.primaryDocs.length - 1}
+                              aria-label={`将《${doc.title ?? doc.id}》右移`}
+                              title="向右移"
+                              onClick={e => {
+                                e.stopPropagation();
+                                onReorderPaper(desk.id, i, i + 1);
+                              }}
+                              className="pd-overview-move-btn"
+                            >
+                              <ArrowRight size={12} strokeWidth={1.7} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     ))}
                   </div>
                 )}

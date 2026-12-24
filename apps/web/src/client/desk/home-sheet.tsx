@@ -7,7 +7,7 @@ import { dueLabel } from "../format.ts";
 import { t } from "../i18n.ts";
 import { turnGroup, turnText } from "../turn.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
-import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
+import { maybeStartBarDrag, SheetReorderHandle, usePaneScroll, type SheetReorderProps } from "./pane-chrome.tsx";
 import type { PaperRef } from "./state.ts";
 
 export function HomeSheet({
@@ -17,7 +17,7 @@ export function HomeSheet({
   isVisible = true,
   scrollKey,
   scrollMemory,
-  paneControls,
+  reorder,
   canPutAway,
   onPullRef,
   onOpenCmd,
@@ -31,7 +31,7 @@ export function HomeSheet({
   isVisible?: boolean;
   scrollKey?: string;
   scrollMemory?: Map<string, number>;
-  paneControls?: PaneLayoutControls;
+  reorder?: SheetReorderProps;
   canPutAway?: boolean;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onOpenCmd(): void;
@@ -52,7 +52,7 @@ export function HomeSheet({
     scrollRef,
     titleRef,
     scrollKey ?? `home:${project.id}`,
-    isVisible,
+    true,
     scrollMemory,
   );
 
@@ -209,8 +209,12 @@ export function HomeSheet({
       className="pd-pane-content"
       data-pd-loaded={flipped ? undefined : project.id}
     >
-      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
+      <div
+        onPointerDown={e => maybeStartBarDrag(e, reorder)}
+        className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""} ${reorder && reorder.total >= 2 ? "is-draggable" : ""}`}
+      >
         <div className="pd-sheet-meta">
+          <SheetReorderHandle reorder={reorder} />
           {titleScrolledOut && !flipped ? (
             <span className="pd-sheet-sticky-title" title={project.title}>{project.title}</span>
           ) : (
@@ -245,7 +249,6 @@ export function HomeSheet({
               收离桌面
             </button>
           )}
-          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 

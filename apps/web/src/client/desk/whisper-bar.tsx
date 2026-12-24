@@ -1,9 +1,8 @@
 import { drafts } from "../drafts.ts";
 import { speechKey, type Utterance, workLabel, quickPreview, type LiveAnswer, type ReplyChoice } from "./discussion-model.ts";
 import { noteLinkTarget, renderMarkdown } from "../utils/markdown.ts";
-import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
-import { useMaterials, InputReceipts } from "./input-progress.tsx";
+import { useMaterials } from "./input-progress.tsx";
 import { createdProject, projectArrival } from "./project-arrival.ts";
 import { KnowledgeOriginal, type MainInput, type WorkProject } from "@lumio/schema";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
@@ -57,8 +56,8 @@ export function WhisperBar({
   deskName,
   replyTarget,
   clearReply,
-  jobTarget,
-  clearJob,
+  draftPrefix,
+  clearPrefix,
   autoExpand,
   onCue,
   onClearCue,
@@ -97,8 +96,8 @@ export function WhisperBar({
   deskName: string;
   replyTarget?: ReplyChoice;
   clearReply(): void;
-  jobTarget?: string;
-  clearJob(): void;
+  draftPrefix?: string;
+  clearPrefix(): void;
   autoExpand: boolean;
   onCue(text: string): void;
   onClearCue(): void;
@@ -164,11 +163,11 @@ export function WhisperBar({
   }, [input, pin, store]);
 
   useEffect(() => {
-    if (jobTarget) {
-      setInput(value => t("Regarding run {0}: ", jobTarget) + value);
-      clearJob();
+    if (draftPrefix) {
+      setInput(value => draftPrefix + value);
+      clearPrefix();
     }
-  }, [jobTarget]);
+  }, [draftPrefix]);
 
   const materials = useMaterials(onCue);
   const [busy, setBusy] = useState(false);
@@ -560,7 +559,6 @@ export function WhisperBar({
     } finally {
       if (!succeeded && !controller.signal.aborted) pause(true);
       queue.finish(request_id);
-      materials.update();
       recovery.current?.finish(controller, terminal);
       onLiveChange(undefined);
       setBusy(false);
@@ -716,28 +714,7 @@ export function WhisperBar({
               </button>
             </div>
           </div>
-        ) : viewport && !deskScopeOnly && (!pin || pin.key === locationKey) ? (
-          <div className="pd-whisper-viewport flex items-center gap-1.5 max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/88 backdrop-blur-md px-3 py-1 text-[11.5px] text-[var(--pd-ink-3)] shadow-[var(--pd-shadow-subtle)]">
-            <span className="shrink-0">正在阅读</span>
-            {viewport.docTitle && viewport.docTitle !== focus?.label && (
-              <span className="max-w-[40%] truncate text-[var(--pd-ink-2)]">·《{viewport.docTitle}》</span>
-            )}
-            <span className="truncate text-[var(--pd-ink-2)]">
-              {(viewport.docTitle && viewport.excerpt.startsWith(viewport.docTitle)
-                ? viewport.excerpt.slice(viewport.docTitle.length).replace(/^[\s·—:：-]+/, "")
-                : viewport.excerpt) || viewport.excerpt}
-            </span>
-          </div>
         ) : null}
-
-        <ReadingShelf
-          session={session}
-          desk={deskId}
-          compact
-          revision={busy}
-          follow={job => setInput(text => "对后台精读 " + job + " 补充问题，请另做一次关联精读。" + text)}
-          open={id => onPullRef({ kind: "note", id }, "后台精读")}
-        />
 
         {!!queue.legacy.length && (
           <button type="button" className="pd-btn pd-btn-sm rounded-full shadow-[var(--pd-shadow-subtle)]" onClick={() => void queue.restore()}>
@@ -799,15 +776,6 @@ export function WhisperBar({
             )}
           </div>
         )}
-
-        <InputReceipts
-          session={session}
-          revision={materials.revision}
-          busy={busy}
-          open={id => onPullRef({ kind: id.startsWith("task_") ? "task" : "note", id }, t("Recent inputs"))}
-          chat={onExpandChat}
-          notify={onCue}
-        />
 
         {materials.chips}
 

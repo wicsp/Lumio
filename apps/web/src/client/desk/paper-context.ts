@@ -75,7 +75,7 @@ export function presentedInDesk(id: string, slot: "primary" | "reference" | "ann
     if (slot === "annotation") {
       if (node.dataset.pdAnnotation !== id || node.dataset.pdBody !== body) continue;
     } else if (node.dataset.pdLoaded !== id || Boolean(node.closest(".pd-pane.reference")) !== (slot === "reference")) continue;
-    if (node.closest(".collapsed, [hidden], [aria-hidden=true]")) continue;
+    if (node.closest(".collapsed, [hidden], [aria-hidden=true], [data-peeking]")) continue;
     const rect = node.getBoundingClientRect();
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
     if (rect.width && rect.height && node.contains(document.elementFromPoint(x, y))) return true;
@@ -98,7 +98,7 @@ export async function confirmPresentation(id: string, slot: "primary" | "referen
 // reference) is observed as primary, and the companion pane on screen as secondary.
 function visibleLoadedPanels() {
   return Array.from(document.querySelectorAll<HTMLElement>("[data-pd-loaded]")).filter(node =>
-    !node.closest(".collapsed, [hidden], [aria-hidden=true]") && node.getBoundingClientRect().width > 0);
+    !node.closest(".collapsed, [hidden], [aria-hidden=true], [data-peeking]") && node.getBoundingClientRect().width > 0);
 }
 
 function panelForFocus(id: string | undefined) {

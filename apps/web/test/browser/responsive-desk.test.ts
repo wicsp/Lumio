@@ -1,60 +1,58 @@
 import { expect, test } from "bun:test";
 import {
-  buildDeskMaterials, computeSplitWidths, GUTTER_WIDTH, isSinglePane, materialResourceRef,
-  replaceFocusedSide, resolveDeskLayout, type PaperRef,
+  buildDeskMaterials, computeVisibleIdsFromGeometry, insertPrimaryPaperAt, materialResourceRef,
+  referencePrimaryInsertIndex, reorderPrimaryPapers, resolveFallbackVisibleIds, resolveStripMode,
+  type DeskReference, type PaperRef,
 } from "../../src/client/desk/state.ts";
 import { discussionWidth } from "../../src/client/desk/discussion-model.ts";
+import { receiptStatus } from "../../src/client/desk/input-progress.tsx";
 
-const papers: PaperRef[] = [{ kind: "note", id: "a" }, { kind: "note", id: "b" }];
-const pair = buildDeskMaterials("free", papers);
-const withRef = buildDeskMaterials("free", papers, {
-  kind: "ref", paper: { kind: "note", id: "ref" }, sourceTitle: "Citation",
-});
-const split = { leftId: "note:a", rightId: "note:b", locked: true };
+const papers: PaperRef[] = ["a", "b", "c", "d"].map(id => ({ kind: "note", id }));
 
-test("no status page or index when the whole desk fits, including an empty desk", () => {
-  for (const width of [320, 820, 1024, 1440]) {
-    expect(resolveDeskLayout([], width, undefined, undefined)).toMatchObject({
-      mode: "empty", showIndex: false, visibleIds: [],
-    });
-    expect(resolveDeskLayout(pair.slice(0, 1), width, "note:gone", split)).toMatchObject({
-      focusedId: "note:a", showIndex: false, visibleIds: ["note:a"],
-    });
+test("use the available space, always keeping neighbouring documents together", () => {
+  const docs = buildDeskMaterials("free", papers);
+  for (const width of [320, 390, 768, 820, 899, 900, 950, 1024, 1440]) {
+    expect(resolveStripMode(0, width)).toBe("empty");
+    expect(resolveStripMode(1, width)).toBe("single");
+    const mode = resolveStripMode(docs.length, width);
+    expect(mode).toBe(width < 900 ? "one-up" : "two-up");
+    expect(resolveFallbackVisibleIds(docs, mode, "note:c", "note:c"))
+      .toEqual(width < 900 ? ["note:c"] : ["note:c", "note:d"]);
+    expect(resolveFallbackVisibleIds(docs, mode, undefined, "note:d"))
+      .toEqual(width < 900 ? ["note:d"] : ["note:c", "note:d"]);
   }
-  expect(resolveDeskLayout(pair, 1440, "note:b", undefined).showIndex).toBe(true);
-  expect(resolveDeskLayout(pair, 1440, "note:b", split)).toMatchObject({
-    mode: "split", showIndex: false, visibleIds: ["note:a", "note:b"], activeSide: "right",
-  });
-  expect(resolveDeskLayout(withRef, 1440, "note:b", split).showIndex).toBe(true);
+  const moved = buildDeskMaterials("free", reorderPrimaryPapers(papers, 3, 1));
+  expect(resolveFallbackVisibleIds(moved, "two-up", "note:a", "note:d")).toEqual(["note:a", "note:d"]);
 });
 
-test("folding during rotation or a discussion preserves the active pane and the intended split", () => {
-  for (const width of [320, 390, 568, 667, 768, 820, 844, 859, 860, 879, 950, 1024, 1440]) {
-    const folded = width < 880;
-    expect(resolveDeskLayout(pair, width, "note:b", split)).toMatchObject({
-      mode: width < 860 ? "touch-swipe" : folded ? "single" : "split",
-      focusedId: "note:b", foldedSplit: folded, showIndex: folded,
-      visibleIds: folded ? ["note:b"] : ["note:a", "note:b"],
-    });
-  }
-  const temporary = { ...split, rightId: "reference", locked: false };
-  expect(resolveDeskLayout(withRef, 969, "reference", temporary).visibleIds).toEqual(["reference"]);
-  expect(resolveDeskLayout(withRef, 970, "reference", temporary)).toMatchObject({
-    activeSide: "right", focusedId: "reference", visibleIds: ["note:a", "reference"],
-  });
-  expect(materialResourceRef(withRef.at(-1))).toMatchObject({ module: "knowledge", id: "ref" });
-  expect(resolveDeskLayout(pair, 1440, "reference", temporary).focusedId).toBe("note:a");
+test("ignore peeking sheets and bound context to the two most visible pages during scrolling", () => {
+  const panes = papers.map(({ id }, i) => ({ id, width: 450, left: i * 460, right: i * 460 + 450 }));
+  expect(computeVisibleIdsFromGeometry(panes, { left: 420, right: 1410 }, 2)).toEqual(["b", "c"]);
+  expect(computeVisibleIdsFromGeometry(panes, { left: 460, right: 930 }, 1)).toEqual(["b"]);
+  expect(computeVisibleIdsFromGeometry(panes, { left: 210, right: 1130 }, 2)).toEqual(["a", "b"]);
 });
 
-test("the divider fills the available space and clamps extreme ratios", () => {
-  expect(computeSplitWidths(950, 0.5)).toEqual({ left: 470, right: 470 });
-  for (const width of [880, 950, 1023, 1440, 1920]) {
-    for (const ratio of [-1, 0, 0.5, 0.73, 1.1, NaN]) {
-      const { left, right } = computeSplitWidths(width, ratio);
-      expect(left + right + GUTTER_WIDTH).toBe(width);
-      expect(Math.min(left, right)).toBeGreaterThanOrEqual(320);
-    }
-  }
+test("temporary references follow their source and keep their position on promotion", () => {
+  const docs = papers.slice(0, 3);
+  const ref = papers[3]!;
+  const sheet: DeskReference = { afterId: "note:b", payload: { kind: "ref", paper: ref, sourceTitle: "b" } };
+  const strip = buildDeskMaterials("free", docs, sheet);
+  expect(strip.map(m => m.id)).toEqual(["note:a", "note:b", "reference", "note:c"]);
+  expect(materialResourceRef(strip[2])?.id).toBe("d");
+  const placed = insertPrimaryPaperAt(docs, ref, referencePrimaryInsertIndex(docs, sheet));
+  expect(placed.list.map(m => m.id)).toEqual(["a", "b", "d", "c"]);
+  expect(insertPrimaryPaperAt(papers, ref, 0).added).toBe(false);
+  expect(insertPrimaryPaperAt(papers, { kind: "note", id: "e" }, 1).full).toBe(true);
+});
+
+test("only settled material is saved, actionable failures stay in the tray", () => {
+  const group = { request_id: "test", created: "2026-12-17T10:01:00Z" };
+  expect(receiptStatus()).toBeUndefined();
+  expect(receiptStatus({ ...group, items: [{ kind: "discussion", state: "ready" }] })).toBeUndefined();
+  const item = { kind: "link", state: "ready" } as const;
+  expect(receiptStatus({ ...group, items: [item] })).toBe("saved");
+  expect(receiptStatus({ ...group, items: [item, { kind: "note", state: "pending" }] })).toBeUndefined();
+  expect(receiptStatus({ ...group, items: [item, { kind: "file", state: "failed" }] })).toBe("attention");
 });
 
 test("only dock when both reading and discussion fit, independent of orientation", () => {
@@ -69,15 +67,6 @@ test("only dock when both reading and discussion fit, independent of orientation
       expect(width - rail.inset).toBeGreaterThanOrEqual(660);
     }
   }
-  expect(isSinglePane(1024 - discussionWidth(1024, 410).inset)).toBe(true);
-  expect(isSinglePane(1440 - discussionWidth(1440, 410).inset)).toBe(false);
-});
-
-test("a third document chosen while folded stays focused when the pair reopens", () => {
-  const updated = replaceFocusedSide(split, "note:b", "reference");
-  expect(resolveDeskLayout(withRef, 1360, "reference", updated)).toMatchObject({
-    activeSide: "right", focusedId: "reference", visibleIds: ["note:a", "reference"],
-  });
-  expect(replaceFocusedSide(updated, "reference", "note:a")).toBe(updated);
-  expect(replaceFocusedSide(updated, "note:a", "note:b").leftId).toBe("note:b");
+  expect(resolveStripMode(3, 1024 - discussionWidth(1024, 410).inset)).toBe("one-up");
+  expect(resolveStripMode(3, 1440 - discussionWidth(1440, 410).inset)).toBe("two-up");
 });

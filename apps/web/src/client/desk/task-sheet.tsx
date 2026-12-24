@@ -6,7 +6,7 @@ import { ago, dueLabel } from "../format.ts";
 import { t } from "../i18n.ts";
 import { turnActionCommand, turnActions, TURN_ACTION_LABELS, turnText } from "../turn.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
-import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
+import { maybeStartBarDrag, SheetReorderHandle, usePaneScroll, type SheetReorderProps } from "./pane-chrome.tsx";
 import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
@@ -18,7 +18,7 @@ export function TaskSheet({
   isVisible = true,
   scrollKey,
   scrollMemory,
-  paneControls,
+  reorder,
   sourceTitle,
   canPutAway,
   onTitleResolved,
@@ -36,7 +36,7 @@ export function TaskSheet({
   isVisible?: boolean;
   scrollKey?: string;
   scrollMemory?: Map<string, number>;
-  paneControls?: PaneLayoutControls;
+  reorder?: SheetReorderProps;
   sourceTitle?: string;
   canPutAway?: boolean;
   onTitleResolved?(title: string): void;
@@ -63,7 +63,7 @@ export function TaskSheet({
     scrollRef,
     titleRef,
     scrollKey ?? `task:${id}`,
-    isVisible && Boolean(detail.data),
+    Boolean(detail.data),
     scrollMemory,
   );
 
@@ -163,8 +163,12 @@ export function TaskSheet({
       data-revision={task?.revision}
       data-pd-loaded={flipped ? undefined : task?.id}
     >
-      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
+      <div
+        onPointerDown={e => maybeStartBarDrag(e, reorder)}
+        className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""} ${reorder && reorder.total >= 2 ? "is-draggable" : ""}`}
+      >
         <div className="pd-sheet-meta">
+          <SheetReorderHandle reorder={reorder} />
           {titleScrolledOut && !flipped ? (
             <span className="pd-sheet-sticky-title" title={currentTitle}>{currentTitle}</span>
           ) : (
@@ -220,7 +224,6 @@ export function TaskSheet({
               </button>
             )
           )}
-          <PaneLayoutButtons controls={paneControls} />
         </div>
       </div>
 

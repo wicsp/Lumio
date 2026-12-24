@@ -1,5 +1,5 @@
 import { renderMarkdown } from "../utils/markdown.ts";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { BookOpen, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import type { ReadingCommand, ReadingReceipt } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
@@ -22,16 +22,14 @@ export function ReadingShelf({
   session,
   desk,
   sources,
-  compact,
-  revision,
+  all,
   open,
   follow,
 }: {
   session: Session;
   desk: string;
   sources?: string[];
-  compact?: boolean;
-  revision?: boolean;
+  all?: boolean;
   follow?(job: string): void;
   open(id: string): void;
 }) {
@@ -41,32 +39,12 @@ export function ReadingShelf({
   const [expanded, expand] = useState(false);
   const [selected, select] = useState<ReadingReceipt>();
   const [error, setError] = useState("");
-  const previous = useRef(revision);
-
-  useEffect(() => {
-    if (!compact) return;
-    const reconnect = () => {
-      if (!document.hidden) void refresh();
-    };
-    window.addEventListener("online", reconnect);
-    document.addEventListener("visibilitychange", reconnect);
-    return () => {
-      window.removeEventListener("online", reconnect);
-      document.removeEventListener("visibilitychange", reconnect);
-    };
-  }, [compact, refresh]);
-
-  useEffect(() => {
-    if (previous.current && !revision) void refresh();
-    previous.current = revision;
-  }, [refresh, revision]);
-
   useEffect(() => {
     select(undefined);
     expand(false);
   }, [desk]);
 
-  const shown = compact ? items : items.filter(r => r.desk === desk || r.sources.some(s => sources?.includes(s)));
+  const shown = all ? items : items.filter(r => r.desk === desk || r.sources.some(s => sources?.includes(s)));
   if (!shown.length) return null;
   const count = shown.filter(active).length;
   const unread = shown.filter(item => item.event);
@@ -96,7 +74,7 @@ export function ReadingShelf({
   };
 
   return (
-    <div className={compact ? "relative text-[12px] self-end max-w-full" : "text-[12px]"}>
+    <div className="text-[12px]">
       <button
         type="button"
         aria-expanded={expanded}
@@ -110,7 +88,7 @@ export function ReadingShelf({
         <BookOpen size={13} strokeWidth={1.6} className="text-[var(--pd-accent)] shrink-0" />
         <span>
           后台精读 ·{" "}
-          {unread.length && !revision ? (
+          {unread.length ? (
             <span role="status" className="font-semibold text-[var(--pd-accent)]">
               {unread.length} 项待查看
             </span>
@@ -126,15 +104,10 @@ export function ReadingShelf({
       {expanded && (
         <section
           aria-label="后台精读记录"
-          className={
-            (compact
-              ? "pd-reading-history absolute right-0 bottom-full z-30 w-[min(90vw,460px)] shadow-[var(--pd-shadow-float)] mb-2 "
-              : "mt-2 ") +
-            "max-h-[min(45vh,calc(var(--viewport-height,100dvh)-160px))] overflow-y-auto bg-[var(--pd-paper)] text-[var(--pd-ink)] border border-[var(--pd-edge-strong)] rounded-2xl p-3.5"
-          }
+          className="mt-2 max-h-[min(45vh,calc(var(--viewport-height,100dvh)-160px))] overflow-y-auto bg-[var(--pd-paper)] text-[var(--pd-ink)] border border-[var(--pd-edge-strong)] rounded-2xl p-3.5"
         >
           <div className="flex items-center justify-between pb-2.5 border-b border-[var(--pd-edge)] text-[11.5px] text-[var(--pd-ink-3)]">
-            <span className="font-medium">{compact ? "全部书桌 · 最近精读" : "与本桌相关"}</span>
+            <span className="font-medium">{all ? "全部书桌 · 最近精读" : "与本桌相关"}</span>
             <button
               type="button"
               className="pd-link-btn !text-[11.5px] !text-[var(--pd-ink-3)] hover:!text-[var(--pd-ink)]"
