@@ -2,17 +2,22 @@ import { ReadingSources } from "./shared-reading.tsx";
 import { VersionPanel } from "./version-panel.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaperAnnotation } from "@lumio/schema";
-import { Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
+import { ArrowRight, Check, Copy, ExternalLink, Sparkles, X } from "lucide-react";
 import { errorText, isConflict, type Session } from "../api.ts";
 import { readingText, revealQuote } from "./paper-context.ts";
 import { PaperSave } from "./paper-save.ts";
-import { t } from "../i18n.ts";
+import { t, translated } from "../i18n.ts";
 import { noteLinkTarget, renderMarkdown, safeExternalUrl } from "../utils/markdown.ts";
 import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fuzzy-selection.ts";
 import { Manuscript, useManuscript } from "./manuscript.tsx";
 import { NoteBody } from "./note-body.tsx";
 import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
+
+const noteLabels: Record<string, string> = translated({
+  paper: "Paper", source: "Source", idea: "Idea", experiment: "Experiment",
+  post: "Post", "ai-note": "AI note", asset: "Asset", note: "Note",
+});
 
 export function NoteSheet({
   id,
@@ -50,18 +55,22 @@ export function NoteSheet({
   onSpeak(text: string): void;
 }) {
   const { client } = session;
-  const note = useResource(`pd:note:${id}`, revision, () => client.show(id,{includePrivate:true}), true);
-  const links = useResource(`pd:links:${id}`, revision, () => client.links(id,{includePrivate:true}), true);
+  const note = useResource(`pd:note:${id}`, revision, () => client.show(id, { includePrivate: true }), true);
+  const links = useResource(`pd:links:${id}`, revision, () => client.links(id, { includePrivate: true }), true);
 
   const noteId = note.data?.note.id;
   const editable = Boolean(
     !isReference &&
     noteId &&
-
     ["paper", "source", "idea", "experiment", "post", "ai-note", "asset"].includes(note.data?.note.type ?? ""),
   );
 
-  const reading = useResource(editable && typeof client.sharedReading==="function" ? `pd:sources:${noteId}` : undefined, revision, () => client.sharedReading(noteId!), editable && !!client.sharedReading);
+  const reading = useResource(
+    editable && typeof client.sharedReading === "function" ? `pd:sources:${noteId}` : undefined,
+    revision,
+    () => client.sharedReading(noteId!),
+    editable && !!client.sharedReading,
+  );
   const doc = useResource(editable ? `pd:doc:${noteId}` : undefined, revision, () => client.knowledgeDocument(noteId!), editable);
   const imageHosting = useResource(editable ? "pd:img-origins" : undefined, revision, () => client.imageHostingSettings(), editable);
   const annotationsRes = useResource(
@@ -85,6 +94,8 @@ export function NoteSheet({
   }, [annotationsRes.data]);
 
   const annotations = localAnns ?? annotationsRes.data?.annotations ?? [];
+  const aiAnnotations = useMemo(() => annotations.filter(ann => ann.author === "ai"), [annotations]);
+  const marginaliaRef = useRef<HTMLElement | null>(null);
 
   const paper = useRef<PaperSave | undefined>(undefined);
   const callbacks = useRef({ onDirty, onTitleResolved, onRefresh });
@@ -255,93 +266,103 @@ export function NoteSheet({
         vpTimer.current = window.setTimeout(reportViewport, 180);
       }}
     >
-      {/* Paper Top-Right Actions (never overlaps top-center HUD!) */}
-      <div className="pd-paper-actions">
-        {editable && doc.data && <VersionPanel key={noteId} session={session} note={noteId} revision={doc.data.revision}
-          blocked={editingBody || saveState==="saving" || !!paper.current?.writer.dirty} refresh={onRefresh}/>}
-        {saveState === "saving" && <span className="text-[11px] text-[var(--pd-ink-3)] mr-1">保存中…</span>}
-        {saveState === "saved" && <span className="text-[11px] text-[var(--pd-sage)] mr-1">已保存</span>}
-        {editable && doc.data && !flipped && (
-          <button
-            type="button"
-            onClick={() => editingBody ? void finishEditing() : setEditingBody(true)}
-            className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)] transition-colors"
-          >
-            {manuscript ? (editingBody ? t("Read document") : t("Edit notes")) : (editingBody ? t("Preview") : t("Edit"))}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setFlipped(v => !v)}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)] transition-colors"
-        >
-          {flipped ? "正面" : "翻面"}
-        </button>
-        {isReference ? (
-          <>
-            {onPromote && (
-              <button
-                type="button"
-                onClick={onPromote}
-                className="rounded-md px-2 py-1 text-[11.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)] hover:opacity-90 transition-opacity"
-              >
-                升格为主文档
-              </button>
-            )}
-            {onCloseRef && (
-              <button
-                type="button"
-                onClick={onCloseRef}
-                className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)] transition-colors"
-              >
-                收走 ×
-              </button>
-            )}
-          </>
-        ) : (
-          canPutAway && onPutAway && (
+      {/* Unified Sheet Header Bar */}
+      <div className="pd-sheet-bar pd-paper-actions">
+        <div className="pd-sheet-meta">
+          {isReference && sourceTitle && (
+            <span className="pd-tag is-ochre truncate">参考 · {sourceTitle}</span>
+          )}
+          <span className="shrink-0">{noteLabels[display?.note.type ?? "note"] ?? display?.note.type}</span>
+          {sourceUrl && (
+            <a
+              href={sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-[var(--pd-accent)] hover:underline"
+            >
+              <ExternalLink size={12} strokeWidth={1.6} />
+              <span>{t("Open original link")}</span>
+            </a>
+          )}
+        </div>
+
+        <div className="pd-sheet-actions">
+          {!isReference && !flipped && aiAnnotations.length > 0 && (
             <button
               type="button"
-              onClick={onPutAway}
-              title="仅移出当前桌面，不删除知识库文件"
-              className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)] transition-colors"
+              onClick={() => marginaliaRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })}
+              className="pd-sheet-action pd-marginalia-jump is-active"
             >
-              收离桌面
+              <Sparkles size={12} strokeWidth={1.6} />
+              <span>边注 {aiAnnotations.length}</span>
             </button>
-          )
-        )}
+          )}
+          {saveState === "saving" && <span className="text-[11.5px] text-[var(--pd-ink-4)] mr-1">保存中…</span>}
+          {saveState === "saved" && <span className="text-[11.5px] text-[var(--pd-sage)] mr-1">已保存</span>}
+          {editable && doc.data && (
+            <VersionPanel
+              key={noteId}
+              session={session}
+              note={noteId}
+              revision={doc.data.revision}
+              blocked={editingBody || saveState === "saving" || !!paper.current?.writer.dirty}
+              refresh={onRefresh}
+            />
+          )}
+          {editable && doc.data && !flipped && (
+            <button
+              type="button"
+              onClick={() => editingBody ? void finishEditing() : setEditingBody(true)}
+              className={`pd-sheet-action ${editingBody ? "is-active" : ""}`}
+            >
+              {manuscript ? (editingBody ? t("Read document") : t("Edit notes")) : (editingBody ? t("Preview") : t("Edit"))}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setFlipped(v => !v)}
+            className={`pd-sheet-action ${flipped ? "is-active" : ""}`}
+          >
+            {flipped ? "正面" : "翻面"}
+          </button>
+          {isReference ? (
+            <>
+              {onPromote && (
+                <button type="button" onClick={onPromote} className="pd-sheet-action is-ochre">
+                  升为主文档
+                </button>
+              )}
+              {onCloseRef && (
+                <button type="button" onClick={onCloseRef} className="pd-sheet-action" aria-label={t("Close")}>
+                  <X size={14} strokeWidth={1.6} />
+                </button>
+              )}
+            </>
+          ) : (
+            canPutAway && onPutAway && (
+              <button
+                type="button"
+                onClick={onPutAway}
+                title="仅移出当前桌面，不删除知识库文件"
+                className="pd-sheet-action"
+              >
+                收离桌面
+              </button>
+            )
+          )}
+        </div>
       </div>
 
       {!flipped ? (
         <div className="pd-front">
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--pd-ink-3)] mb-2.5">
-            {isReference && sourceTitle && (
-              <span className="rounded px-1.5 py-0.5 font-semibold text-[11px] bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)]">
-                临时参考 · 由《{sourceTitle}》拉出
-              </span>
-            )}
-            <span>{display?.note.type ?? "note"}</span>
-            {sourceUrl && (
-              <a
-                href={sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[var(--pd-accent)] hover:underline"
-              >
-                <ExternalLink className="h-3 w-3" />
-                {t("Open original link")}
-              </a>
-            )}
-          </div>
-
-          {note.loading && !display && <p className="text-sm text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
+          {note.loading && !display && <p className="text-[13.5px] text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
           {note.error !== undefined && (
-            <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-sm text-[var(--pd-crimson)]">
+            <p role="alert" className="pd-alert mb-4">
               {errorText(note.error)}
             </p>
           )}
           {saveError && (
-            <p role="alert" className="mb-3 rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
+            <p role="alert" className="pd-alert mb-4">
               {saveError}
             </p>
           )}
@@ -362,23 +383,23 @@ export function NoteSheet({
                   aria-label={t("Title")}
                 />
               ) : (
-                <h1 className="pd-serif text-[24px] font-bold leading-snug text-[var(--pd-ink)] mb-3">
+                <h1 className="pd-doc-title mb-3">
                   {display.note.title}
                 </h1>
               )}
 
               {manuscript && !editingBody && (
-                <div onMouseUp={captureFuzzySelection} onTouchEnd={captureFuzzySelection}>
+                <div className="mt-4" onMouseUp={captureFuzzySelection} onTouchEnd={captureFuzzySelection}>
                   <Manuscript key={manuscript.id} client={client} file={manuscript} />
                 </div>
               )}
 
-              {/* Scheme A: always keep fixed prose column width + reserved margin whitespace -> 0px reflow */}
-              <div className="pd-body-grid mt-5">
+              {/* Scheme A: Fixed comfortable reading column + reserved margin whitespace -> 0px reflow */}
+              <div className="pd-body-grid mt-6">
                 <div className="min-w-0">
                   {editingBody && editable && noteId ? (
-                    <div className="space-y-2">
-                      <div className="pd-editor-host rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3">
+                    <div className="space-y-3">
+                      <div className="pd-editor-host pt-2 border-t border-[var(--pd-edge)]">
                         <NoteBody
                           client={client}
                           id={noteId}
@@ -393,13 +414,11 @@ export function NoteSheet({
                           save={() => void paper.current?.flush()}
                         />
                       </div>
-                      <div className="flex items-center justify-end gap-2">
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--pd-edge)]">
                         <button
                           type="button"
-                          onClick={() => {
-                            void finishEditing();
-                          }}
-                          className="rounded-lg bg-[var(--pd-ink)] px-3 py-1 text-xs font-medium text-[var(--pd-paper)]"
+                          onClick={() => void finishEditing()}
+                          className="pd-btn pd-btn-primary pd-btn-sm"
                         >
                           完成编辑
                         </button>
@@ -407,14 +426,14 @@ export function NoteSheet({
                     </div>
                   ) : display.body?.trim() ? (
                     <div
-                      ref={proseRef} data-reading=""
+                      ref={proseRef}
+                      data-reading=""
                       className="pd-markdown"
                       onDoubleClick={event => {
                         if (editable) {
                           setEditingBody(true);
                           return;
                         }
-                        // On immutable source papers, double-clicking a paragraph selects the whole paragraph into the Whisper Bar!
                         const block = (event.target as Element).closest("p, li, blockquote");
                         const text = block?.textContent?.trim();
                         if (text && noteId && onSelectContext) {
@@ -443,93 +462,119 @@ export function NoteSheet({
                     <button
                       type="button"
                       onClick={() => setEditingBody(true)}
-                      className="w-full rounded-xl border border-dashed border-[var(--pd-edge-strong)] px-4 py-6 text-left text-[13.5px] text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)]/60 hover:text-[var(--pd-ink-2)] transition-colors"
+                      className="w-full py-8 text-left text-[15px] text-[var(--pd-ink-4)] hover:text-[var(--pd-ink-2)] transition-colors"
                     >
-                      这张纸还是空白的，点击这里开始书写…
+                      点击此处开始书写…
                     </button>
                   ) : (
-                    <p className="text-sm text-[var(--pd-ink-3)]">暂无正文。</p>
+                    <p className="text-[14px] text-[var(--pd-ink-3)]">暂无正文。</p>
                   )}
-                  {!editingBody && reading.data && <ReadingSources key={noteId} data={reading.data} open={id=>onPullRef({kind:"note",id},currentTitle)} />}
-                  {annotations.some(a=>a.author!=="ai") && <details className="mt-5 space-y-2 text-sm">
-                    <summary className="cursor-pointer">{t("Earlier annotations")}</summary>
-                    {annotations.filter(a=>a.author!=="ai").map(a=><div key={a.id} data-pd-annotation={noteId} data-pd-body={a.body} className="border-l-2 pl-3">
-                      <button type="button" className="text-left text-xs text-[var(--pd-ochre)]" onClick={()=>proseRef.current && revealQuote(proseRef.current,a.anchor)}>{a.anchor.exact}</button>
-                      <p className="whitespace-pre-wrap">{a.body}</p>
-                      <button type="button" className="text-xs" onClick={()=>void removeAnnotation(a.id)}>{t("Delete")}</button>
-                    </div>)}
-                  </details>}
-                </div>
-                {!isReference && (
-                  <aside className="space-y-2.5 pt-1" aria-label={t("AI suggestions")}>
-                    {annotations.filter(ann=>ann.author==="ai").map(ann => (
-                      <div
-                        key={ann.id}
-                        data-pd-annotation={noteId} data-suggestion={ann.author === "ai" ? ann.id : undefined}
-                        data-pd-body={ann.body}
-                        className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-back)] p-2.5 hover:bg-[var(--pd-paper)] hover:border-[var(--pd-edge-strong)] transition-colors space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${
-                              ann.author === "ai"
-                                ? "bg-[var(--pd-accent-soft)] text-[var(--pd-accent)]"
-                                : "bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)]"
-                            }`}
-                          >
-                            {ann.author === "ai" && <Sparkles className="h-2.5 w-2.5" />}
-                            {ann.author === "ai" ? "AI 边注" : "批注"}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void removeAnnotation(ann.id)}
-                            aria-label="移除批注"
-                            className="pd-touch-icon rounded p-1 -m-1 text-[var(--pd-ink-3)] hover:text-[var(--pd-crimson)]"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          className="text-left text-xs text-[var(--pd-ink-3)] line-clamp-2 hover:underline"
-                          disabled={editingBody}
-                          onClick={() => {
-                            if (!proseRef.current || !revealQuote(proseRef.current, ann.anchor)) {
-                              onSpeak("无法唯一定位原文，摘录可能已修改或重复。");
-                            }
-                          }}
-                        >
-                          {ann.anchor.exact}
-                        </button>
-                        {ann.title && (
-                          <div className="text-[12px] font-semibold text-[var(--pd-ink)] leading-snug">
-                            {ann.title}
-                          </div>
-                        )}
-                        <div className="text-[12px] text-[var(--pd-ink-2)] leading-relaxed">
-                          {ann.body}
-                        </div>
-                        {ann.target_ref && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onPullRef(
-                                {
-                                  kind: ann.target_ref!.module === "knowledge" ? "note" : "task",
-                                  id: ann.target_ref!.id,
-                                  title: ann.target_ref!.label,
-                                },
-                                currentTitle,
-                              )
-                            }
-                            className="inline-flex items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium bg-[var(--pd-ochre-soft)] text-[var(--pd-ochre)] hover:opacity-90"
-                          >
-                            拉出对照 →
-                          </button>
-                        )}
-                      </div>
-                    ))}
 
+                  {!editingBody && reading.data && (
+                    <ReadingSources key={noteId} data={reading.data} open={refId => onPullRef({ kind: "note", id: refId }, currentTitle)} />
+                  )}
+
+                  {annotations.some(a => a.author !== "ai") && (
+                    <details className="pd-disclosure mt-8">
+                      <summary>{t("Earlier annotations")}</summary>
+                      <div className="pd-disclosure-body space-y-3">
+                        {annotations
+                          .filter(a => a.author !== "ai")
+                          .map(a => (
+                            <div
+                              key={a.id}
+                              data-pd-annotation={noteId}
+                              data-pd-body={a.body}
+                              className="border-l-2 border-[var(--pd-ochre)] pl-3.5 space-y-1 text-[13px]"
+                            >
+                              <button
+                                type="button"
+                                className="text-left text-[12px] text-[var(--pd-ochre)] hover:underline"
+                                onClick={() => proseRef.current && revealQuote(proseRef.current, a.anchor)}
+                              >
+                                {a.anchor.exact}
+                              </button>
+                              <p className="whitespace-pre-wrap text-[var(--pd-ink)]">{a.body}</p>
+                              <button
+                                type="button"
+                                className="text-[11.5px] text-[var(--pd-ink-3)] hover:text-[var(--pd-crimson)]"
+                                onClick={() => void removeAnnotation(a.id)}
+                              >
+                                {t("Delete")}
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
+
+                {/* Scholarly Marginalia Column */}
+                {!isReference && (
+                  <aside ref={marginaliaRef} className="pd-marginalia space-y-5" aria-label={t("AI suggestions")}>
+                    {aiAnnotations.map(ann => (
+                        <div
+                          key={ann.id}
+                          data-pd-annotation={noteId}
+                          data-suggestion={ann.author === "ai" ? ann.id : undefined}
+                          data-pd-body={ann.body}
+                          className="pd-marginalia-item group space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--pd-accent)]">
+                              <Sparkles size={11} strokeWidth={1.7} />
+                              边注
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void removeAnnotation(ann.id)}
+                              aria-label="移除批注"
+                              className="pd-touch-icon rounded-md p-0.5 text-[var(--pd-ink-4)] opacity-60 group-hover:opacity-100 hover:text-[var(--pd-crimson)] transition-opacity"
+                            >
+                              <X size={13} strokeWidth={1.6} />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className="block text-left text-[11.5px] text-[var(--pd-ink-3)] line-clamp-2 hover:text-[var(--pd-ink)] hover:underline"
+                            disabled={editingBody}
+                            onClick={() => {
+                              if (!proseRef.current || !revealQuote(proseRef.current, ann.anchor)) {
+                                onSpeak("无法唯一定位原文，摘录可能已修改或重复。");
+                              }
+                            }}
+                          >
+                            「{ann.anchor.exact}」
+                          </button>
+                          {ann.title && (
+                            <div className="text-[12.5px] font-semibold text-[var(--pd-ink)] leading-snug">
+                              {ann.title}
+                            </div>
+                          )}
+                          <div className="text-[12.5px] text-[var(--pd-ink-2)] leading-relaxed">
+                            {ann.body}
+                          </div>
+                          {ann.target_ref && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPullRef(
+                                  {
+                                    kind: ann.target_ref!.module === "knowledge" ? "note" : "task",
+                                    id: ann.target_ref!.id,
+                                    title: ann.target_ref!.label,
+                                  },
+                                  currentTitle,
+                                )
+                              }
+                              className="pd-link-btn !text-[12px] !text-[var(--pd-ochre)]"
+                            >
+                              <span>拉出对照</span>
+                              <ArrowRight size={12} strokeWidth={1.6} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
                   </aside>
                 )}
               </div>
@@ -537,24 +582,28 @@ export function NoteSheet({
           )}
         </div>
       ) : (
-        /* Paper Flip Side: Metadata, Stable ID, Backlinks */
+        /* Paper Flip Side: Clean Editorial Metadata & Backlinks */
         <div className="pd-back space-y-6">
-          <div>
-            <div className="text-[11.5px] text-[var(--pd-ink-3)] mb-1">纸张背面 · 元信息与双链</div>
-            <h2 className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">{currentTitle}</h2>
+          <div className="space-y-1">
+            <div className="text-[11.5px] font-medium text-[var(--pd-ink-3)]">纸张背面 · 元信息与双链</div>
+            <h2 className="pd-sheet-title">{currentTitle}</h2>
           </div>
 
           {display && (
-            <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-y-2.5 gap-x-4 text-[13px]">
-              <dt className="text-[var(--pd-ink-3)]">类型</dt>
-              <dd className="m-0 text-[var(--pd-ink)]">{display.note.type}</dd>
-              <dt className="text-[var(--pd-ink-3)]">路径</dt>
-              <dd className="m-0 pd-mono text-xs text-[var(--pd-ink-2)] break-all">{display.note.path}</dd>
+            <dl className="divide-y divide-[var(--pd-edge)] border-y border-[var(--pd-edge)] text-[13px]">
+              <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-4 py-3">
+                <dt className="text-[var(--pd-ink-3)]">类型</dt>
+                <dd className="m-0 text-[var(--pd-ink)]">{display.note.type}</dd>
+              </div>
+              <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-4 py-3">
+                <dt className="text-[var(--pd-ink-3)]">路径</dt>
+                <dd className="m-0 pd-mono text-[12px] text-[var(--pd-ink-2)] break-all">{display.note.path}</dd>
+              </div>
               {noteId && (
-                <>
+                <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-4 py-3 items-center">
                   <dt className="text-[var(--pd-ink-3)]">稳定 ID</dt>
-                  <dd className="m-0 flex items-center gap-2">
-                    <code className="pd-mono text-xs">{noteId}</code>
+                  <dd className="m-0 flex flex-wrap items-center gap-2">
+                    <code className="pd-mono text-[12px] text-[var(--pd-ink)]">{noteId}</code>
                     <button
                       type="button"
                       onClick={() => {
@@ -564,20 +613,20 @@ export function NoteSheet({
                           setTimeout(() => setCopied(false), 1500);
                         });
                       }}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2 py-0.5 text-[11px]"
+                      className="pd-btn pd-btn-sm !h-6 !px-2 !text-[11.5px]"
                     >
-                      {copied ? <Check className="h-3 w-3 text-[var(--pd-sage)]" /> : <Copy className="h-3 w-3" />}
+                      {copied ? <Check size={12} strokeWidth={1.7} className="text-[var(--pd-sage)]" /> : <Copy size={12} strokeWidth={1.6} />}
                       <span>{copied ? "已复制" : "复制"}</span>
                     </button>
                   </dd>
-                </>
+                </div>
               )}
             </dl>
           )}
 
           {(incomingNotes.length > 0 || incomingTasks.length > 0) && (
-            <div>
-              <div className="text-[11.5px] font-semibold text-[var(--pd-ink-3)] mb-2">反向链接</div>
+            <section className="space-y-3">
+              <div className="pd-section-label">反向链接</div>
               <div className="flex flex-wrap gap-2">
                 {incomingNotes.map((link, idx) => (
                   <button
@@ -587,7 +636,7 @@ export function NoteSheet({
                       setFlipped(false);
                       onPullRef({ kind: "note", id: link.note.id ?? link.note.path, title: link.note.title }, currentTitle);
                     }}
-                    className="rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-3 py-1 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
+                    className="pd-btn pd-btn-sm rounded-full"
                   >
                     [[{link.note.title}]]
                   </button>
@@ -600,13 +649,13 @@ export function NoteSheet({
                       setFlipped(false);
                       onPullRef({ kind: "task", id: link.task.id, title: link.task.title }, currentTitle);
                     }}
-                    className="rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-3 py-1 text-xs text-[var(--pd-ink)] hover:border-[var(--pd-edge-strong)]"
+                    className="pd-btn pd-btn-sm rounded-full"
                   >
                     任务 · {link.task.title}
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
           )}
         </div>
       )}

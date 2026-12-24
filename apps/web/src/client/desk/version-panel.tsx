@@ -231,13 +231,13 @@ export function VersionPanel({
         type="button"
         aria-label={title}
         title={title}
-        className="p-1.5 rounded-md hover:bg-black/5"
+        className={note ? "pd-sheet-action !px-2" : "pd-btn pd-btn-sm"}
         onClick={() => {
           setMemory(!note);
           setOpen(true);
         }}
       >
-        {note ? <History size={15} /> : title}
+        {note ? <History size={14} strokeWidth={1.6} /> : title}
       </button>
       {open &&
         createPortal(

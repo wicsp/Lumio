@@ -92,6 +92,19 @@ async function verify() {
     const selector = get(".pd-root").dataset.discussion === "overlay"
       ? ".pd-disc-title .pd-current-desk" : ".pd-top-center .pd-current-desk";
     const label = get(selector);
+    // A docked discussion can leave only 660px for the toolbar on a wide display.
+    // Check the actual interactive rectangles, including the compact search button.
+    if (get(".pd-root").dataset.discussion !== "overlay") {
+      const bar = get(".pd-topbar");
+      const bounds = bar.getBoundingClientRect();
+      const controls = [...bar.querySelectorAll("button")].map(b => b.getBoundingClientRect())
+        .filter(r => r.width && r.height).sort((a, b) => a.left - b.left);
+      assert(controls.length > 1, "missing toolbar controls");
+      for (const [i, r] of controls.entries()) {
+        assert(r.left >= bounds.left && r.right <= bounds.right, "clipped toolbar button");
+        if (i) assert(r.left >= controls[i - 1]!.right - 0.5, "overlapping toolbar buttons");
+      }
+    }
     assert(label.title === name && get(selector + " bdi").textContent === name, "wrong desk label");
     assert(get(".pd-ws-hit[aria-current=true]").getAttribute("aria-label") === name, "switcher out of sync");
     const rect = box(selector + " bdi");

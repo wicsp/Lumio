@@ -1,15 +1,15 @@
-import {drafts} from "../drafts.ts";
-import {speechKey,type Utterance,workLabel,quickPreview, type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
+import { drafts } from "../drafts.ts";
+import { speechKey, type Utterance, workLabel, quickPreview, type LiveAnswer, type ReplyChoice } from "./discussion-model.ts";
 import { noteLinkTarget, renderMarkdown } from "../utils/markdown.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useMainQueue } from "../use-main-queue.ts";
-import {useMaterials,InputReceipts} from "./input-progress.tsx";
+import { useMaterials, InputReceipts } from "./input-progress.tsx";
 import { createdProject, projectArrival } from "./project-arrival.ts";
 import { KnowledgeOriginal, type MainInput, type WorkProject } from "@lumio/schema";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
-import { X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Square, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { lang, t } from "../i18n.ts";
@@ -33,8 +33,21 @@ export function WhisperBar({
   viewport,
   onChangeGranularity,
   onClearSelection,
-  cue, unified, speech, workReply, onWorkOpen, onWorkDismiss,
-  chatOpen, researching, unread, onArrival, deskName, replyTarget, clearReply, jobTarget, clearJob,
+  cue,
+  unified,
+  speech,
+  workReply,
+  onWorkOpen,
+  onWorkDismiss,
+  chatOpen,
+  researching,
+  unread,
+  onArrival,
+  deskName,
+  replyTarget,
+  clearReply,
+  jobTarget,
+  clearJob,
   autoExpand,
   onCue,
   onClearCue,
@@ -62,11 +75,17 @@ export function WhisperBar({
   unified?: boolean;
   speech?: Utterance;
   workReply?: import("@lumio/schema").WorkReply;
-  onWorkOpen?(id:string, title:string):void;
-  onWorkDismiss?(id:string):void;
+  onWorkOpen?(id: string, title: string): void;
+  onWorkDismiss?(id: string): void;
   chatOpen: boolean;
-  researching?:number;unread:number;onArrival(id:string):void;deskName:string;
-  replyTarget?:ReplyChoice;clearReply():void;jobTarget?:string;clearJob():void;
+  researching?: number;
+  unread: number;
+  onArrival(id: string): void;
+  deskName: string;
+  replyTarget?: ReplyChoice;
+  clearReply(): void;
+  jobTarget?: string;
+  clearJob(): void;
   autoExpand: boolean;
   onCue(text: string): void;
   onClearCue(): void;
@@ -82,26 +101,30 @@ export function WhisperBar({
   onRefresh(): void;
 }) {
   const { client } = session;
-  const locationKey = JSON.stringify([deskId, focus?.id, reference?.id===focus?.id?undefined:reference?.id]);
+  const locationKey = JSON.stringify([deskId, focus?.id, reference?.id === focus?.id ? undefined : reference?.id]);
   const currentLocation = useRef(locationKey);
   currentLocation.current = locationKey;
-  type Pinned={key:string;label:string;focus:MainInput["focus"]};
-  const [store]=useState(()=>drafts());
-  const [saved]=useState(()=>store.read<{text:string;pin?:Pinned}>("discussion.draft"));
-  const [input,setInput]=useState(saved?.text??"");
-  const [pin,setPin]=useState<Pinned|undefined>(saved?.pin);
-  const showing=useRef(chatOpen);
-  showing.current=chatOpen;
-  useEffect(()=>{
-    if(input)store.write("discussion.draft",{text:input,pin});else store.remove("discussion.draft");
-  },[input,pin,store]);
-  useEffect(()=>{
-    if(jobTarget){
-      setInput(value=>t("Regarding run {0}: ",jobTarget)+value);
+  type Pinned = { key: string; label: string; focus: MainInput["focus"] };
+  const [store] = useState(() => drafts());
+  const [saved] = useState(() => store.read<{ text: string; pin?: Pinned }>("discussion.draft"));
+  const [input, setInput] = useState(saved?.text ?? "");
+  const [pin, setPin] = useState<Pinned | undefined>(saved?.pin);
+  const showing = useRef(chatOpen);
+  showing.current = chatOpen;
+
+  useEffect(() => {
+    if (input) store.write("discussion.draft", { text: input, pin });
+    else store.remove("discussion.draft");
+  }, [input, pin, store]);
+
+  useEffect(() => {
+    if (jobTarget) {
+      setInput(value => t("Regarding run {0}: ", jobTarget) + value);
       clearJob();
     }
-  },[jobTarget]);
-  const materials=useMaterials(onCue);
+  }, [jobTarget]);
+
+  const materials = useMaterials(onCue);
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<AbortController | null>(null);
   const mainReq = useRef<Promise<string> | undefined>(undefined);
@@ -119,30 +142,39 @@ export function WhisperBar({
     ));
   }, [client, onConversationReady]);
 
-  const queue=useMainQueue(session,ensureMain);
-  const {pause}=queue;
+  const queue = useMainQueue(session, ensureMain);
+  const { pause } = queue;
   const recovery = useRef<MainChatRecovery | undefined>(undefined);
   const current = { onChatUpdated, onCue, onLiveChange, onDeskPlace, desk: deskId, primary: focus?.id };
   const callbacks = useRef(current);
   callbacks.current = current;
+
   useEffect(() => {
     let disposed = false;
     const connect = () => {
       if (disposed || recovery.current) return;
       void ensureMain().then(conversation => {
         if (disposed || recovery.current) return;
-        recovery.current = new MainChatRecovery(client, conversation, (page, recovered) => {
-          callbacks.current.onChatUpdated();
-          if (!recovered) return;
-          const running = page.latest_turn?.status === "running";
-          if (!running && page.latest_turn?.status !== "done") pause(true);
-          setBusy(running);
-          callbacks.current.onLiveChange(undefined);
-          const last = page.messages.at(-1);
-          const answer = last?.role === "assistant" ? last.content : "";
-          if(!running&&answer&&page.latest_turn){dismissed.current=true;onArrival(page.latest_turn.request_id)}
-          if(!running&&page.latest_turn?.error)callbacks.current.onCue(page.latest_turn.error);
-        }, error => callbacks.current.onCue(errorText(error)));
+        recovery.current = new MainChatRecovery(
+          client,
+          conversation,
+          (page, recovered) => {
+            callbacks.current.onChatUpdated();
+            if (!recovered) return;
+            const running = page.latest_turn?.status === "running";
+            if (!running && page.latest_turn?.status !== "done") pause(true);
+            setBusy(running);
+            callbacks.current.onLiveChange(undefined);
+            const last = page.messages.at(-1);
+            const answer = last?.role === "assistant" ? last.content : "";
+            if (!running && answer && page.latest_turn) {
+              dismissed.current = true;
+              onArrival(page.latest_turn.request_id);
+            }
+            if (!running && page.latest_turn?.error) callbacks.current.onCue(page.latest_turn.error);
+          },
+          error => callbacks.current.onCue(errorText(error)),
+        );
         recovery.current.resume();
       }).catch(() => { /* Retry on reconnect or next send. */ });
     };
@@ -186,52 +218,60 @@ export function WhisperBar({
 
   const bubble = useRef<HTMLDivElement>(null);
   const reply = useRef("");
-  const paired=useRef(false);
-  const [more,setMore]=useState(false);
+  const paired = useRef(false);
+  const [more, setMore] = useState(false);
   const origin = useRef(locationKey);
   const dismissed = useRef(false);
+
   function preview(text: string) {
-    // Bound work during streaming. The full answer is always in the discussion.
-    const body=text.trim().slice(0,2000);
+    const body = text.trim().slice(0, 2000);
     reply.current = paired.current ? quickPreview(body) : body;
-    setMore(paired.current && reply.current!==body);
-    if(!dismissed.current && !showing.current && origin.current===currentLocation.current)onCue(reply.current);
+    setMore(paired.current && reply.current !== body);
+    if (!dismissed.current && !showing.current && origin.current === currentLocation.current) onCue(reply.current);
   }
+
   const isReply = !!cue && cue === reply.current;
   useLayoutEffect(() => {
-    if(chatOpen || origin.current!==locationKey) dismissed.current=true;
+    if (chatOpen || origin.current !== locationKey) dismissed.current = true;
     if (!isReply) return;
     const box = bubble.current;
-    if (chatOpen || origin.current!==locationKey) {
+    if (chatOpen || origin.current !== locationKey) {
       dismissed.current = true;
       onClearCue();
-    } else if (box && !paired.current && autoExpand && origin.current === locationKey && !dismissed.current &&
-        box.scrollHeight > box.clientHeight + 1 && document.visibilityState === "visible" &&
-        !document.activeElement?.closest(".pd-editor-host,[contenteditable=true],[role=dialog]")) {
+    } else if (
+      box &&
+      !paired.current &&
+      autoExpand &&
+      origin.current === locationKey &&
+      !dismissed.current &&
+      box.scrollHeight > box.clientHeight + 1 &&
+      document.visibilityState === "visible" &&
+      !document.activeElement?.closest(".pd-editor-host,[contenteditable=true],[role=dialog]")
+    ) {
       dismissed.current = true;
       onClearCue();
       onExpandChat();
     }
   }, [cue, isReply, chatOpen, autoExpand, locationKey, onClearCue, onExpandChat]);
 
-
-  // A foreground reply stays put while being read. Let the single notification
-  // slot pass to a later Lumio message, never displacing a warning or an edit.
   useEffect(() => {
     if (!speech || chatOpen || busy || !isReply) return;
     const timer = window.setTimeout(onClearCue, 12000);
     return () => window.clearTimeout(timer);
   }, [speech?.id, chatOpen, busy, isReply, cue]);
 
-  const saving=useRef(false);
-  const head=queue.head;
-  useEffect(()=>{
-    if(busy || streamRef.current || queue.paused || !head) return;
-    if(head.status==="running"){recovery.current?.resume();return}
-    if(head.status==="waiting" && head.uploaded.length===head.attachments) void run(head.input);
-  },[busy,head,queue.paused]);
+  const saving = useRef(false);
+  const head = queue.head;
+  useEffect(() => {
+    if (busy || streamRef.current || queue.paused || !head) return;
+    if (head.status === "running") {
+      recovery.current?.resume();
+      return;
+    }
+    if (head.status === "waiting" && head.uploaded.length === head.attachments) void run(head.input);
+  }, [busy, head, queue.paused]);
 
-  function snapshot(){
+  function snapshot() {
     const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
     const supportsScene = session.client.supportsDeskScene?.();
     const selectionText = selection
@@ -248,47 +288,69 @@ export function WhisperBar({
           selection: selectionText,
         })
       : undefined;
-    const scoped=supportsScene ? observeDesk(baseFocus, deskId, deskRevision(), reference) : withReference(baseFocus, reference);
+    const scoped = supportsScene
+      ? observeDesk(baseFocus, deskId, deskRevision(), reference)
+      : withReference(baseFocus, reference);
     return scoped;
   }
-  function currentPin(){return {key:locationKey,label:[deskName,focus?.label].filter(Boolean).join(" · "),focus:snapshot()}}
-  async function send(event:FormEvent) {
+
+  function currentPin() {
+    return { key: locationKey, label: [deskName, focus?.label].filter(Boolean).join(" · "), focus: snapshot() };
+  }
+
+  async function send(event: FormEvent) {
     event.preventDefault();
-    const message=input.trim()?input:(materials.files.length?t("Attachments submitted"):"");
-    if(!message || saving.current) return;
-    if(replyTarget?.route&&materials.files.length){onCue(t("Remove files or send as a new question."));return}
-    if(message.length>50000){onCue(t("Keep this message under 50,001 characters."));return}
-    if(materials.files.some(file=>!file.size||file.size>8388608)){
+    const message = input.trim() ? input : materials.files.length ? t("Attachments submitted") : "";
+    if (!message || saving.current) return;
+    if (replyTarget?.route && materials.files.length) {
+      onCue(t("Remove files or send as a new question."));
+      return;
+    }
+    if (message.length > 50000) {
+      onCue(t("Keep this message under 50,001 characters."));
+      return;
+    }
+    if (materials.files.some(file => !file.size || file.size > 8388608)) {
       onCue(t("Choose a nonempty file up to 8 MB."));
       return;
     }
-    const request_id=newRequestId("chat");
-    const scoped=pin&&pin.key!==locationKey?pin.focus:snapshot();
-    saving.current=true;
+    const request_id = newRequestId("chat");
+    const scoped = pin && pin.key !== locationKey ? pin.focus : snapshot();
+    saving.current = true;
     try {
-      await queue.enqueue({request_id,message,focus:scoped,route:replyTarget?.route,reply_to:replyTarget?.target,sent:new Date().toISOString(),files:materials.files});
-      setInput(current=>current===input?"":current);
-      if(replyTarget)clearReply();
+      await queue.enqueue({
+        request_id,
+        message,
+        focus: scoped,
+        route: replyTarget?.route,
+        reply_to: replyTarget?.target,
+        sent: new Date().toISOString(),
+        files: materials.files,
+      });
+      setInput(current => (current === input ? "" : current));
+      if (replyTarget) clearReply();
       setPin(undefined);
       materials.clear();
     } catch {
       onCue(t("Could not save locally. Your message is still in the input."));
-    } finally {saving.current=false}
+    } finally {
+      saving.current = false;
+    }
   }
 
-  async function run(record:MainInput) {
-    const {message,request_id,conversation,focus:scoped}=record;
-    const sourceDesk=scoped?.scene?.desk??deskId;
-    const sourceLocation=JSON.stringify([sourceDesk,scoped?.primary?.id,scoped?.scene?.right?.id]);
-    const controller=new AbortController();
+  async function run(record: MainInput) {
+    const { message, request_id, conversation, focus: scoped } = record;
+    const sourceDesk = scoped?.scene?.desk ?? deskId;
+    const sourceLocation = JSON.stringify([sourceDesk, scoped?.primary?.id, scoped?.scene?.right?.id]);
+    const controller = new AbortController();
     queue.start(request_id);
     streamRef.current = controller;
     setBusy(true);
     origin.current = sourceLocation;
-    dismissed.current = showing.current || sourceLocation!==currentLocation.current;
-    paired.current=false;
+    dismissed.current = showing.current || sourceLocation !== currentLocation.current;
+    paired.current = false;
     preview("正在思考…");
-    onLiveChange({ input:record, text: "" });
+    onLiveChange({ input: record, text: "" });
     let acc = "";
     let terminal = false;
     let succeeded = false;
@@ -306,7 +368,7 @@ export function WhisperBar({
           conversation,
           message,
           ...(scoped && { focus: scoped }),
-          ...(record.reply_to && {reply_to:record.reply_to}),
+          ...(record.reply_to && { reply_to: record.reply_to }),
           workbench_receipts: true,
           keep_running: true,
         },
@@ -316,52 +378,63 @@ export function WhisperBar({
         if (controller.signal.aborted) break;
         if (ev.type === "model_waiting" && ev.retry) {
           acc = "";
-          onLiveChange({ input:record, text: "" });
+          onLiveChange({ input: record, text: "" });
           preview(t("Retrying model response…"));
         }
-        if (!unified && ev.type==="model_waiting" && ev.parallel) paired.current=true;
+        if (!unified && ev.type === "model_waiting" && ev.parallel) paired.current = true;
         if (ev.type === "result") {
           succeeded = true;
           terminal = true;
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
           if (last) {
-            if(showing.current||dismissed.current||origin.current!==currentLocation.current)onArrival(request_id);
+            if (showing.current || dismissed.current || origin.current !== currentLocation.current) onArrival(request_id);
             const hint = searched && !original ? "本轮有检索记录 · " : "";
             preview(hint + last.content);
-          } else if (!dismissed.current && !showing.current && origin.current===currentLocation.current) onClearCue();
+          } else if (!dismissed.current && !showing.current && origin.current === currentLocation.current) onClearCue();
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
-          if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim()) original = true;
+          if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim())
+            original = true;
           if (ev.turn === ev.tool.turn && ev.tool.name === "topic__manage") topicChanged = true;
           if (ev.turn === ev.tool.turn) project = createdProject(ev.tool) ?? project;
         } else if (ev.type === "token") {
           acc += ev.delta;
-          onLiveChange({ input:record, text: acc });
+          onLiveChange({ input: record, text: acc });
           preview(acc);
         } else if (ev.type === "notice") {
           onRefresh();
         } else if (ev.type === "error") {
           terminal = true;
-          if(origin.current===currentLocation.current&&!showing.current)onCue(ev.error);else onArrival(request_id);
+          if (origin.current === currentLocation.current && !showing.current) onCue(ev.error);
+          else onArrival(request_id);
         } else if (ev.type === "ui") {
           const action = ev.action;
           const receipt = (outcome: "presented" | "deferred" | "stale") =>
-            client.recordPresentation(conversation, {
-              tool: ev.tool, turn: ev.turn, client: newRequestId("display"), outcome,
-            }).catch(() => {});
+            client
+              .recordPresentation(conversation, {
+                tool: ev.tool,
+                turn: ev.turn,
+                client: newRequestId("display"),
+                outcome,
+              })
+              .catch(() => {});
           if (project && action.action === "navigate" && action.target?.id === project.id) {
-            const choice = projectArrival(currentLocation.current !== sourceLocation,
-              document.visibilityState !== "visible" || !document.hasFocus() ||
-              !!document.activeElement?.closest(".pd-editor-host, .pd-title-input, [contenteditable=true], [role=dialog]"));
+            const choice = projectArrival(
+              currentLocation.current !== sourceLocation,
+              document.visibilityState !== "visible" ||
+                !document.hasFocus() ||
+                !!document.activeElement?.closest(".pd-editor-host, .pd-title-input, [contenteditable=true], [role=dialog]"),
+            );
             if (choice !== "open") void receipt(choice);
             else if (!onProjectCreated(project)) void receipt("deferred");
             else void confirmPresentation(project.id, "primary", session.signal, undefined, 2000).then(receipt);
             project = undefined;
             continue;
           }
-          const stale = action.action === "desk_place"
-            ? !placementIsCurrent(sourceDesk, scoped?.primary?.id, placed, callbacks.current, action.desk)
-            : currentLocation.current !== sourceLocation;
+          const stale =
+            action.action === "desk_place"
+              ? !placementIsCurrent(sourceDesk, scoped?.primary?.id, placed, callbacks.current, action.desk)
+              : currentLocation.current !== sourceLocation;
           if (stale) {
             void receipt("stale");
             continue;
@@ -375,14 +448,20 @@ export function WhisperBar({
             void receipt("deferred");
             continue;
           }
-          const target = action.action === "navigate" || action.action === "desk_place" ? action.target
-            : action.action === "show" && action.panel.kind === "refs" ? action.panel.refs[0] : undefined;
-          const paper: PaperRef | undefined = target?.module === "knowledge"
-            ? { kind: "note", id: target.id, title: target.label }
-            : target?.module === "work" && target.id.startsWith("task_")
-              ? { kind: "task", id: target.id, title: target.label }
-              : target?.module === "work" && target.id.startsWith("prj_")
-                ? { kind: "home", id: target.id, title: target.label } : undefined;
+          const target =
+            action.action === "navigate" || action.action === "desk_place"
+              ? action.target
+              : action.action === "show" && action.panel.kind === "refs"
+                ? action.panel.refs[0]
+                : undefined;
+          const paper: PaperRef | undefined =
+            target?.module === "knowledge"
+              ? { kind: "note", id: target.id, title: target.label }
+              : target?.module === "work" && target.id.startsWith("task_")
+                ? { kind: "task", id: target.id, title: target.label }
+                : target?.module === "work" && target.id.startsWith("prj_")
+                  ? { kind: "home", id: target.id, title: target.label }
+                  : undefined;
           if (!paper) {
             void receipt("deferred");
             continue;
@@ -415,148 +494,314 @@ export function WhisperBar({
   return (
     <div ref={wrap} className="pd-whisper-wrap">
       <div className="pd-whisper-context">
-      {speech && !chatOpen && !cue && !busy && (
-        <div role="status" data-speech={speech.id} className="flex w-full items-start gap-2 rounded-xl bg-[var(--pd-back)] px-3 py-2 text-[13px] shadow-[var(--pd-shadow-float)]">
-          <div className="relative min-w-0 flex-1 text-left">
-            <span className="block font-medium">Lumio</span>
-            <div inert className="pd-markdown line-clamp-3 break-words"
-              dangerouslySetInnerHTML={{__html:renderMarkdown(quickPreview(speech.content))}} />
-            <button className="absolute inset-0" aria-label={t("New reply") + " · " + quickPreview(speech.content)}
-              onClick={() => onExpandChat(speechKey(speech))} />
-          </div>
-          {speech.typst && speech.typst !== "pending" && (
-            <button className="btn btn-small" onClick={() => {
-              if (speech.typst && speech.typst !== "pending") openDocument(speech.typst.note);
-            }}>{t("Open document")}</button>
-          )}
-          <button aria-label={lang()==="zh"?"收起新回复":"Dismiss new reply"} onClick={()=>onWorkDismiss?.(speechKey(speech))}><X size={15}/></button>
-        </div>
-      )}
-      {workReply && !busy && !chatOpen && (
-        <div role="status" className="flex w-full items-start gap-2 rounded-xl bg-[var(--pd-back)] px-3 py-2 text-[13px] shadow-[var(--pd-shadow-float)]">
-          <button className="min-w-0 flex-1 text-left" onClick={()=>onWorkOpen?.(workReply.job,workReply.title)}>
-            <span className="block truncate font-medium">{workLabel(workReply,lang()==="zh")} · {workReply.title}</span>
-            <span className="line-clamp-3 break-words">{quickPreview(workReply.summary ?? "")}</span>
-          </button>
-          <button aria-label={lang()==="zh"?"收起任务回报":"Dismiss report"} onClick={()=>onWorkDismiss?.(workReply.job)}><X size={15}/></button>
-        </div>
-      )}
-      {cue && !(chatOpen && isReply) && (
-        <div
-          role="status"
-          className="w-full rounded-[13px] px-3.5 py-2.5 text-[13px] leading-relaxed shadow-[var(--pd-shadow-float)] flex items-start gap-2.5"
-          style={{ background: "rgba(30, 28, 25, 0.91)", color: "#f6f4ef", backdropFilter: "blur(14px)" }}
-        >
-          <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#9ec5f0]" />
-          {isReply ? <div ref={bubble} className="pd-markdown pd-chat-preview min-w-0 flex-1"
-            onClick={event => {
-              const link = (event.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
-              if (!link) return;
-              event.preventDefault();
-              const id = noteLinkTarget(link.dataset);
-              if (id) onPullRef({kind:"note",id}, "助手对话");
-              else onExpandChat();
-            }}
-            dangerouslySetInnerHTML={{__html:renderMarkdown(cue)}} />
-            : <span className="min-w-0 flex-1 break-words">{cue}</span>}
-          {isReply && more && <button type="button" className="shrink-0 text-xs underline" onClick={() => onExpandChat()}>{t("Full reply")}</button>}
-          <button
-            type="button"
-            onClick={() => { if (isReply) dismissed.current = true; onClearCue(); }}
-            className="shrink-0 px-1.5 py-0.5 text-xs text-white/60 hover:text-white"
-          >
-            收起
-          </button>
-        </div>
-      )}
-
-      {selection ? (
-        <div className="w-full rounded-xl border border-[var(--pd-accent)]/35 bg-[var(--pd-paper)]/95 backdrop-blur px-3 py-1.5 shadow-sm flex items-center justify-between gap-2 text-[12px]">
-          <div className="min-w-0 flex-1 truncate text-[var(--pd-ink-2)]">
-            <span className="font-semibold text-[var(--pd-accent)] mr-1.5">已划线</span>
-            <span>「{activeSelectionText(selection).slice(0, 56)}{activeSelectionText(selection).length > 56 ? "…" : ""}」</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {(["raw", "sentence", "paragraph"] as const).map(g => (
+        {speech && !chatOpen && !cue && !busy && (
+          <div role="status" data-speech={speech.id} className="pd-whisper-card is-accent flex items-start gap-2.5">
+            <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--pd-accent)]" />
+            <div className="relative min-w-0 flex-1 text-left">
+              <span className="block text-[11.5px] font-semibold text-[var(--pd-accent)] mb-0.5">Lumio</span>
+              <div
+                inert
+                className="pd-markdown pd-chat-preview line-clamp-3 break-words"
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(quickPreview(speech.content)) }}
+              />
               <button
-                key={g}
                 type="button"
-                onClick={() => onChangeGranularity?.(g)}
-                className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
-                  selection.granularity === g
-                    ? "bg-[var(--pd-ink)] text-[var(--pd-paper)] font-medium"
-                    : "text-[var(--pd-ink-3)] hover:bg-[var(--pd-back)] hover:text-[var(--pd-ink)]"
-                }`}
+                className="absolute inset-0"
+                aria-label={t("New reply") + " · " + quickPreview(speech.content)}
+                onClick={() => onExpandChat(speechKey(speech))}
+              />
+            </div>
+            {speech.typst && speech.typst !== "pending" && (
+              <button
+                type="button"
+                className="pd-btn pd-btn-primary pd-btn-sm shrink-0"
+                onClick={() => {
+                  if (speech.typst && speech.typst !== "pending") openDocument(speech.typst.note);
+                }}
               >
-                {g === "raw" ? "词" : g === "sentence" ? "句" : "段"}
+                {t("Open document")}
               </button>
-            ))}
+            )}
             <button
               type="button"
-              onClick={onClearSelection}
-              aria-label="清除划线"
-              className="ml-0.5 rounded p-0.5 text-[var(--pd-ink-3)] hover:text-[var(--pd-ink)]"
+              className="pd-icon-btn !w-7 !h-7 shrink-0"
+              aria-label={lang() === "zh" ? "收起新回复" : "Dismiss new reply"}
+              onClick={() => onWorkDismiss?.(speechKey(speech))}
             >
-              <X className="h-3.5 w-3.5" />
+              <X size={14} strokeWidth={1.6} />
             </button>
           </div>
-        </div>
-      ) : viewport ? (
-        <div className="pd-whisper-viewport max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/78 backdrop-blur px-3 py-0.5 text-[11px] text-[var(--pd-ink-3)] truncate">
-          视口感知 · 《{viewport.docTitle}》{viewport.excerpt.slice(0, 40)}{viewport.excerpt.length > 40 ? "…" : ""}
-        </div>
-      ) : null}
+        )}
 
-      <ReadingShelf session={session} desk={deskId} compact revision={busy} follow={job => setInput(text => "对后台精读 " + job + " 补充问题，请另做一次关联精读。" + text)} open={id=>onPullRef({kind:"note",id},"后台精读")}/>
-      {!!queue.legacy.length && <button type="button" onClick={()=>void queue.restore()}>{t("Resume previous drafts")} · {queue.legacy.length}</button>}
-      {!!(queue.queued.length || queue.unsent.length || queue.issue || (queue.paused && head)) && (
-        <div role="status" className="max-w-full bg-[var(--pd-paper)] rounded-lg text-xs px-3 py-1 flex items-center gap-2">
-          {!!queue.unsent.length && <span>{t("On device")} · {queue.unsent.length}</span>}
-          {!!queue.queued.length && <details className="min-w-0 flex-1">
-            <summary className="truncate cursor-pointer">{t("Saved, awaiting reply")} · {queue.queued.length} · {queue.queued[0]!.input.message}</summary>
-            <ol className="max-h-44 overflow-y-auto">
-              {queue.queued.map(item=><li key={item.request_id} className="flex gap-2 py-1">
-                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">#{item.seq} · {item.input.message}</span>
-                {!!item.attachments && <span>{item.uploaded.length}/{item.attachments}</span>}
-                <button type="button" onClick={()=>void queue.withdraw(item)}>{t("Withdraw")}</button>
-              </li>)}
-            </ol>
-          </details>}
-          {head && head.uploaded.length<head.attachments && <span>{t("Attachments")} {head.uploaded.length}/{head.attachments}</span>}
-          {queue.issue && <span className="truncate" title={queue.issue}>{queue.issue}</span>}
-          {(queue.issue || queue.paused) && <button type="button" className="shrink-0" onClick={queue.retry}>{t("Resume sending")}</button>}
-          {queue.queued.length>0 && <button type="button" className="shrink-0" onClick={()=>void queue.withdraw(queue.queued.at(-1)!)}>{t("Withdraw last")}</button>}
-        </div>
-      )}
-      <InputReceipts session={session} revision={materials.revision} busy={busy} open={id=>onPullRef({kind:id.startsWith("task_")?"task":"note",id},t("Recent inputs"))} chat={onExpandChat} notify={onCue}/>
-      {materials.chips}
-      {!!materials.files.length&&<span className="rounded-lg bg-[var(--pd-paper)] p-1 text-xs">{t("The assistant can read attached text, PDFs and images.")}</span>}
-      {replyTarget&&<div className="pd-disc-target">
-        <span>{replyTarget.route?.kind==="fast"?t("Steer fast reply"):replyTarget.route?.kind==="research"?t("Steer research"):replyTarget.route?t("Wait for result"):t("Replying to")} · {replyTarget.label.slice(0,70)}</span>
-        <button type="button" aria-label={t("Clear reply target")} onClick={clearReply}>×</button>
-      </div>}
-      {pin&&pin.key!==locationKey&&<div className="pd-disc-target">
-        <span>{t("Send with")} · {pin.label}</span>
-        <button type="button" onClick={()=>setPin(currentPin())}>{t("Use current page")}</button>
-      </div>}
+        {workReply && !busy && !chatOpen && (
+          <div role="status" className="pd-whisper-card flex items-start gap-2.5">
+            <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--pd-sage)]" />
+            <button
+              type="button"
+              className="min-w-0 flex-1 text-left space-y-0.5"
+              onClick={() => onWorkOpen?.(workReply.job, workReply.title)}
+            >
+              <span className="block truncate text-[12px] font-semibold text-[var(--pd-ink)]">
+                {workLabel(workReply, lang() === "zh")} · {workReply.title}
+              </span>
+              <span className="block line-clamp-2 break-words text-[12.5px] text-[var(--pd-ink-2)]">
+                {quickPreview(workReply.summary ?? "")}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="pd-icon-btn !w-7 !h-7 shrink-0"
+              aria-label={lang() === "zh" ? "收起任务回报" : "Dismiss report"}
+              onClick={() => onWorkDismiss?.(workReply.job)}
+            >
+              <X size={14} strokeWidth={1.6} />
+            </button>
+          </div>
+        )}
+
+        {cue && !(chatOpen && isReply) && (
+          <div
+            role="status"
+            className={`pd-whisper-card flex items-start gap-2.5 ${isReply ? "is-accent" : ""}`}
+          >
+            <span
+              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${busy ? "animate-pulse" : ""}`}
+              style={{ background: isReply ? "var(--pd-accent)" : "var(--pd-ink-3)" }}
+            />
+            {isReply ? (
+              <div
+                ref={bubble}
+                className="pd-markdown pd-chat-preview min-w-0 flex-1"
+                onClick={event => {
+                  const link = (event.target as Element).closest<HTMLElement>("[data-note],[data-resource]");
+                  if (!link) return;
+                  event.preventDefault();
+                  const id = noteLinkTarget(link.dataset);
+                  if (id) onPullRef({ kind: "note", id }, "助手对话");
+                  else onExpandChat();
+                }}
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(cue) }}
+              />
+            ) : (
+              <span className="min-w-0 flex-1 break-words text-[13px] text-[var(--pd-ink)]">{cue}</span>
+            )}
+            {isReply && more && (
+              <button type="button" className="pd-link-btn shrink-0 mt-0.5" onClick={() => onExpandChat()}>
+                {t("Full reply")}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={t("Close")}
+              onClick={() => {
+                if (isReply) dismissed.current = true;
+                onClearCue();
+              }}
+              className="pd-icon-btn !w-7 !h-7 shrink-0 -mr-1 -mt-0.5"
+            >
+              <X size={14} strokeWidth={1.6} />
+            </button>
+          </div>
+        )}
+
+        {selection ? (
+          <div className="pd-whisper-card is-accent !py-1.5 !px-3 flex items-center justify-between gap-2 text-[12px]">
+            <div className="min-w-0 flex-1 truncate text-[var(--pd-ink-2)]">
+              <span className="font-semibold text-[var(--pd-accent)] mr-1.5">已选</span>
+              <span>
+                「{activeSelectionText(selection).slice(0, 56)}
+                {activeSelectionText(selection).length > 56 ? "…" : ""}」
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <div className="pd-seg !p-0.5">
+                {(["raw", "sentence", "paragraph"] as const).map(g => (
+                  <button
+                    key={g}
+                    type="button"
+                    aria-pressed={selection.granularity === g}
+                    onClick={() => onChangeGranularity?.(g)}
+                    className="pd-seg-btn !h-5 !px-2 !text-[11px]"
+                  >
+                    {g === "raw" ? "词" : g === "sentence" ? "句" : "段"}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={onClearSelection}
+                aria-label="清除划线"
+                className="pd-icon-btn !w-6 !h-6"
+              >
+                <X size={13} strokeWidth={1.6} />
+              </button>
+            </div>
+          </div>
+        ) : viewport ? (
+          <div className="pd-whisper-viewport flex items-center gap-1.5 max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/88 backdrop-blur-md px-3 py-1 text-[11.5px] text-[var(--pd-ink-3)] shadow-[var(--pd-shadow-subtle)]">
+            <span className="shrink-0">正在阅读</span>
+            {viewport.docTitle && viewport.docTitle !== focus?.label && (
+              <span className="max-w-[40%] truncate text-[var(--pd-ink-2)]">·《{viewport.docTitle}》</span>
+            )}
+            <span className="truncate text-[var(--pd-ink-2)]">
+              {(viewport.docTitle && viewport.excerpt.startsWith(viewport.docTitle)
+                ? viewport.excerpt.slice(viewport.docTitle.length).replace(/^[\s·—:：-]+/, "")
+                : viewport.excerpt) || viewport.excerpt}
+            </span>
+          </div>
+        ) : null}
+
+        <ReadingShelf
+          session={session}
+          desk={deskId}
+          compact
+          revision={busy}
+          follow={job => setInput(text => "对后台精读 " + job + " 补充问题，请另做一次关联精读。" + text)}
+          open={id => onPullRef({ kind: "note", id }, "后台精读")}
+        />
+
+        {!!queue.legacy.length && (
+          <button type="button" className="pd-btn pd-btn-sm rounded-full shadow-[var(--pd-shadow-subtle)]" onClick={() => void queue.restore()}>
+            {t("Resume previous drafts")} · {queue.legacy.length}
+          </button>
+        )}
+
+        {!!(queue.queued.length || queue.unsent.length || queue.issue || (queue.paused && head)) && (
+          <div role="status" className="pd-whisper-card !py-2 !px-3 text-[12px] flex items-center gap-2.5">
+            {!!queue.unsent.length && <span className="pd-tag">{t("On device")} · {queue.unsent.length}</span>}
+            {!!queue.queued.length && (
+              <details className="min-w-0 flex-1">
+                <summary className="truncate cursor-pointer font-medium text-[var(--pd-ink-2)]">
+                  {t("Saved, awaiting reply")} · {queue.queued.length} · {queue.queued[0]!.input.message}
+                </summary>
+                <ol className="mt-2 max-h-44 overflow-y-auto divide-y divide-[var(--pd-edge)]">
+                  {queue.queued.map(item => (
+                    <li key={item.request_id} className="flex items-start gap-2 py-1.5">
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--pd-ink)]">
+                        <span className="pd-mono text-[var(--pd-ink-3)] mr-1">#{item.seq}</span>
+                        {item.input.message}
+                      </span>
+                      {!!item.attachments && (
+                        <span className="pd-mono text-[11px] text-[var(--pd-ink-3)]">
+                          {item.uploaded.length}/{item.attachments}
+                        </span>
+                      )}
+                      <button type="button" className="pd-link-btn shrink-0" onClick={() => void queue.withdraw(item)}>
+                        {t("Withdraw")}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
+            {head && head.uploaded.length < head.attachments && (
+              <span className="pd-mono text-[11.5px] text-[var(--pd-ink-3)]">
+                {t("Attachments")} {head.uploaded.length}/{head.attachments}
+              </span>
+            )}
+            {queue.issue && (
+              <span className="truncate text-[var(--pd-crimson)]" title={queue.issue}>
+                {queue.issue}
+              </span>
+            )}
+            {(queue.issue || queue.paused) && (
+              <button type="button" className="pd-link-btn shrink-0" onClick={queue.retry}>
+                {t("Resume sending")}
+              </button>
+            )}
+            {queue.queued.length > 0 && (
+              <button
+                type="button"
+                className="pd-link-btn !text-[var(--pd-ink-3)] hover:!text-[var(--pd-crimson)] shrink-0"
+                onClick={() => void queue.withdraw(queue.queued.at(-1)!)}
+              >
+                {t("Withdraw last")}
+              </button>
+            )}
+          </div>
+        )}
+
+        <InputReceipts
+          session={session}
+          revision={materials.revision}
+          busy={busy}
+          open={id => onPullRef({ kind: id.startsWith("task_") ? "task" : "note", id }, t("Recent inputs"))}
+          chat={onExpandChat}
+          notify={onCue}
+        />
+
+        {materials.chips}
+
+        {!!materials.files.length && (
+          <span className="rounded-full bg-[var(--pd-paper)]/90 border border-[var(--pd-edge)] px-3 py-1 text-[11.5px] text-[var(--pd-ink-3)]">
+            {t("The assistant can read attached text, PDFs and images.")}
+          </span>
+        )}
+
+        {replyTarget && (
+          <div className="pd-disc-target">
+            <span>
+              {replyTarget.route?.kind === "fast"
+                ? t("Steer fast reply")
+                : replyTarget.route?.kind === "research"
+                  ? t("Steer research")
+                  : replyTarget.route
+                    ? t("Wait for result")
+                    : t("Replying to")}{" "}
+              · {replyTarget.label.slice(0, 70)}
+            </span>
+            <button type="button" aria-label={t("Clear reply target")} onClick={clearReply}>
+              <X size={13} strokeWidth={1.6} />
+            </button>
+          </div>
+        )}
+
+        {pin && pin.key !== locationKey && (
+          <div className="pd-disc-target">
+            <span>
+              {t("Send with")} · {pin.label}
+            </span>
+            <button type="button" onClick={() => setPin(currentPin())}>
+              {t("Use current page")}
+            </button>
+          </div>
+        )}
       </div>
-      <form onSubmit={e => void send(e)} className="pd-whisper-pill"
-        onDragOver={e=>e.preventDefault()} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();if(client.supportsSharedInput?.())materials.attach(e.dataTransfer.files)}}}
-        onPaste={e=>{if(client.supportsSharedInput?.()&&e.clipboardData.files.length)materials.attach(e.clipboardData.files)}}>
-        {client.supportsSharedInput?.()&&materials.button}
+
+      {/* Unified Centered Composer Pill */}
+      <form
+        onSubmit={e => void send(e)}
+        className="pd-whisper-pill"
+        onDragOver={e => e.preventDefault()}
+        onDrop={e => {
+          if (e.dataTransfer.files.length) {
+            e.preventDefault();
+            if (client.supportsSharedInput?.()) materials.attach(e.dataTransfer.files);
+          }
+        }}
+        onPaste={e => {
+          if (client.supportsSharedInput?.() && e.clipboardData.files.length) materials.attach(e.clipboardData.files);
+        }}
+      >
+        {client.supportsSharedInput?.() && materials.button}
         <input
           value={input}
           onChange={e => {
-            const text=e.target.value;
-            if(!text)setPin(undefined);else if(!input||!pin)setPin(currentPin());
-            setInput(text)
+            const text = e.target.value;
+            if (!text) setPin(undefined);
+            else if (!input || !pin) setPin(currentPin());
+            setInput(text);
           }}
-          placeholder={busy ? "继续输入，回车排到下一轮…" :
-            selection
-              ? "对着这段划线直接开口或输入想法…"
-              : focus?.label
-                ? `对着《${focus.label}》开口…`
-                : "像面对面一样对助手说一句…"
+          placeholder={
+            busy
+              ? "继续输入，回车排队…"
+              : selection
+                ? "针对所选段落提问或记录…"
+                : viewport
+                  ? "围绕当前内容提问或记录…"
+                  : focus?.label
+                    ? `围绕《${focus.label}》提问或记录…`
+                    : "提问、记录或下达指令…"
           }
           className="pd-whisper-input"
         />
@@ -567,27 +812,38 @@ export function WhisperBar({
             void ensureMain().catch(() => {});
             onExpandChat();
           }}
-          className="pd-whisper-disc-btn shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] transition-colors"
+          className="pd-whisper-disc-btn"
         >
-          {researching ? <span className="pd-whisper-studying">{t("Studying")} {researching} · </span> : null}
-          {t("Discussion")} {unread>0?<b className="pd-disc-count">{unread}</b>:"↗"}
+          {researching ? (
+            <span className="pd-whisper-studying text-[var(--pd-accent)]">
+              {t("Studying")} {researching} ·
+            </span>
+          ) : null}
+          <span>{t("Discussion")}</span>
+          {unread > 0 ? <b className="pd-disc-count">{unread}</b> : <ArrowUpRight size={13} strokeWidth={1.6} />}
         </button>
-        {busy && (!!input.trim() || !!materials.files.length) && <button type="submit" className="text-xs shrink-0">排队</button>}
+        {busy && (!!input.trim() || !!materials.files.length) && (
+          <button type="submit" className="pd-btn pd-btn-sm rounded-full shrink-0">
+            排队
+          </button>
+        )}
         {busy ? (
           <button
             type="button"
-            onClick={() => recovery.current ? void recovery.current.stop() : streamRef.current?.abort()}
-            className="shrink-0 rounded-full bg-[var(--pd-crimson)] px-3.5 py-1.5 text-xs font-medium text-white"
+            onClick={() => (recovery.current ? void recovery.current.stop() : streamRef.current?.abort())}
+            className="pd-whisper-stop"
           >
-            {t("Stop")}
+            <Square size={11} strokeWidth={2} fill="currentColor" />
+            <span>{t("Stop")}</span>
           </button>
         ) : (
           <button
             type="submit"
-            disabled={!input.trim()&&!materials.files.length}
-            className="shrink-0 rounded-full bg-[var(--pd-ink)] px-3.5 py-1.5 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-40 transition-opacity"
+            disabled={!input.trim() && !materials.files.length}
+            className="pd-whisper-send"
           >
-            开口
+            <ArrowUp size={14} strokeWidth={2} />
+            <span>开口</span>
           </button>
         )}
       </form>
