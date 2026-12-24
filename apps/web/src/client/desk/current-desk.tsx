@@ -4,7 +4,7 @@ import type { DeskModel } from "./state.ts";
 
 // Keep the mark stable across renames and reordering. The name carries the meaning.
 export function deskColor(id: string) {
-  if (id === "free") return "var(--pd-ink-3)";
+  if (id === "free") return "var(--pd-ink-4)";
   let hash = 0;
   for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   // A golden-angle step separates even consecutive IDs.
@@ -40,7 +40,13 @@ export function CurrentDesk({
       className="pd-current-desk pd-current-desk-btn"
     >
       {label}
-      {showMenuHint && <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-[var(--pd-ink-3)] transition-transform ${expanded ? "rotate-180" : ""}`} />}
+      {showMenuHint && (
+        <ChevronDown
+          size={14}
+          strokeWidth={1.6}
+          className={`shrink-0 text-[var(--pd-ink-3)] transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
+        />
+      )}
     </button>
   );
 }

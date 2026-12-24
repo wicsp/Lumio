@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ArrowRight, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { artifactPresentation } from "../artifact-row.ts";
 import { answerCommand, newRequestId } from "../commands.ts";
@@ -36,7 +37,7 @@ function ApprovalSheetBody({
       await session.client.acceptProposal(decision.item.id);
       onRefresh();
       onClose();
-      onSpeak("✓ 已批准该提议。");
+      onSpeak("已批准该提议。");
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -69,7 +70,7 @@ function ApprovalSheetBody({
       await session.client.workCommand(answerCommand(detail.task, detail.task.next_target?.target, reply.trim()));
       onRefresh();
       onClose();
-      onSpeak("✓ 已回复并继续执行。");
+      onSpeak("已回复并继续执行。");
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -95,62 +96,56 @@ function ApprovalSheetBody({
 
   return (
     <div className="pd-pane-content">
-      <div className="pd-paper-actions">
-        <button
-          type="button"
-          onClick={() => setFlipped(v => !v)}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
-        >
-          {flipped ? "翻回人话意图" : "翻面看技术详情"}
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
-        >
-          暂缓收走 ×
-        </button>
+      <div className="pd-sheet-bar pd-paper-actions">
+        <div className="pd-sheet-meta">
+          <span className="pd-tag is-crimson">待你决定</span>
+        </div>
+        <div className="pd-sheet-actions">
+          <button
+            type="button"
+            onClick={() => setFlipped(v => !v)}
+            className={`pd-sheet-action ${flipped ? "is-active" : ""}`}
+          >
+            {flipped ? "正面" : "技术详情"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Close")}
+            className="pd-sheet-action"
+          >
+            <X size={14} strokeWidth={1.6} />
+          </button>
+        </div>
       </div>
 
       {!flipped ? (
         <div className="pd-front space-y-5">
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--pd-ink-3)]">
-            <span className="rounded px-1.5 py-0.5 font-semibold text-[11px] bg-[var(--pd-crimson-soft)] text-[var(--pd-crimson)]">
-              L2 待你拍板 · 人话意图卡
-            </span>
-          </div>
-
-          <h1 className="pd-serif text-[21px] font-bold leading-snug text-[var(--pd-ink)]">
-            {title}
-          </h1>
+          <h1 className="pd-sheet-title">{title}</h1>
 
           <div
             className="pd-markdown text-[14.5px]"
             dangerouslySetInnerHTML={{ __html: renderMarkdown(summary) }}
           />
 
-          {error && (
-            <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
-              {error}
-            </p>
-          )}
+          {error && <p role="alert" className="pd-alert">{error}</p>}
 
           <textarea
             rows={3}
             value={reply}
             onChange={e => setReply(e.target.value)}
-            placeholder={decision.type === "round" ? "输入你的回答或验收意见…" : "可选：补充一句理由或意见…"}
-            className="w-full rounded-xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-3 text-[13.5px] focus:outline-none"
+            placeholder={decision.type === "round" ? "输入你的回答或验收意见…" : "可选：补充理由或意见…"}
+            className="pd-textarea"
           />
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {decision.type === "proposal" && (
               <>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void acceptProposal()}
-                  className="rounded-lg bg-[var(--pd-ink)] px-4 py-2 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-45"
+                  className="pd-btn pd-btn-primary"
                 >
                   批准执行
                 </button>
@@ -158,7 +153,7 @@ function ApprovalSheetBody({
                   type="button"
                   disabled={busy}
                   onClick={() => void rejectProposal()}
-                  className="rounded-lg border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] px-3.5 py-2 text-xs text-[var(--pd-crimson)] disabled:opacity-45"
+                  className="pd-btn pd-btn-danger"
                 >
                   拒绝
                 </button>
@@ -169,24 +164,20 @@ function ApprovalSheetBody({
                 type="button"
                 disabled={busy || !reply.trim()}
                 onClick={() => void answerRound()}
-                className="rounded-lg bg-[var(--pd-ink)] px-4 py-2 text-xs font-medium text-[var(--pd-paper)] disabled:opacity-45"
+                className="pd-btn pd-btn-primary"
               >
                 发送回复并继续
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-[var(--pd-edge)] px-3.5 py-2 text-xs text-[var(--pd-ink-2)]"
-            >
-              先等等
+            <button type="button" onClick={onClose} className="pd-btn pd-btn-ghost">
+              稍后处理
             </button>
           </div>
         </div>
       ) : (
-        <div className="pd-back space-y-3">
-          <div className="text-[11.5px] text-[var(--pd-ink-3)]">纸张背面 · 原始技术参数</div>
-          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3.5 pd-mono text-xs whitespace-pre-wrap overflow-x-auto leading-relaxed">
+        <div className="pd-back space-y-4">
+          <div className="text-[11.5px] font-medium text-[var(--pd-ink-3)]">纸张背面 · 原始技术参数</div>
+          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-surface-2)] p-4 pd-mono text-[12px] whitespace-pre-wrap overflow-x-auto leading-relaxed">
             {JSON.stringify(decision.item, null, 2)}
           </pre>
         </div>
@@ -243,73 +234,71 @@ function JobSheetBody({
 
   return (
     <div className="pd-pane-content">
-      <div className="pd-paper-actions">
-        {isLive && (
+      <div className="pd-sheet-bar pd-paper-actions">
+        <div className="pd-sheet-meta">
+          <span className={`pd-tag ${isLive ? "is-sage" : job?.status === "failed" ? "is-crimson" : ""}`}>
+            {isLive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse" />}
+            执行记录 · {job?.status ?? "加载中"}
+          </span>
+          {engineLabel && <span className="pd-mono text-[11.5px]">{engineLabel}</span>}
+          {job?.spec.created && <span className="pd-mono text-[11.5px]">{ago(job.spec.created)}</span>}
+        </div>
+        <div className="pd-sheet-actions">
+          {isLive && (
+            <button
+              type="button"
+              disabled={stopping}
+              onClick={() => void stopJob()}
+              className="pd-sheet-action is-crimson"
+            >
+              {stopping ? "停止中…" : "停止运行"}
+            </button>
+          )}
           <button
             type="button"
-            disabled={stopping}
-            onClick={() => void stopJob()}
-            className="rounded-md px-2 py-1 text-[11.5px] font-medium bg-[var(--pd-crimson-soft)] text-[var(--pd-crimson)] disabled:opacity-45"
+            onClick={() => setFlipped(v => !v)}
+            className={`pd-sheet-action ${flipped ? "is-active" : ""}`}
           >
-            {stopping ? "停止中…" : "停止运行"}
+            {flipped ? "正面" : "原始数据"}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setFlipped(v => !v)}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
-        >
-          {flipped ? "正面" : "翻面看原始数据"}
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md px-2 py-1 text-[11.5px] text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
-        >
-          收走 ×
-        </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Close")}
+            className="pd-sheet-action"
+          >
+            <X size={14} strokeWidth={1.6} />
+          </button>
+        </div>
       </div>
 
       {!flipped ? (
         <div className="pd-front space-y-5">
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--pd-ink-3)]">
-            <span className="rounded px-1.5 py-0.5 font-semibold text-[11px] bg-[var(--pd-sage-soft)] text-[var(--pd-sage)]">
-              执行产物纸 · {job?.status ?? "加载中"}
-            </span>
-            {engineLabel && <span className="pd-mono text-[11px]">{engineLabel}</span>}
-            {job?.spec.created && <span>{ago(job.spec.created)}</span>}
-          </div>
-
-          <h1 className="pd-serif text-[21px] font-bold leading-snug text-[var(--pd-ink)]">
+          <h1 className="pd-sheet-title">
             {title || job?.spec.source?.task || job?.spec.id || jobId}
           </h1>
 
           {job?.spec.source?.task && (
-            <button
-              type="button"
-              onClick={() => onPullRef({ kind: "task", id: job.spec.source!.task! }, "执行产物")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-2.5 py-1 text-xs text-[var(--pd-accent)] hover:border-[var(--pd-edge-strong)]"
-            >
-              查看所属任务 →
-            </button>
+            <div>
+              <button
+                type="button"
+                onClick={() => onPullRef({ kind: "task", id: job.spec.source!.task! }, "执行记录")}
+                className="pd-link-btn"
+              >
+                <span>查看所属任务</span>
+                <ArrowRight size={13} strokeWidth={1.6} />
+              </button>
+            </div>
           )}
 
-          {detail.loading && !job && <p className="text-xs text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
-          {detail.error !== undefined && (
-            <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
-              {errorText(detail.error)}
-            </p>
-          )}
-          {error && (
-            <p role="alert" className="rounded-lg bg-[var(--pd-crimson-soft)] px-3 py-2 text-xs text-[var(--pd-crimson)]">
-              {error}
-            </p>
-          )}
+          {detail.loading && !job && <p className="text-[13px] text-[var(--pd-ink-3)]">{t("Loading…")}</p>}
+          {detail.error !== undefined && <p role="alert" className="pd-alert">{errorText(detail.error)}</p>}
+          {error && <p role="alert" className="pd-alert">{error}</p>}
 
           {job?.result?.question && (
-            <div className="rounded-xl border border-[var(--pd-crimson)]/30 bg-[var(--pd-approval)] p-4 space-y-1.5">
-              <div className="text-[11px] font-semibold text-[var(--pd-crimson)]">Agent 正在等待你答复</div>
-              <div className="pd-markdown text-[14px]" dangerouslySetInnerHTML={{ __html: renderMarkdown(job.result.question) }} />
+            <div className="pd-callout is-crimson space-y-1.5">
+              <div className="text-[11.5px] font-semibold text-[var(--pd-crimson)]">Agent 等待你的答复</div>
+              <div className="pd-markdown text-[14px] text-[var(--pd-ink)]" dangerouslySetInnerHTML={{ __html: renderMarkdown(job.result.question) }} />
             </div>
           )}
 
@@ -320,7 +309,7 @@ function JobSheetBody({
                 const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
                 if (!targetNote) return;
                 event.preventDefault();
-                onPullRef({ kind: "note", id: targetNote }, title ?? "执行产物");
+                onPullRef({ kind: "note", id: targetNote }, title ?? "执行记录");
               }}
               dangerouslySetInnerHTML={{ __html: renderMarkdown(job.result.report) }}
             />
@@ -331,33 +320,30 @@ function JobSheetBody({
           )}
 
           {artifacts.data && artifacts.data.length > 0 && (
-            <div className="pt-4 border-t border-dashed border-[var(--pd-edge)] space-y-2">
-              <div className="text-[11px] font-semibold tracking-wider text-[var(--pd-ink-3)]">
-                产出文件（{artifacts.data.length}）
+            <section className="pt-5 border-t border-[var(--pd-edge)] space-y-2">
+              <div className="pd-section-label">
+                产出文件 <span className="pd-mono font-normal text-[var(--pd-ink-4)] ml-1">{artifacts.data.length}</span>
               </div>
-              <div className="space-y-1.5">
+              <div className="divide-y divide-[var(--pd-edge)]">
                 {artifacts.data.map(file => {
                   const pres = artifactPresentation(file);
                   return (
-                    <div
-                      key={file.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--pd-edge)] bg-[var(--pd-paper)] px-3 py-2 text-xs"
-                    >
+                    <div key={file.id} className="flex items-center justify-between gap-3 py-2.5 text-[13px]">
                       <span className="truncate font-medium text-[var(--pd-ink)]">{pres.label || pres.filename}</span>
-                      <span className="shrink-0 pd-mono text-[11px] text-[var(--pd-ink-3)]">
+                      <span className="shrink-0 pd-mono text-[11.5px] text-[var(--pd-ink-3)]">
                         {Math.max(1, Math.round(file.size / 1024))} KB
                       </span>
                     </div>
                   );
                 })}
               </div>
-            </div>
+            </section>
           )}
         </div>
       ) : (
-        <div className="pd-back space-y-3">
-          <div className="text-[11.5px] text-[var(--pd-ink-3)]">纸张背面 · 原始执行记录</div>
-          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-3.5 pd-mono text-xs whitespace-pre-wrap overflow-x-auto leading-relaxed">
+        <div className="pd-back space-y-4">
+          <div className="text-[11.5px] font-medium text-[var(--pd-ink-3)]">纸张背面 · 原始执行记录</div>
+          <pre className="rounded-xl border border-[var(--pd-edge)] bg-[var(--pd-surface-2)] p-4 pd-mono text-[12px] whitespace-pre-wrap overflow-x-auto leading-relaxed">
             {JSON.stringify(job ?? { id: jobId }, null, 2)}
           </pre>
         </div>

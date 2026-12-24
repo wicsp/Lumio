@@ -2,7 +2,7 @@ import { TopicFilesPanel } from "./topic-files-panel.tsx";
 import { useResource } from "./resources.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { ArrowUpRight, FileText, Plus, RefreshCw, Sparkles, X } from "lucide-react";
 import type { DeskTopic, Job, TopicCommand, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand } from "../commands.ts";
@@ -12,8 +12,6 @@ import { t } from "../i18n.ts";
 import type { PaperRef } from "./state.ts";
 
 type Change = (action: TopicCommand["action"]) => Promise<void>;
-const link = "text-[12px] text-[var(--pd-accent)] hover:underline disabled:opacity-50";
-const field = "w-full rounded-lg bg-transparent border border-[var(--pd-edge-strong)] px-3 py-2 text-[13px]";
 
 export function ArchivedTopics({ topics, change }: { topics: DeskTopic[]; change: Change }) {
   const [busy, setBusy] = useState(false);
@@ -21,19 +19,32 @@ export function ArchivedTopics({ topics, change }: { topics: DeskTopic[]; change
   const archived = topics.filter(topic => topic.archived);
   if (!archived.length) return null;
   return (
-    <details className="mt-6">
-      <summary className="cursor-pointer">{t("Archived topics")} · {archived.length}</summary>
-      {archived.map(topic => (
-        <button key={topic.id} className="pd-sum-item" disabled={busy} onClick={() => {
-          setBusy(true);
-          setError("");
-          void change({ op: "archive", id: topic.id, archived: false })
-            .catch(err => setError(errorText(err))).finally(() => setBusy(false));
-        }}>
-          {t("Restore topic")} · {topic.title}
-        </button>
-      ))}
-      {error && <p role="alert">{error}</p>}
+    <details className="pd-disclosure mt-6">
+      <summary>
+        {t("Archived topics")}
+        <span className="pd-mono text-[11px] text-[var(--pd-ink-4)] ml-1">{archived.length}</span>
+      </summary>
+      <div className="pd-disclosure-body space-y-0.5">
+        {archived.map(topic => (
+          <button
+            key={topic.id}
+            type="button"
+            className="pd-sum-item"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError("");
+              void change({ op: "archive", id: topic.id, archived: false })
+                .catch(err => setError(errorText(err)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            <span className="truncate font-medium">{topic.title}</span>
+            <span className="shrink-0 text-[11.5px] text-[var(--pd-accent)]">{t("Restore topic")}</span>
+          </button>
+        ))}
+        {error && <p role="alert" className="pd-alert">{error}</p>}
+      </div>
     </details>
   );
 }
@@ -64,19 +75,21 @@ export function TopicDialog({
   const [options, setOptions] = useState<PaperRef[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+
   useEffect(() => {
     let live = true;
     const timer = setTimeout(
       () =>
         void session.client
           .search(query, { limit: 10 })
-          .then((result) => {
+          .then(result => {
             if (live)
               setOptions(
-                result.hits.flatMap((h) =>
+                result.hits.flatMap(h =>
                   h.note.id ? [{ kind: "note" as const, id: h.note.id, title: h.note.title }] : [],
                 ),
               );
@@ -89,101 +102,116 @@ export function TopicDialog({
       clearTimeout(timer);
     };
   }, [session, query]);
+
   const choices = [
-    ...new Map([...(current?.kind === "note" ? [current] : []), ...options].map((o) => [o.id, o])).values(),
-  ].filter((p) => /^(idea|src|pap|exp|post)_/.test(p.id));
+    ...new Map([...(current?.kind === "note" ? [current] : []), ...options].map(o => [o.id, o])).values(),
+  ].filter(p => /^(idea|src|pap|exp|post)_/.test(p.id));
+
   return (
     <dialog
       ref={dialog}
       onClose={dismiss}
-      onClick={(e) => { if (e.target === e.currentTarget) dismiss(); }}
+      onClick={e => { if (e.target === e.currentTarget) dismiss(); }}
       aria-label="新建主题"
-      className="pd-topic-dialog m-auto w-[min(440px,calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-h-[calc(var(--viewport-height,100dvh)-24px)] overflow-y-auto rounded-2xl bg-[var(--pd-paper)] p-5 sm:p-6 text-[var(--pd-ink)] shadow-xl backdrop:bg-black/25"
+      className="pd-topic-dialog m-auto w-[min(468px,calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right)))] p-6 text-[var(--pd-ink)]"
     >
       <form
-        className="space-y-4 text-[13px]"
-        onSubmit={(e) => {
+        className="space-y-4 text-[13.5px]"
+        onSubmit={e => {
           e.preventDefault();
           if (busy || !title.trim()) return;
           setBusy(true);
           void change({ op: "open", title: title.trim(), scope: scope.trim(), home: home || undefined }).catch(
-            (err) => {
+            err => {
               setError(errorText(err));
               setBusy(false);
             },
           );
         }}
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="pd-serif text-xl font-semibold">新建主题</h2>
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--pd-edge)]">
+          <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--pd-ink)]">新建主题</h2>
           <button
             type="button"
             onClick={dismiss}
             aria-label={t("Close")}
-            className="pd-touch-icon rounded-lg p-1 text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
+            className="pd-icon-btn"
           >
-            <X className="h-4 w-4" />
+            <X size={16} strokeWidth={1.6} />
           </button>
         </div>
-        <label className="block">
-          主题名称
+
+        <label className="block space-y-1.5">
+          <span className="block text-[12.5px] font-medium text-[var(--pd-ink-2)]">主题名称</span>
           <input
-            className={field}
+            className="pd-input"
             maxLength={180}
             required
             autoFocus
             value={title}
-            onChange={(e) => {
-              setTitle(e.target.value);
-            }}
-            placeholder="例如，博士研究进展"
+            onChange={e => setTitle(e.target.value)}
+            placeholder="例如：博士研究进展"
           />
         </label>
-        <label className="block">
-          首页
-          <input
-            className={field}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setHome("");
-            }}
-            placeholder="查找已有笔记，也可留空"
-          />
-          <select aria-label="选择首页" className={field} value={home} onChange={(e) => setHome(e.target.value)}>
+
+        <div className="space-y-2">
+          <label className="block space-y-1.5">
+            <span className="block text-[12.5px] font-medium text-[var(--pd-ink-2)]">首页笔记</span>
+            <input
+              className="pd-input"
+              value={query}
+              onChange={e => {
+                setQuery(e.target.value);
+                setHome("");
+              }}
+              placeholder="搜索已有笔记，或留空新建"
+            />
+          </label>
+          <select aria-label="选择首页" className="pd-select" value={home} onChange={e => setHome(e.target.value)}>
             <option value="">新建空白笔记</option>
-            {choices.map((p) => (
+            {choices.map(p => (
               <option key={p.id} value={p.id}>
                 {p.title || p.id}
                 {current?.id === p.id ? " · 当前笔记" : ""}
               </option>
             ))}
           </select>
+        </div>
+
+        <label className="block space-y-1.5">
+          <span className="block text-[12.5px] font-medium text-[var(--pd-ink-2)]">关注范围</span>
+          <textarea
+            className="pd-textarea"
+            maxLength={1200}
+            rows={3}
+            value={scope}
+            onChange={e => setScope(e.target.value)}
+            placeholder="可选：说明本次关注的重点、成果或风险"
+          />
         </label>
-        <textarea
-          className={field}
-          maxLength={1200}
-          rows={3}
-          value={scope}
-          onChange={(e) => setScope(e.target.value)}
-          placeholder="这次想关注什么？例如，只看各阶段的成果和风险。可留空。"
-        />
-        <p className="text-xs text-[var(--pd-ink-3)]">关闭主题会收起这张桌。笔记、任务和运行记录都会保留。</p>
-        {error && <p role="alert">{error}</p>}
-        <div className="flex justify-end gap-4">
-          <button type="button" onClick={dismiss}>
+
+        <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
+          关闭主题仅收起本桌布局，笔记、任务和运行记录都会保留。
+        </p>
+
+        {error && <p role="alert" className="pd-alert">{error}</p>}
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button type="button" onClick={dismiss} className="pd-btn pd-btn-ghost">
             取消
           </button>
           <button
+            type="submit"
             disabled={busy || !title.trim()}
-            className="rounded-lg bg-[var(--pd-accent)] text-white px-4 py-2 disabled:opacity-50"
+            className="pd-btn pd-btn-primary"
           >
             打开主题
           </button>
         </div>
+
         <details
-          className="border-t border-[var(--pd-edge-strong)] pt-3"
-          onToggle={(e) => {
+          className="pd-disclosure"
+          onToggle={e => {
             if (e.currentTarget.open && !cost)
               void session.client
                 .retentionInventory()
@@ -191,50 +219,57 @@ export function TopicDialog({
                 .catch(() => setError("暂时无法读取存储清单"));
           }}
         >
-          <summary className="cursor-pointer">旧项目与保留情况 · {projects.length}</summary>
-          {cost && (
-            <section className="my-3 text-xs leading-relaxed">
-              <p>
-                本人版本 {cost.versions} 条 · {cost.bytes.toLocaleString()} 字节。其中手写 {cost.human} 条，原件{" "}
-                {cost.originals} 条，来源关联 {cost.links} 处。
-              </p>
-              <p>
-                请求快照 {cost.requests} 条 · {cost.request_bytes.toLocaleString()} 字节。
-              </p>
-              <p>
-                相邻镜像重复上限 {cost.duplicate_bytes.toLocaleString()} 字节。撤销和来源恢复仍依赖它们。个人编辑、Git
-                和备份未计入，未清理任何记录。
-              </p>
-            </section>
-          )}
-          {projects.map((p) => {
-            const count = tasks.filter((t) => t.project === p.id).length;
-            const engineering =
-              p.repo || p.workdir || p.helpers || p.auto_worktree || p.default_target || p.default_plan;
-            return (
-              <div key={p.id} className="my-3">
-                <button type="button" className={link} onClick={() => legacy(p.id)}>
-                  {p.title} ↗
-                </button>
+          <summary>
+            旧项目与保留情况
+            <span className="pd-mono text-[11px] text-[var(--pd-ink-4)] ml-1">{projects.length}</span>
+          </summary>
+          <div className="pd-disclosure-body text-[12.5px]">
+            {cost && (
+              <div className="pd-callout space-y-1 text-[12px]">
                 <p>
-                  {[
-                    p.description.trim() ? "正文可另存为笔记" : "无正文",
-                    p.goal && "保留目标",
-                    count ? count + " 个任务引用" : "无任务",
-                    engineering && "保留工程配置",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  本人版本 {cost.versions} 条 · {cost.bytes.toLocaleString()} 字节（手写 {cost.human} 条，原件{" "}
+                  {cost.originals} 条，来源关联 {cost.links} 处）。
                 </p>
-                {p.description.trim() && (
-                  <details>
-                    <summary>笔记预览</summary>
-                    <pre className="whitespace-pre-wrap">{p.description}</pre>
-                  </details>
-                )}
+                <p>请求快照 {cost.requests} 条 · {cost.request_bytes.toLocaleString()} 字节。</p>
+                <p className="text-[var(--pd-ink-3)]">
+                  相邻镜像重复上限 {cost.duplicate_bytes.toLocaleString()} 字节。撤销和来源恢复仍依赖它们，未清理任何记录。
+                </p>
               </div>
-            );
-          })}
+            )}
+            <div className="space-y-2.5">
+              {projects.map(p => {
+                const count = tasks.filter(task => task.project === p.id).length;
+                const engineering =
+                  p.repo || p.workdir || p.helpers || p.auto_worktree || p.default_target || p.default_plan;
+                return (
+                  <div key={p.id} className="pb-2.5 border-b border-[var(--pd-edge)] last:border-b-0 space-y-1">
+                    <button type="button" className="pd-link-btn text-[13px]" onClick={() => legacy(p.id)}>
+                      <span>{p.title}</span>
+                      <ArrowUpRight size={13} strokeWidth={1.6} />
+                    </button>
+                    <p className="text-[12px] text-[var(--pd-ink-3)]">
+                      {[
+                        p.description.trim() ? "正文可另存为笔记" : "无正文",
+                        p.goal && "保留目标",
+                        count ? count + " 个任务引用" : "无任务",
+                        engineering && "保留工程配置",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                    {p.description.trim() && (
+                      <details className="text-[12px] text-[var(--pd-ink-3)]">
+                        <summary className="cursor-pointer hover:text-[var(--pd-ink)]">笔记预览</summary>
+                        <pre className="mt-1.5 whitespace-pre-wrap rounded-lg bg-[var(--pd-surface-2)] p-2.5 pd-mono text-[11.5px] text-[var(--pd-ink-2)]">
+                          {p.description}
+                        </pre>
+                      </details>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </details>
       </form>
     </dialog>
@@ -249,8 +284,10 @@ const reasons = {
   reference: "共同引用",
   model: "AI 建议",
 };
+
 export function TopicCard({
-  topic, conversation,
+  topic,
+  conversation,
   papers,
   tasks,
   session,
@@ -264,7 +301,8 @@ export function TopicCard({
   showRun,
   refresh,
 }: {
-  topic: DeskTopic; conversation?:string;
+  topic: DeskTopic;
+  conversation?: string;
   papers: PaperRef[];
   tasks: readonly WorkTask[];
   session: Session;
@@ -288,7 +326,9 @@ export function TopicCard({
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [title, setTitle] = useState("");
+
   useEffect(() => setScope(topic.scope), [topic.scope, topic.id]);
+
   async function run(write: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -301,200 +341,343 @@ export function TopicCard({
       setBusy(false);
     }
   }
+
   const attention = (task: string, mode: "watch" | "exclude" | "auto") =>
     change({ op: "attention", id: topic.id, task, mode });
-  const home = papers.find((p) => p.id === topic.home);
-  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const home = papers.find(p => p.id === topic.home);
+  const otherNotes = papers.filter(p => p.kind === "note" && p.id !== topic.home);
+  const byId = new Map(tasks.map(t => [t.id, t]));
   const running = runningTopicTasks(brief?.signals ?? [], byId, jobs);
+
   return (
-    <div className="pd-front text-[13px] leading-relaxed">
-      <div className="flex justify-between text-xs text-[var(--pd-ink-3)]">
-        <span>00 · 状态卡</span>
-        <button className={link} disabled={busy || facts.loading} onClick={() => {
-          setError("");
-          setReload(v => v + 1);
-          refresh();
-        }}>{t("Refresh")}</button>
-        <button
-          className={link}
-          disabled={busy || !running.length || runsUnavailable || runsLoading}
-          onClick={() => void run(async () => {
-            setAnalyzing(true);
-            try {
-              const result = await session.client.refreshDeskBrief(topic.id);
-              if (latest.current === version) facts.replace(result);
-            } finally {
-              setAnalyzing(false);
-            }
-          })}
-        >
-          {analyzing ? t("Checking…") : t("Analyze running tasks")}
-        </button>
-      </div>
-      <h1 className="pd-serif text-[21px] font-bold mt-2">{topic.title}</h1>
-      <ReadingShelf session={session} desk={topic.id} sources={papers.map(p=>p.id)} open={id => open({kind:"note",id})} />
-      <textarea
-        className="pd-goal-input"
-        rows={2}
-        value={scope}
-        maxLength={1200}
-        onChange={(e) => setScope(e.target.value)}
-        placeholder="这次关注什么？可随时调整范围。"
-      />
-      {scope !== topic.scope && (
-        <button
-          className={link}
-          disabled={busy}
-          onClick={() => void run(() => change({ op: "scope", id: topic.id, scope }))}
-        >
-          更新关注范围
-        </button>
-      )}
-      <div>
-        <button className={link} onClick={() => open(home ?? { kind: "note", id: topic.home })}>
-          首页 · {home?.title || "打开笔记"} ↗
-        </button>
-      </div>
-      {papers
-        .filter((p) => p.kind === "note" && p.id !== topic.home)
-        .map((p) => (
-          <div key={p.id}>
+    <div className="pd-front space-y-5 text-[13px] leading-relaxed">
+      {/* Header & Utility Actions */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[11.5px] text-[var(--pd-ink-3)]">
+          <span className="pd-mono font-medium whitespace-nowrap shrink-0">00 · 状态卡</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 shrink-0">
             <button
-              className={link}
-              disabled={busy}
-              onClick={() => void run(() => change({ op: "home", id: topic.id, home: p.id }))}
+              type="button"
+              className="pd-link-btn !text-[var(--pd-ink-3)] hover:!text-[var(--pd-ink)]"
+              disabled={busy || facts.loading}
+              onClick={() => {
+                setError("");
+                setReload(v => v + 1);
+                refresh();
+              }}
             >
-              将《{p.title || p.id}》设为首页
+              <RefreshCw size={11.5} strokeWidth={1.6} className={facts.loading ? "animate-spin" : ""} />
+              <span>{t("Refresh")}</span>
+            </button>
+            <button
+              type="button"
+              className="pd-link-btn"
+              disabled={busy || !running.length || runsUnavailable || runsLoading}
+              onClick={() =>
+                void run(async () => {
+                  setAnalyzing(true);
+                  try {
+                    const result = await session.client.refreshDeskBrief(topic.id);
+                    if (latest.current === version) facts.replace(result);
+                  } finally {
+                    setAnalyzing(false);
+                  }
+                })
+              }
+            >
+              <Sparkles size={11.5} strokeWidth={1.6} />
+              <span>{analyzing ? t("Checking…") : t("Analyze running tasks")}</span>
             </button>
           </div>
-        ))}
+        </div>
+
+        <h1 className="pd-sheet-title">{topic.title}</h1>
+
+        <textarea
+          className="pd-goal-input !mb-0"
+          rows={2}
+          value={scope}
+          maxLength={1200}
+          onChange={e => setScope(e.target.value)}
+          placeholder="写下本次关注的重点或范围…"
+        />
+        {scope !== topic.scope && (
+          <div className="pt-1">
+            <button
+              type="button"
+              className="pd-btn pd-btn-primary pd-btn-sm"
+              disabled={busy}
+              onClick={() => void run(() => change({ op: "scope", id: topic.id, scope }))}
+            >
+              更新关注范围
+            </button>
+          </div>
+        )}
+      </div>
+
+      <ReadingShelf session={session} desk={topic.id} sources={papers.map(p => p.id)} open={id => open({ kind: "note", id })} />
+
+      {/* Home Note & Other Desk Notes */}
+      <section className="pt-4 border-t border-[var(--pd-edge)] space-y-1">
+        <div className="pd-section-head">
+          <span className="pd-section-label">主题首页</span>
+        </div>
+        <button
+          type="button"
+          className="pd-sum-item"
+          onClick={() => open(home ?? { kind: "note", id: topic.home })}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <FileText size={14} strokeWidth={1.6} className="shrink-0 text-[var(--pd-accent)]" />
+            <span className="truncate font-medium">{home?.title || "打开首页笔记"}</span>
+          </span>
+          <ArrowUpRight size={13} strokeWidth={1.6} className="shrink-0 text-[var(--pd-ink-4)]" />
+        </button>
+        {otherNotes.length > 0 && (
+          <div className="pt-1 space-y-0.5">
+            {otherNotes.map(p => (
+              <div key={p.id} className="flex items-center justify-between gap-2 py-1 text-[12px] text-[var(--pd-ink-3)]">
+                <span className="truncate">{p.title || p.id}</span>
+                <button
+                  type="button"
+                  className="pd-link-btn shrink-0 !text-[11.5px]"
+                  disabled={busy}
+                  onClick={() => void run(() => change({ op: "home", id: topic.id, home: p.id }))}
+                >
+                  设为首页
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {error && (
-        <p role="alert" className="text-[var(--pd-crimson)]">
+        <p role="alert" className="pd-alert">
           {error}
         </p>
       )}
+
+      {/* AI Analysis Callout */}
       {!runsUnavailable && !runsLoading && running.length > 0 && brief?.evaluator === "model" && (
-        <section className="my-4 space-y-2 p-3 rounded-lg bg-[var(--pd-sage-soft)]">
-          <h3 className="text-xs text-[var(--pd-sage)]">AI 研判</h3>
-          <p>{brief.summary}</p>
-          <p>{brief.recent_changes}</p>
-          {brief.suggested_next && <p>建议 · {brief.suggested_next}</p>}
+        <section className="pd-callout is-sage space-y-1.5">
+          <h3 className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--pd-sage)]">
+            <Sparkles size={12} strokeWidth={1.7} />
+            AI 研判
+          </h3>
+          <p className="text-[12.5px] text-[var(--pd-ink)]">{brief.summary}</p>
+          {brief.recent_changes && <p className="text-[12px] text-[var(--pd-ink-2)]">{brief.recent_changes}</p>}
+          {brief.suggested_next && <p className="text-[12px] font-medium text-[var(--pd-sage)]">→ {brief.suggested_next}</p>}
         </section>
       )}
-      <h2 className="mt-5 font-medium">{t("Running tasks")}{!runsUnavailable && !runsLoading && running.length > 0 && " · " + running.length}</h2>
-      {runsUnavailable || facts.error !== undefined ? (
-        <p role="alert">{t("Could not refresh task status.")}</p>
-      ) : runsLoading || !brief ? (
-        !error && <p className="text-[var(--pd-ink-3)]">{t("Checking…")}</p>
-      ) : !running.length ? (
-        <p className="text-[var(--pd-ink-3)]">{t("No tasks are running for this topic.")}</p>
-      ) : running.map(({ task, signal: s, runs }) => (
-        <section key={s.task} className="py-2 border-b border-[var(--pd-edge-strong)]">
-          <button
-            className="text-left font-medium hover:underline"
-            onClick={() => showTask({ kind: "task", id: task.id, title: task.title })}
-          >
-            {task.title}
-          </button>
-          {runs.map(({ job, agent, round }) => (
-            <button
-              key={job.spec.id}
-              className="mt-1 block text-left text-xs text-[var(--pd-sage)] hover:underline"
-              onClick={() => showRun(job.spec.id, task.title)}
-              title={t("View run details")}
+
+      {/* Running Tasks */}
+      <section className="pt-4 border-t border-[var(--pd-edge)] space-y-2.5">
+        <div className="pd-section-head !mb-0">
+          <h2 className="pd-section-label">
+            {t("Running tasks")}
+            {!runsUnavailable && !runsLoading && running.length > 0 && (
+              <span className="pd-mono font-normal text-[var(--pd-sage)] ml-1.5">{running.length}</span>
+            )}
+          </h2>
+        </div>
+
+        {runsUnavailable || facts.error !== undefined ? (
+          <p role="alert" className="pd-alert">{t("Could not refresh task status.")}</p>
+        ) : runsLoading || !brief ? (
+          !error && <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("Checking…")}</p>
+        ) : !running.length ? (
+          <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("No tasks are running for this topic.")}</p>
+        ) : (
+          <div className="divide-y divide-[var(--pd-edge)]">
+            {running.map(({ task, signal: s, runs }) => (
+              <article key={s.task} className="py-3 first:pt-1 space-y-1.5">
+                <button
+                  type="button"
+                  className="text-left text-[13.5px] font-medium text-[var(--pd-ink)] hover:text-[var(--pd-accent)] transition-colors"
+                  onClick={() => showTask({ kind: "task", id: task.id, title: task.title })}
+                >
+                  {task.title}
+                </button>
+                <div className="space-y-1">
+                  {runs.map(({ job, agent, round }) => (
+                    <button
+                      key={job.spec.id}
+                      type="button"
+                      className="flex items-center gap-1.5 text-left text-[12px] text-[var(--pd-sage)] hover:underline"
+                      onClick={() => showRun(job.spec.id, task.title)}
+                      title={t("View run details")}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse shrink-0" />
+                      <span className="truncate">
+                        {[
+                          t("Running"),
+                          agent,
+                          t("Round {0}", round),
+                          job.last_seen && t("Last update · {0}", ago(job.last_seen)),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                      <ArrowUpRight size={12} strokeWidth={1.6} className="shrink-0" />
+                    </button>
+                  ))}
+                </div>
+                <details className="text-[12px] text-[var(--pd-ink-3)]">
+                  <summary className="cursor-pointer hover:text-[var(--pd-ink-2)]">{reasons[s.reason]}</summary>
+                  <div className="mt-1.5 pl-3 border-l border-[var(--pd-edge-strong)] space-y-1.5">
+                    {s.via && (
+                      <p className="text-[var(--pd-ink-2)]">
+                        {byId.get(s.via)?.title || papers.find(p => p.id === s.via)?.title || s.via}
+                      </p>
+                    )}
+                    <p>{s.explanation}</p>
+                    <div className="flex items-center gap-3 pt-0.5">
+                      <button
+                        type="button"
+                        className="pd-link-btn"
+                        disabled={busy}
+                        onClick={() => void run(() => attention(task.id, s.reason === "watch" ? "auto" : "watch"))}
+                      >
+                        {s.reason === "watch" ? "恢复自动" : "关注"}
+                      </button>
+                      <button
+                        type="button"
+                        className="pd-link-btn !text-[var(--pd-ink-3)] hover:!text-[var(--pd-crimson)]"
+                        disabled={busy}
+                        onClick={() => void run(() => attention(task.id, "exclude"))}
+                      >
+                        从本桌排除
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              </article>
+            ))}
+          </div>
+        )}
+        {brief?.partial && <p className="text-[12px] text-[var(--pd-ink-3)]">{t("Only some related tasks were checked.")}</p>}
+      </section>
+
+      {/* Topic Management Disclosures */}
+      <div className="space-y-3 pt-2">
+        <details className="pd-disclosure">
+          <summary>{t("Manage topic tasks")}</summary>
+          <div className="pd-disclosure-body">
+            {topic.watching.filter(id => byId.has(id)).map(id => (
+              <div key={id} className="flex items-center justify-between gap-2 text-[12.5px]">
+                <span className="truncate text-[var(--pd-ink)]">{byId.get(id)!.title}</span>
+                <button
+                  type="button"
+                  className="pd-link-btn shrink-0"
+                  disabled={busy}
+                  onClick={() => void run(() => attention(id, "auto"))}
+                >
+                  {t("Stop watching {0}", byId.get(id)!.title)}
+                </button>
+              </div>
+            ))}
+            <select
+              className="pd-select h-8 text-[12.5px]"
+              disabled={busy}
+              value=""
+              onChange={e => {
+                const id = e.target.value;
+                if (id) void run(() => attention(id, "watch"));
+              }}
             >
-              {[t("Running"), agent, t("Round {0}", round),
-                job.last_seen && t("Last update · {0}", ago(job.last_seen))].filter(Boolean).join(" · ")} ↗
-            </button>
-          ))}
-          <details className="mt-1 text-xs">
-            <summary className="cursor-pointer">{reasons[s.reason]}</summary>
-            {s.via && <p>{byId.get(s.via)?.title || papers.find((p) => p.id === s.via)?.title || s.via}</p>}
-            <p>{s.explanation}</p>
-            <div className="flex gap-3">
-              <button
-                className={link}
-                disabled={busy}
-                onClick={() => void run(() => attention(task.id, s.reason === "watch" ? "auto" : "watch"))}
-              >
-                {s.reason === "watch" ? "恢复自动" : "关注"}
+              <option value="">＋ 关注已有任务</option>
+              {tasks
+                .filter(item => !topic.watching.includes(item.id))
+                .map(item => (
+                  <option key={item.id} value={item.id}>
+                    {item.title}
+                  </option>
+                ))}
+            </select>
+            {topic.excluded.map(id => (
+              <div key={id} className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="truncate text-[var(--pd-ink-3)]">{byId.get(id)?.title || id}</span>
+                <button type="button" className="pd-link-btn shrink-0" onClick={() => void run(() => attention(id, "auto"))}>
+                  恢复自动
+                </button>
+              </div>
+            ))}
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={e => {
+                e.preventDefault();
+                if (!title.trim()) return;
+                void run(async () => {
+                  const res = await session.client.workCommand(taskCreateCommand({ title: title.trim(), description: "" }));
+                  setTitle("");
+                  refresh();
+                  if (res.kind === "task") await attention(res.task.id, "watch");
+                });
+              }}
+            >
+              <input
+                className="pd-input h-8 text-[12.5px]"
+                placeholder="新建独立任务"
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+              />
+              <button type="submit" className="pd-btn pd-btn-sm shrink-0" disabled={busy || !title.trim()}>
+                <Plus size={13} strokeWidth={1.6} />
+                <span>添加</span>
               </button>
-              <button className={link} disabled={busy} onClick={() => void run(() => attention(task.id, "exclude"))}>
-                从本桌排除
+            </form>
+          </div>
+        </details>
+
+        <TopicFilesPanel
+          key={topic.id + "/" + topic.home + "/" + conversation}
+          conversation={conversation}
+          topic={topic}
+          papers={papers}
+          tasks={tasks}
+          client={session.client}
+          refresh={refresh}
+        />
+
+        <details className="pd-disclosure">
+          <summary>{t("Archive this topic")}</summary>
+          <div className="pd-disclosure-body">
+            <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
+              {t("Exclude this discussion from recall and automatic notes. Keep messages, shared notes and running tasks. Restore from the free desk.")}
+            </p>
+            <div>
+              <button
+                type="button"
+                disabled={busy}
+                className="pd-btn pd-btn-sm"
+                onClick={() => void run(() => change({ op: "archive", id: topic.id, archived: true }))}
+              >
+                {t("Confirm archive")}
               </button>
             </div>
-          </details>
-        </section>
-      ))}
-      {brief?.partial && <p className="text-xs text-[var(--pd-ink-3)]">{t("Only some related tasks were checked.")}</p>}
-      <details className="mt-3">
-        <summary className={link}>{t("Manage topic tasks")}</summary>
-        {topic.watching.filter(id => byId.has(id)).map(id => (
-          <div key={id}>
-            <button className={link} disabled={busy} onClick={() => void run(() => attention(id, "auto"))}>
-              {t("Stop watching {0}", byId.get(id)!.title)}
-            </button>
           </div>
-        ))}
-        <select
-          className={field + " mt-3"}
-          disabled={busy}
-          value=""
-          onChange={(e) => {
-            const id = e.target.value;
-            if (id) void run(() => attention(id, "watch"));
-          }}
-        >
-          <option value="">＋ 关注已有任务</option>
-          {tasks
-            .filter((t) => !topic.watching.includes(t.id))
-            .map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title}
-              </option>
-            ))}
-        </select>
-        {topic.excluded.map((id) => (
-          <div key={id}>
-            <button className={link} onClick={() => void run(() => attention(id, "auto"))}>
-              恢复自动 · {byId.get(id)?.title || id}
-            </button>
+        </details>
+
+        <details className="pd-disclosure">
+          <summary>关闭主题</summary>
+          <div className="pd-disclosure-body">
+            <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
+              只移除本桌布局与临时关注，任务和笔记都会保留。
+            </p>
+            <div>
+              <button
+                type="button"
+                disabled={busy}
+                className="pd-btn pd-btn-danger pd-btn-sm"
+                onClick={() => void run(() => change({ op: "close", id: topic.id }))}
+              >
+                确认关闭这张桌
+              </button>
+            </div>
           </div>
-        ))}
-        <form
-          className="mt-2 flex gap-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!title.trim()) return;
-            void run(async () => {
-              const res = await session.client.workCommand(taskCreateCommand({ title: title.trim(), description: "" }));
-              setTitle("");
-              refresh();
-              if (res.kind === "task") await attention(res.task.id, "watch");
-            });
-          }}
-        >
-          <input className={field} placeholder="新建独立任务" value={title} onChange={(e) => setTitle(e.target.value)} />
-          <button className={link + " shrink-0"} disabled={busy || !title.trim()}>
-            添加
-          </button>
-        </form>
-      </details>
-      <TopicFilesPanel key={topic.id + "/" + topic.home + "/" + conversation} conversation={conversation} topic={topic} papers={papers} tasks={tasks} client={session.client} refresh={refresh} />
-      <details className="mt-6 text-[var(--pd-ink-3)]">
-        <summary className="cursor-pointer">{t("Archive this topic")}</summary>
-        <p>{t("Exclude this discussion from recall and automatic notes. Keep messages, shared notes and running tasks. Restore from the free desk.")}</p>
-        <button disabled={busy} className={link} onClick={() => void run(() => change({ op: "archive", id: topic.id, archived: true }))}>
-          {t("Confirm archive")}
-        </button>
-      </details>
-      <details className="mt-6 text-[var(--pd-ink-3)]">
-        <summary className="cursor-pointer">关闭主题</summary>
-        <p>只移除本桌布局与临时关注。任务会继续运行。</p>
-        <button disabled={busy} className={link} onClick={() => void run(() => change({ op: "close", id: topic.id }))}>
-          确认关闭这张桌
-        </button>
-      </details>
+        </details>
+      </div>
     </div>
   );
 }

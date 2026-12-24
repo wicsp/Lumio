@@ -5,7 +5,7 @@ import {pendingReplies,pendingSpeech,speechKey,discussionMaxWidth,discussionWidt
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArchivedTopics, TopicCard, TopicDialog } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, TopicCommand, Notice, ResourceRef } from "@lumio/schema";
-import { Settings } from "lucide-react";
+import { Inbox, Layers, LayoutGrid, Plus, Search, Settings } from "lucide-react";
 import type { Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { drafts } from "../drafts.ts";
@@ -708,84 +708,114 @@ export function PaperDeskApp({
         </div>
       )}
 
-      {/* Top-Center Floating Translucent HUD Capsule */}
+      {/* Architectural Top Studio Bar */}
       {topicDialog && <TopicDialog current={activePrimaryPaper} projects={projects} tasks={tasks} session={session}
         change={changeTopic} dismiss={() => setTopicDialog(false)} legacy={id => { setTopicDialog(false); setActiveDeskId(id); }} />}
-      <div className="pd-top-center">
-        <CurrentDesk
-          desk={activeDesk}
-          expanded={deskMenuOpen}
-          showMenuHint={desks.length > 1 || modern}
-          onClick={() => {
-            setDeskMenuOpen(v => !v);
-            setTrayOpen(false);
-            setSettingsOpen(false);
-          }}
-        />
-        <div className="pd-hud-actions">
-          {modern && <button type="button" className="pd-hud-pill pd-hud-secondary" onClick={() => { setDeskMenuOpen(false); setTopicDialog(true); }}>＋ 主题</button>}
+      <header className="pd-topbar pd-top-center">
+        <div className="pd-topbar-left">
+          <img src="/assets/icon.svg" alt="" aria-hidden="true" className="pd-brand-dot" />
+          <CurrentDesk
+            desk={activeDesk}
+            expanded={deskMenuOpen}
+            showMenuHint={desks.length > 1 || modern}
+            onClick={() => {
+              setDeskMenuOpen(v => !v);
+              setTrayOpen(false);
+              setSettingsOpen(false);
+            }}
+          />
+          {modern && (
+            <button
+              type="button"
+              className="pd-hud-pill pd-hud-secondary"
+              onClick={() => { setDeskMenuOpen(false); setTopicDialog(true); }}
+            >
+              <Plus size={14} strokeWidth={1.6} />
+              <span>主题</span>
+            </button>
+          )}
+        </div>
+
+        <div className="pd-topbar-center">
           <button
             type="button"
             onClick={() => { setCmdOpen(true); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
-            className="pd-hud-pill"
+            className="pd-cmd-trigger"
           >
-            <span className="pd-hud-key">⌘K</span>拿上桌
-          </button>
-          <span className="pd-hud-sep" />
-          <button
-            type="button"
-            onClick={() => { setOverviewOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
-            className={overviewOpen ? "pd-hud-pill" : "pd-hud-pill pd-hud-secondary"}
-          >
-            {overviewOpen ? "返回桌面" : "鸟瞰"}<span className="pd-hud-key">(Esc)</span>
-          </button>
-          <span className="pd-hud-sep" />
-          <button
-            type="button"
-            onClick={() => { setTrayOpen(v => !v); setDeskMenuOpen(false); setSettingsOpen(false); }}
-            className="pd-hud-pill"
-          >
-            {(cornerCount > 0 || runningJobCount > 0) && (
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${runningJobCount > 0 && decisions.length === 0 ? "animate-pulse" : ""}`}
-                style={{
-                  background:
-                    decisions.length > 0
-                      ? "var(--pd-crimson)"
-                      : runningJobCount > 0
-                        ? "var(--pd-sage)"
-                        : "var(--pd-ochre)",
-                  boxShadow:
-                    decisions.length > 0
-                      ? "0 0 0 3px var(--pd-crimson-soft)"
-                      : runningJobCount > 0
-                        ? "0 0 0 3px var(--pd-sage-soft)"
-                        : "0 0 0 3px var(--pd-ochre-soft)",
-                }}
-              />
-            )}
-            <span>桌角<span className="pd-hud-detail">{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span></span>
-          </button>
-          <span className="pd-hud-sep" />
-          <button
-            type="button"
-            onClick={() => { setInspectorOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
-            className="pd-hud-pill"
-            title="查看每轮 AI 上下文来源、Token 构成与前缀缓存命中率"
-          >
-            上下文
+            <Search size={14} strokeWidth={1.6} className="shrink-0" />
+            <span className="pd-cmd-trigger-text">拿上桌</span>
+            <kbd className="pd-kbd">⌘K</kbd>
           </button>
         </div>
-        <span className="pd-hud-sep" />
-        <button
-          type="button"
-          aria-label={t("Settings")}
-          onClick={() => { setSettingsOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); }}
-          className="pd-hud-pill pd-hud-settings shrink-0"
-        >
-          <Settings className="h-3.5 w-3.5" />
-        </button>
-      </div>
+
+        <div className="pd-topbar-right">
+          <button
+            type="button"
+            aria-label="拿上桌"
+            onClick={() => { setCmdOpen(true); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
+            className="pd-hud-pill pd-hud-search-compact"
+          >
+            <Search size={15} strokeWidth={1.6} />
+          </button>
+          <button
+            type="button"
+            title={overviewOpen ? "返回桌面 (Esc)" : "鸟瞰全部书桌 (Esc)"}
+            onClick={() => { setOverviewOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
+            className={`pd-hud-pill pd-hud-overview ${overviewOpen ? "is-active" : "pd-hud-secondary"}`}
+          >
+            <LayoutGrid size={15} strokeWidth={1.6} />
+            <span>{overviewOpen ? "返回桌面" : "鸟瞰"}</span>
+          </button>
+          <button
+            type="button"
+            aria-expanded={trayOpen}
+            onClick={() => { setTrayOpen(v => !v); setDeskMenuOpen(false); setSettingsOpen(false); }}
+            className={`pd-hud-pill ${trayOpen ? "is-active" : ""}`}
+          >
+            <span className="relative inline-flex items-center">
+              <Inbox size={15} strokeWidth={1.6} />
+              {(cornerCount > 0 || runningJobCount > 0) && (
+                <span
+                  className={`absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full ${runningJobCount > 0 && decisions.length === 0 ? "animate-pulse" : ""}`}
+                  style={{
+                    background:
+                      decisions.length > 0
+                        ? "var(--pd-crimson)"
+                        : runningJobCount > 0
+                          ? "var(--pd-sage)"
+                          : "var(--pd-ochre)",
+                  }}
+                />
+              )}
+            </span>
+            <span className="pd-hud-label-sm">桌角</span>
+            {cornerCount > 0 ? (
+              <span className={`pd-hud-count pd-hud-detail ${decisions.length > 0 ? "is-crimson" : ""}`}>{cornerCount}</span>
+            ) : runningJobCount > 0 ? (
+              <span className="pd-hud-count pd-hud-detail is-sage">{runningJobCount}</span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            aria-expanded={inspectorOpen}
+            onClick={() => { setInspectorOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
+            className={`pd-hud-pill ${inspectorOpen ? "is-active" : ""}`}
+            title="查看每轮 AI 上下文来源、Token 构成与前缀缓存命中率"
+          >
+            <Layers size={15} strokeWidth={1.6} />
+            <span className="pd-hud-label-wide">上下文</span>
+          </button>
+          <button
+            type="button"
+            aria-label={t("Settings")}
+            aria-expanded={settingsOpen}
+            onClick={() => { setSettingsOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); }}
+            className={`pd-hud-pill pd-hud-settings shrink-0 ${settingsOpen ? "is-active" : ""}`}
+          >
+            <Settings size={15} strokeWidth={1.6} />
+          </button>
+        </div>
+      </header>
 
       {/* Physical Vertical Desk Stack */}
       <div className={`pd-viewport ${overviewOpen ? "in-overview" : ""}`}>
@@ -836,9 +866,9 @@ export function PaperDeskApp({
                           : slot.kind === "primary"
                             ? slot.paper.title ?? slot.paper.id
                             : slot.payload.kind === "approval"
-                              ? "待拍板"
+                              ? "待决定"
                               : slot.payload.kind === "job"
-                                ? slot.payload.title ?? "执行产物"
+                                ? slot.payload.title ?? "执行记录"
                                 : slot.payload.paper.title ?? slot.payload.paper.id;
                       const refKind =
                         slot.kind === "reference"
@@ -923,13 +953,43 @@ export function PaperDeskApp({
                               }}
                               version={JSON.stringify([desk.topic,desk.primaryDocs, tasks.map(t => [t.id,t.revision]), jobs.map(j => [j.spec.id,j.status])])}
                             /> : modern && desk.id==="free" ? (
-                              <div className="pd-front text-[13px] text-[var(--pd-ink-2)]">
-                                <h1 className="pd-serif text-[21px] font-bold">自由书桌</h1>
-                                <p className="my-3">直接阅读，或围绕一个问题打开主题。</p>
-                                <button className="pd-hud-pill" onClick={()=>setTopicDialog(true)}>＋ 新建主题</button>
-                                <button className="pd-hud-pill" onClick={()=>setCmdOpen(true)}>拿上桌</button>
-                                {topics.some(t => !t.archived) && <h2 className="mt-6 mb-2">打开的主题</h2>}
-                                {topics.filter(t => !t.archived).map(t=><button key={t.id} className="pd-sum-item" onClick={()=>setActiveDeskId(t.id)}>{t.title}</button>)}
+                              <div className="pd-front space-y-6">
+                                <div className="space-y-2">
+                                  <div className="text-[11.5px] font-medium tracking-wide text-[var(--pd-ink-3)] pd-mono">00 · 自由书桌</div>
+                                  <h1 className="pd-sheet-title">自由书桌</h1>
+                                  <p className="text-[13px] leading-relaxed text-[var(--pd-ink-3)]">直接阅读，或围绕一个问题打开主题。</p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button type="button" className="pd-btn pd-btn-primary pd-btn-sm" onClick={() => setTopicDialog(true)}>
+                                    <Plus size={14} strokeWidth={1.6} />
+                                    <span>新建主题</span>
+                                  </button>
+                                  <button type="button" className="pd-btn pd-btn-sm" onClick={() => setCmdOpen(true)}>
+                                    <Search size={13} strokeWidth={1.6} />
+                                    <span>拿上桌</span>
+                                  </button>
+                                </div>
+                                {topics.some(t => !t.archived) && (
+                                  <section className="pt-5 border-t border-[var(--pd-edge)]">
+                                    <div className="pd-section-head">
+                                      <h2 className="pd-section-label">打开的主题</h2>
+                                      <span className="pd-mono text-[11px] text-[var(--pd-ink-4)]">
+                                        {topics.filter(t => !t.archived).length}
+                                      </span>
+                                    </div>
+                                    <div className="space-y-0.5">
+                                      {topics.filter(t => !t.archived).map(topic => (
+                                        <button key={topic.id} type="button" className="pd-sum-item" onClick={() => setActiveDeskId(topic.id)}>
+                                          <span className="flex items-center gap-2.5 min-w-0">
+                                            <span className="h-3.5 w-[3px] rounded-full shrink-0" style={{ background: deskColor(topic.id) }} />
+                                            <span className="truncate font-medium">{topic.title}</span>
+                                          </span>
+                                          <span className="shrink-0 text-[11.5px] text-[var(--pd-ink-4)]">→</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </section>
+                                )}
                                 <ArchivedTopics topics={topics} change={changeTopic} />
                               </div>
                             ) : <SummarySheet
@@ -990,9 +1050,9 @@ export function PaperDeskApp({
                               : "参";
                       const spineTitle =
                         payload.kind === "approval"
-                          ? "L2 待拍板"
+                          ? "待你决定"
                           : payload.kind === "job"
-                              ? payload.title ?? "执行产物"
+                              ? payload.title ?? "执行记录"
                               : payload.paper.title ?? payload.paper.id;
                       const isRefActive = activeSlotId === "reference";
                       return (
@@ -1160,21 +1220,22 @@ export function PaperDeskApp({
                     );
                   })}
                   {!singlePane && desk.primaryDocs.length === 0 && !rightSheet && (
-                    <div className="flex-1 min-w-0 h-full flex items-center justify-center p-8 bg-[var(--pd-paper)]">
-                      <div className="max-w-[380px] text-center space-y-4">
-                        <p className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">
-                          {desk.name}
-                        </p>
-                        <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)]">
-                          这张木工台目前空着。按 <kbd className="rounded border border-[var(--pd-edge)] bg-[var(--pd-back)] px-1.5 py-0.5 text-xs">⌘K</kbd> 拿一篇笔记或任务上桌，点击左侧封面待办拉到右侧，或直接在下方对助手开口。
-                        </p>
-                        <div className="flex items-center justify-center gap-2.5 pt-1">
+                    <div className="flex-1 min-w-0 h-full flex items-center justify-center p-10 bg-[var(--pd-paper)]">
+                      <div className="max-w-[360px] text-center space-y-5">
+                        <div className="space-y-2">
+                          <p className="pd-sheet-title">{desk.name}</p>
+                          <p className="text-[13.5px] leading-relaxed text-[var(--pd-ink-3)]">
+                            桌面尚空。按 <kbd className="pd-kbd mx-0.5">⌘K</kbd> 调取笔记或任务，或直接向下方助手开口。
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-center gap-2.5">
                           <button
                             type="button"
                             onClick={() => setCmdOpen(true)}
-                            className="rounded-xl bg-[var(--pd-ink)] px-4 py-2 text-xs font-medium text-[var(--pd-paper)] hover:opacity-90"
+                            className="pd-btn pd-btn-primary"
                           >
-                            ⌘K 拿资料上桌
+                            <Search size={14} strokeWidth={1.6} />
+                            <span>拿资料上桌</span>
                           </button>
                         </div>
                       </div>

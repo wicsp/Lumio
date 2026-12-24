@@ -31,8 +31,8 @@ export function renderPage(options: PageOptions, script = "/assets/app.js", styl
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Lumio</title>
 <meta name="lumio-api-base" content="${escapeAttr(options.apiBase)}">
-${options.hub ? `<meta name="lumio-hub" content="${escapeAttr(options.hub)}">\n` : ""}<meta name="theme-color" content="#f5f5f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#181818" media="(prefers-color-scheme: dark)">
+${options.hub ? `<meta name="lumio-hub" content="${escapeAttr(options.hub)}">\n` : ""}<meta name="theme-color" content="#f3f2ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131312" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Lumio">
@@ -59,8 +59,8 @@ export const MANIFEST = {
   start_url: "/",
   scope: "/",
   display: "standalone",
-  background_color: "#f5f5f5",
-  theme_color: "#1c2220",
+  background_color: "#f3f2ee",
+  theme_color: "#181818",
   // 从其他 App 分享链接或文字到 Lumio，进入 Inbox（ADR 0057，I1-5）。支持 Web Share Target 的系统才会出现在分享菜单里。
   share_target: { action: "/", method: "GET", params: { title: "title", text: "text", url: "url" } },
   icons: [
