@@ -117,3 +117,19 @@ test("no-op save does not publish or finalize another Git commit", async () => {
     expect(finalized).toBe(false);
     expect(audits).toBe(1);
 });
+
+test("interrupted body write retains the actual agent and job when the next human edit settles it", async () => {
+    const before = await readKnowledgeDocument(vault, id, options());
+    const origin = { writer: "ai" as const, actor: "act_00000000000000000000000001", reason: "body", source: "job_00000000000000000000000002" };
+    await expect(store.updateBody(origin.actor, { request_id: "body-interrupted-01", operation: {
+        op: "knowledge.note.update", args: { note: id, expected_revision: before.revision, body: "AI edit" },
+    } }, { ...hooks(), origin, async finalize() { throw new Error("interrupted"); } })).rejects.toThrow("interrupted");
+    const { VersionStore } = await import("../src/knowledge/versions.ts");
+    const journal = new VersionStore(db, vault, options());
+    await journal.observe(before.document.note.path);
+    await store.update("human", id, await input(), hooks());
+    const rows = journal.list(id);
+    expect(JSON.parse(rows[0]!.origin).writer).toBe("human");
+    expect(JSON.parse(rows[1]!.origin)).toEqual(origin);
+    expect(rows[1]!.base).toContain(before.document.body);
+});

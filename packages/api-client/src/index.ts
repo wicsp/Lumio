@@ -7,7 +7,7 @@ import { AgentConcurrencyView, AgentConcurrencyUpdate, ApprovalSummaryRequest, A
 import { ImageHostingSettings, ImageHostingUpdate, ImageUploadResult } from "@lumio/schema";
 import { SecurityReviewRequest, SecurityReviewResult, Glance } from "@lumio/schema";
 import { Collection, CollectionSubmit } from "@lumio/schema";
-import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
+import { Capture, CaptureCommand, CaptureList, CaptureListArgs, CaptureProxySettings, CaptureProxyUpdate, KnowledgeAIBinding, KnowledgeAIBindingUpdate, CaptureCreate, CaptureCreateResult, KnowledgeBodyCommand, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, KnowledgeOriginal, KnowledgeOriginalShowArgs, ResourceSummary } from "@lumio/schema";
 import {ForegroundBinding,ForegroundUpdate,AIConnection,AIConnectionInput,AIProfile,AIProfileInput,AIConfiguration,AssistantDefaultBinding,AssistantDefaultBindingUpdate,AIRuntime,NativeConnectionAction,NativeConnectionView,NativeSession,NativeCreate,NativeAction,NativeEventRecord} from "@lumio/schema";
 import { DiscussionPage, DiscussionQuery, MainInputCommand, MainInputPage, WorkbenchReceipt, AssistantEvaluation, AssistantMain, AssistantMainEnsure, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, DeskBrief, DeskBriefRefreshRequest, DeskState, DeskStateUpdate, TopicCommand, Exploration, ExplorationCommand, ExplorationList, ExplorationListArgs, InboxIntentRequest, InboxIntentResult, NoticeCommand, NoticeCommandResult, NoticeList, NoticeListArgs, PaperAnnotation, PaperAnnotationCreate, PaperAnnotationList } from "@lumio/schema";
 import { AIQuotaSettings, AIQuotaView, AIQuotaViews, AliyunBillingUpdate } from "@lumio/schema";
@@ -200,6 +200,9 @@ export function createClient(options: { url: string; token?: string; language?: 
     knowledgeGraph(args: KnowledgeGraphArgs = {}) {
       const input = validate(KnowledgeGraphArgs, args);
       return request("/v2/knowledge/graph", Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)])), KnowledgeGraph);
+    },
+    noteBodyCommand(input: KnowledgeBodyCommand) {
+      return request("/v2/knowledge/note-commands", {}, KnowledgeAiNoteResult, validate(KnowledgeBodyCommand, input));
     },
     aiNoteCommand(input: KnowledgeAiNoteCommand) {
       return request("/v2/knowledge/ai-note-commands", {}, KnowledgeAiNoteResult, validate(KnowledgeAiNoteCommand, input));

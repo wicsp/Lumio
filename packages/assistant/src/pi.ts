@@ -12,7 +12,7 @@ const descriptions: Record<Entry,string> = {
   read: "Read typst:guide for manual builds or adopting completed Typst files. New builds use delegate with method=typst. Read workspace ref skills/, scripts/, scratch/ or full path. Use files:inventory for file counts, duplicates and available sources. Read file: or attachment: refs, follow next_offset for more. PDFs use page numbers. Device images use vision on read only. If parsing is unavailable, offer a targeted Runtime task. Use art_ for saved results. Use view=file to inspect a note, cap_, job_, art_ or https URL without importing it. Read by ref: note ID before editing, cap_ import including available document, job_ result, task_ task, or prj_ project. Optional note view: original, links or evidence.",
   search: "Use {\"query\":\"short phrase\"} for unified search. Only files: {\"scope\":\"files\",\"query\":\"filename\"}. Use scope=workspace for skills/scripts. No other fields.",
   write: "Workspace: path, summary, content, samples for scripts, revision for replacement. Or create a note with title, kind, text. Use sources for note IDs and exact file: or attachment: references read this turn. To permanently embed images or retain a deliverable, supply adopt:[exact file:, attachment: or art_ ref] in write or each edit change. This stores a copy, distinct from sources. For file facts use kind=interpretation. Quote is only for an exact substring of the current user message. Never invent IDs.",
-  edit: "Edit notes read this turn. Supply their exact revisions. One change per note. For a file fact use kind=interpretation. Use adopt:[ref] on the change to embed or retain it. Cite file: or attachment: sources only after reading this turn. Replace an exact unique excerpt or omit replace to append. Reread after conflict.",
+  edit: "Edit notes read this turn. For direct edits use kind=body with the full Markdown text, or replace an exact unique excerpt in place. Preserve links and attachments. Other kinds append a labeled passage by default. Supply their exact revisions. One change per note. For a file fact use kind=interpretation. Use adopt:[ref] on the change to embed or retain it. Cite file: or attachment: sources only after reading this turn. Reread after conflict.",
   exec: "Run one Lumio command with named JSON args. help lists commands. Use help with args {command} for one definition. No shell.",
 };
 // Function providers expect a top-level object. Keep validation in the
@@ -50,7 +50,7 @@ const builtins = new Map([
 ]);
 // Job-authored AI reports have a different provenance contract. Interactive
 // note writes must go through write/edit and their turn-local read set.
-const cli = COMMANDS.filter(c => c.capability && !AI_NOTE_CAPABILITY_NAMES.some(name => name === c.capability));
+const cli = COMMANDS.filter(c => c.capability && c.capability !== "knowledge.note.update" && !AI_NOTE_CAPABILITY_NAMES.some(name => name === c.capability));
 const helpName="command__help";
 
 function prepare(tools: readonly AssistantTool[]) {

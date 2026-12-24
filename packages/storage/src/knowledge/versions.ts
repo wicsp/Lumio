@@ -288,6 +288,11 @@ export class VersionStore {
       current = await this.read(id);
     const last = this.last(id, false);
     if (current.path !== path || last?.target === current.raw) return;
+    // A file can be visible while Git/index finalization is still pending.
+    // Let the original receipt record its author instead of attributing it to the watcher.
+    if (this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_edits'").get() &&
+        this.db.query("SELECT 1 FROM knowledge_edits WHERE ready=0 AND path=? AND after=?").get(path, current.raw))
+      return;
     if (
       this.db
         .query("SELECT 1 FROM note_versions WHERE root=? AND note=? AND state='pending' AND target=?")

@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AssistantModel } from "@lumio/assistant";
 import { parseFrontmatter } from "@lumio/knowledge";
 import {
-  AI_NOTE_CAPABILITY_NAMES, AiNote, ApiError, AssistantChatResult, KnowledgeDocument, KnowledgeAiNoteResult,
+  AI_NOTE_CAPABILITY_NAMES, VersionPage, AiNote, ApiError, AssistantChatResult, KnowledgeDocument, KnowledgeAiNoteResult,
   AIConnection, AIProfile, KnowledgeUpdateResult, NativeMCPResult, NativeRuntimeCommand, NativeSession, NoteDetail, ResourceSummary, RunLogEvent, TrashResult, WorkCommandResult, toolName,
 } from "@lumio/schema";
 import { readConfig } from "../src/config.ts";
@@ -189,7 +189,16 @@ test("job tokens supply their own source and task deletion returns a deduplicate
       title: "Job summary", body: `[Synthetic task](lumio:${task.task.id})`, derived_from: [task.task.id],
     }, token);
     expect(response.status).toBe(201);
-    const saved = KnowledgeAiNoteResult.parse(await response.json());
+    const draft = KnowledgeAiNoteResult.parse(await response.json());
+    const body = `[Synthetic task](lumio:${task.task.id}) updated by a job`;
+    const receipt = await f.api("/v2/knowledge/note-commands", token, "POST", { request_id: randomUUID(), operation: {
+      op: "knowledge.note.update", args: { note: draft.note.id, expected_revision: draft.revision, body },
+    } });
+    const saved = KnowledgeAiNoteResult.parse(await receipt.json());
+    const history = VersionPage.parse(await (await f.api("/v2/knowledge/versions?note=" + saved.note.id, f.owner.token)).json());
+    expect(history.versions[0]).toMatchObject({ writer: "ai", actor: f.hub.store.authenticate("Bearer " + token)!.actor.id,
+      after: { body }, before: { revision: draft.revision } });
+    expect(history.versions[0]!.evidence.some(ref => ref.id === job)).toBe(true);
     expect((await f.metadata(saved.note.path)).derived_from).toEqual([task.task.id, job]);
     expect(await f.resource(job)).toMatchObject({ status: "visible", parent: task.task.id });
     const event = RunLogEvent.parse({
@@ -277,6 +286,10 @@ test("native MCP lists and executes AI note capabilities with the active message
       const result = KnowledgeAiNoteResult.parse(NativeMCPResult.parse(await created.json()).result);
       const message = f.hub.modules.assistantStore.messages(session.conversation).find(value => value.turn === active.turn && value.role === "user")!;
       expect((await f.metadata(result.note.path)).derived_from).toEqual([message.id]);
+      const edited = await call("knowledge.note.update", { note: result.note.id, expected_revision: result.revision, body: "Revised" });
+      expect(edited.status).toBe(200);
+      const history = VersionPage.parse(await (await f.api("/v2/knowledge/versions?note=" + result.note.id, f.owner.token)).json());
+      expect(history.versions[0]).toMatchObject({ writer: "ai", after: { body: "Revised" }, evidence: [{ id: message.id }] });
       const conflict = await call(update, { note: result.note.id, expected_revision: "0".repeat(64), title: "Stale update" });
       expect(conflict.status).toBe(409);
       expect(ApiError.parse(await conflict.json()).error).toMatchObject({ code: "CONFLICT", reason: "revision_conflict" });

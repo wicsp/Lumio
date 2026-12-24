@@ -279,7 +279,7 @@ export function writingTools(
     spec: {
       name: "writing__save",
       description:
-        "Save durable knowledge when appropriate, respect opt-outs and avoid duplicating background edits. Create an Idea with op=create, or edit read notes in one change group. Choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. Omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read this turn using note IDs or exact file: or attachment: refs. To keep a durable copy or embed an image set adopt to exact file:, attachment: or art_ refs. Keep guesses as hypothesis. Quote only exact user words. Protect credentials. A reference pane alone is not a target.",
+        "Save durable knowledge when appropriate, respect opt-outs and avoid duplicating background edits. Create an Idea with op=create, or edit read notes in one change group. For direct edits of existing notes including human writing, use kind=body with the full Markdown text or replace a unique excerpt in place. Retain links and attachments. For labeled passages choose kind by content (quote, hypothesis, interpretation, decision). Idea is the document type, never a kind. For labeled passages omit replace to append, otherwise supply an exact unique excerpt. Use one change per note. Cite sources read this turn using note IDs or exact file: or attachment: refs. To keep a durable copy or embed an image set adopt to exact file:, attachment: or art_ refs. Keep guesses as hypothesis. Quote only exact user words. Protect credentials. A reference pane alone is not a target.",
       input_schema: WritingSave.toJSONSchema({ io: "input" }),
     },
     execute: async (raw, ctx) => {
@@ -337,7 +337,7 @@ export function writingTools(
         if (c.kind === "quote" && !input.message.includes(c.text))
           throw new HubError("INVALID", { key: "writing.quote_requires_user_text", args: [] });
         const kind = c.kind;
-        const label = "**" + text("writing." + kind) + "**";
+        const label = kind === "body" ? "" : "**" + text("writing." + kind) + "**";
         const refs = [...new Set(c.sources ?? [])];
         const sources = refs.filter(ref=>!fileRef(ref));
         const citations = sources.map((id) => {
@@ -348,8 +348,9 @@ export function writingTools(
         const links = sources.map((id) => referenceText(path, documents.get(id)!.document.note, false));
         // The model may echo the generated attribution from a prior read.
         // Only coalesce identical leading label lines, never quoted user text.
-        let content = kind === "quote" ? c.text : bindFiles(c.text, files, "replace" in c ? c.replace : undefined);
-        if (kind !== "quote") {
+        const previous = "note" in c ? c.replace ?? (kind === "body" ? reads.get(c.note)?.document.body : undefined) : undefined;
+        let content = kind === "quote" ? c.text : bindFiles(c.text, files, previous);
+        if (label && kind !== "quote") {
           while (content.startsWith(label + "\n") || content.startsWith(label + "\r\n"))
             content = content.slice(label.length).replace(/^\r?\n/, "");
         }
@@ -361,7 +362,7 @@ export function writingTools(
         }
         for (const ref of new Set(c.adopt ?? [])) links.push(adopted.get(ref)!);
         const origin: VersionOrigin = { writer: "ai", actor: agent.actor.id, owner, source, reason: kind, citations };
-        return { label, body: [label, content, ...links].join("\n"), origin };
+        return { label, body: [...(label ? [label] : []), content, ...links].join("\n"), origin };
       };
       if (inputSave.op === "create") {
         if (containsSensitiveText(inputSave.title)) denied();
@@ -392,10 +393,17 @@ export function writingTools(
         const doc = reads.get(c.note) ?? conflict();
         const { note, body } = doc.document;
         if (doc.revision !== c.revision) conflict();
-        if (!["paper", "idea", "source", "experiment", "post", "asset"].includes(note.type)) denied();
+        // The turn-local read checked editable metadata and visibility for both readers.
         const rendered = render(c, note.path);
         origins.set(c.note, rendered.origin);
-        if (c.replace && body.split(c.replace).length !== 2) conflict();
+        if (c.replace) {
+          const start = body.indexOf(c.replace);
+          if (start < 0 || body.indexOf(c.replace, start + 1) !== -1) conflict();
+        }
+        if (c.kind === "body") {
+          return { note: c.note, title: note.title, revision: c.revision,
+            body: c.replace ? body.replace(c.replace, () => rendered.body) : rendered.body };
+        }
         // Keep the existing attribution for an edit inside the same attributed paragraph.
         const prefix = rendered.label + "\n";
         const before = c.replace ? body.slice(0, body.indexOf(c.replace)) : "";

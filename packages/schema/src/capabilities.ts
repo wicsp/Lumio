@@ -52,7 +52,7 @@ export const KnowledgeShowArgs = z.strictObject({ ref: NoteReference });
 export const KnowledgeLinksArgs = z.strictObject({ ref: NoteReference });
 
 /**
- * AI 笔记（ADR 0051 第 4、6 节）：agent 只能新建和带版本更新 AI 笔记。
+ * AI 笔记（ADR 0051 第 4、6 节）：新建和更新 AI 笔记的专用字段。
  * Hub 填写 id、时间、generated_by，并把调用方所在的对话消息或 Job 加进 derived_from；
  * derived_from 中有调用方不可见的资源时拒绝。
  *
@@ -82,13 +82,24 @@ export const KnowledgeAiNoteUpdateArgs = z
   .refine((args) => args.title !== undefined || args.body !== undefined || args.tags !== undefined || args.derived_from !== undefined || args.evidence !== undefined, "Nothing to update");
 export const AI_NOTE_CAPABILITY_NAMES = ["knowledge.ainote.create", "knowledge.ainote.update"] as const;
 export const AI_NOTE_SUMMARIES = {
-  "knowledge.ainote.create": { en: "Write knowledge as an AI note (one note per topic) when the user asks to record something or a task requires it. You cannot write other note types.", zh: "把知识写成一份 AI 笔记（一件事一份），用于用户要求记下来或任务要求写入时。不能写其他类型的笔记。" },
+  "knowledge.ainote.create": { en: "Write knowledge as an AI note (one note per topic) when the user asks to record something or a task requires it. For existing notes use knowledge.note.update.", zh: "把知识写成一份 AI 笔记（一件事一份），用于用户要求记下来或任务要求写入时。已有笔记正文用 knowledge.note.update。" },
   "knowledge.ainote.update": { en: "Update an AI note, e.g. regenerate a summary. Requires the revision you last saw; returns CONFLICT if the user edited it since.", zh: "更新一份 AI 笔记（例如重新生成摘要）。需要带上次看到的版本；用户之后改过则返回冲突。" },
 } as const satisfies Record<(typeof AI_NOTE_CAPABILITY_NAMES)[number], { en: string; zh: string }>;
 export const KnowledgeAiNoteResult = z.strictObject({
   note: NoteRef,
   revision: KnowledgeRevision.describe("SHA-256 of the file after writing; pass as expected_revision next time"),
 });
+
+export const KnowledgeBodyArgs = z.strictObject({
+  note: z.union([idOf("pap"), idOf("src"), idOf("idea"), idOf("exp"), idOf("post"), idOf("ain"), idOf("ast")]),
+  expected_revision: KnowledgeRevision,
+  body: AiNoteBody,
+});
+export const KnowledgeBodyCommand = z.strictObject({
+  request_id: RequestId,
+  operation: z.strictObject({ op: z.literal("knowledge.note.update"), args: KnowledgeBodyArgs }),
+});
+export type KnowledgeBodyCommand = z.infer<typeof KnowledgeBodyCommand>;
 
 export const KnowledgeAiNoteCommand = z.strictObject({
   request_id: RequestId,
@@ -176,6 +187,9 @@ export const CAPABILITIES = [
     summary: { en: "Search the user's notes (papers, ideas, sources). Snippets are short; read a hit with knowledge.note.show.", zh: "搜索用户的笔记（论文、想法、资料）。片段很短，需要时用 knowledge.note.show 读全文。" } }),
   define({ name: "knowledge.note.show", kind: "read", args: KnowledgeShowArgs, result: NoteDetail,
     summary: { en: "Read one note in full.", zh: "读取一篇笔记的全文。" } }),
+  define({ name: "knowledge.note.update", kind: "write", args: KnowledgeBodyArgs, result: KnowledgeAiNoteResult,
+    summary: { en: "Replace the entire Markdown body of an authorized public note. Read it first, preserve links and attachments, use its revision and verify by reading again.",
+      zh: "按上次读取的版本替换获准公开笔记的完整 Markdown 正文，保留引用与附件，写后回读核验。" } }),
   define({ name: "knowledge.note.links", kind: "read", args: KnowledgeLinksArgs, result: LinksResult,
     summary: { en: "List a note's outgoing and incoming links.", zh: "列出一篇笔记的出链与反链。" } }),
   define({ name: ORIGINAL_CAPABILITY_NAME, kind: "read", args: KnowledgeOriginalShowArgs, result: KnowledgeOriginal, summary: ORIGINAL_SUMMARY }),

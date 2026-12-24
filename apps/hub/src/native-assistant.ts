@@ -1237,7 +1237,7 @@ export class NativeAssistant {
       !["running", "awaiting_approval"].includes(s.view.state)
     )
       throw problem("native.forbidden", "FORBIDDEN");
-    const aiNote = def && isAiNoteCapability(def.name);
+    const aiNote = def && (isAiNoteCapability(def.name) || def.name === "knowledge.note.update");
     const conversation = aiNote ? this.modules.resources.conversationSource(s.owner, active.turn) : undefined;
     if (aiNote && !conversation) throw problem("native.forbidden", "FORBIDDEN");
     const old = this.ai.db

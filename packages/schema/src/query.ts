@@ -81,7 +81,7 @@ export const NoteDetail = z.strictObject({
   note: NoteRef,
   frontmatter: z.record(z.string(), z.unknown()),
   body: z.string(),
-  revision: Sha256.optional().describe("File revision for versioned AI note updates"),
+  revision: Sha256.optional().describe("File revision for versioned note updates"),
 });
 
 export type NoteRef = z.infer<typeof NoteRef>;

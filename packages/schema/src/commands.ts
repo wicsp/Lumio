@@ -22,6 +22,7 @@ export const COMMANDS: CommandDefinition[] = [
   def("capture", "<url>", write),
   def("security review", "<note|original|task|job> <id>", ["include-private"]),
   def("original show", "<ref>", [], ORIGINAL_CAPABILITY_NAME),
+  def("note update", "<id>", ["revision", "file", ...write], "knowledge.note.update", { required: ["revision", "file"] }),
   def("ai-note create", "<title>", ["file", "tags", "sources", "model", ...write], AI_NOTE_CAPABILITY_NAMES[0], { required: ["file"] }),
   def("ai-note update", "<id>", ["revision", "title", "file", "tags", "sources", ...write], AI_NOTE_CAPABILITY_NAMES[1], { required: ["revision"] }),
   def("check", "", ["include-private", "vault"]), def("export bib", "<ref>", ["from", "out", "vault"]),

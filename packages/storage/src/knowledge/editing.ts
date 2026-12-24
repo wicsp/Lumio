@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { join, basename } from "node:path";
 import type { Database } from "bun:sqlite";
-import { AiNote, KnowledgeAiNoteUpdateArgs, KnowledgeAiNoteResult, RequestId, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult, type NoteDetail } from "@lumio/schema";
+import { KnowledgeBodyCommand, AiNote, KnowledgeAiNoteUpdateArgs, KnowledgeAiNoteResult, RequestId, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult, type NoteDetail } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
 import { editableMetadata, editKnowledgeDocument, parseFrontmatter, lexicalTerms, searchableText, rankRelated, referenceText, entityDirectory, aiNoteSources, type KnowledgeMetadataEdits } from "@lumio/knowledge";
 import { readIndex, withIndex, noteRef, type NoteRow, type IndexOptions } from "./index/store.ts";
@@ -42,6 +42,7 @@ interface Receipt {
     after: string;
     result: string;
     ready: number;
+    origin: string | null;
 }
 interface EditingHooks {
     origin?: VersionOrigin;
@@ -65,6 +66,8 @@ export class KnowledgeEditingStore {
    CREATE UNIQUE INDEX IF NOT EXISTS knowledge_edit_pending ON knowledge_edits(path) WHERE ready=0;
    CREATE TABLE IF NOT EXISTS knowledge_edit_versions(seq INTEGER PRIMARY KEY,root TEXT NOT NULL,note TEXT NOT NULL,actor TEXT NOT NULL,request TEXT NOT NULL,saved_at TEXT NOT NULL,UNIQUE(actor,request));
    CREATE INDEX IF NOT EXISTS knowledge_edit_versions_lookup ON knowledge_edit_versions(root,note,actor,seq);`);
+        if (!db.query("SELECT 1 FROM pragma_table_info('knowledge_edits') WHERE name='origin'").get())
+            db.exec("ALTER TABLE knowledge_edits ADD COLUMN origin TEXT");
     }
     static purgeHistory(db: Database, root: string, note: string): void {
         VersionStore.purge(db,root,note);
@@ -94,6 +97,11 @@ export class KnowledgeEditingStore {
     async update(actor: string, id: string, input: KnowledgeUpdateRequest, hooks: EditingHooks): Promise<KnowledgeUpdateResult> {
         return this.save(actor, id, KnowledgeUpdateRequest.parse(input), hooks);
     }
+    async updateBody(actor: string, input: KnowledgeBodyCommand, hooks: EditingHooks & { origin: VersionOrigin }) {
+        const { request_id, operation: { args: { note, expected_revision, body } } } = KnowledgeBodyCommand.parse(input);
+        const result = await this.save(actor, note, { request_id, expected_revision, body }, hooks);
+        return KnowledgeAiNoteResult.parse({ note: result.document.note, revision: result.revision });
+    }
     async updateAiNote(
         actor: string, requestId: string, input: KnowledgeAiNoteUpdateArgs,
         hooks: EditingHooks & Pick<AiNoteEdit, "validateSources">, currentSource?: string,
@@ -111,7 +119,11 @@ export class KnowledgeEditingStore {
     ): Promise<KnowledgeUpdateResult> {
         const root = await realpath(this.root);
         const { validateSources, ...aiArgs } = ai ?? {};
-        const fingerprint = hash(JSON.stringify({ root, id, ...request, ...(ai ? { ai: aiArgs } : {}) }));
+        const bodyOnly = !ai && request.title === undefined;
+        const fingerprint = hash(JSON.stringify({ root, id, ...request, ...(ai ? { ai: aiArgs } : {}),
+            ...(bodyOnly ? { origin: hooks.origin } : {}) }));
+        const origin: VersionOrigin = hooks.origin ??
+            {actor,owner:ai ? undefined : actor,writer:ai ? "ai" : "human",reason:"edit",source:ai?.currentSource};
         let receipt = this.db.query<Receipt, [
             string,
             string
@@ -125,7 +137,7 @@ export class KnowledgeEditingStore {
         let row: NoteRow, before: Buffer, current: KnowledgeDocument;
         try {
             row = await indexed(root, id, this.options);
-            if (ai && row.type !== "ai-note")
+            if ((bodyOnly && row.private) || (ai && row.type !== "ai-note"))
                 fail("NOTE_NOT_EDITABLE");
             if (receipt && receipt.path !== row.path)
                 fail("REVISION_CONFLICT");
@@ -166,7 +178,7 @@ export class KnowledgeEditingStore {
             if (stale)
                 await this.settle(stale, before, hooks);
             this.db.transaction(() => {
-                this.db.query("INSERT INTO knowledge_edits(actor,request_id,fingerprint,path,before,after,result) VALUES (?,?,?,?,?,?,?)").run(actor, request.request_id, fingerprint, row.path, before.toString("utf8"), after.toString("utf8"), JSON.stringify(result));
+                this.db.query("INSERT INTO knowledge_edits(actor,request_id,fingerprint,path,before,after,result,origin) VALUES (?,?,?,?,?,?,?,?)").run(actor, request.request_id, fingerprint, row.path, before.toString("utf8"), after.toString("utf8"), JSON.stringify(result), JSON.stringify(origin));
                 if (!before.equals(after)) this.db.query(
                     "INSERT INTO knowledge_edit_versions(root,note,actor,request,saved_at) VALUES(?,?,?,?,?)",
                 ).run(root, id, actor, request.request_id, hooks.now.toISOString());
@@ -211,8 +223,8 @@ export class KnowledgeEditingStore {
         if (!old.equals(after))
             await hooks.finalize(result.document, after, actor);
         this.db.transaction(() => {
-            new VersionStore(this.db,root).record(id,row.path,receipt!.before,receipt!.after,hooks.origin ??
-                {actor,owner:ai ? undefined : actor,writer:ai ? "ai" : "human",reason:"edit",source:ai?.currentSource},hooks.now);
+            new VersionStore(this.db,root).record(id,row.path,receipt!.before,receipt!.after,
+                receipt!.origin ? JSON.parse(receipt!.origin) : origin, hooks.now);
             hooks.audit(result.document, actor); this.db.query("UPDATE knowledge_edits SET ready=1 WHERE actor=? AND request_id=?").run(actor, request.request_id); })();
         return result;
     }
@@ -236,7 +248,7 @@ export class KnowledgeEditingStore {
         this.db.transaction(() => {
             const ai = result.document.note.type === "ai-note" && result.document.frontmatter.generated_by === stale.actor;
             new VersionStore(this.db,this.root).record(result.document.note.id!,stale.path,stale.before,stale.after,
-                {actor:stale.actor,owner:ai ? undefined : stale.actor,writer:ai ? "ai" : "human",reason:"recovered"});
+                stale.origin ? JSON.parse(stale.origin) : {actor:stale.actor,owner:ai ? undefined : stale.actor,writer:ai ? "ai" : "human",reason:"recovered"});
             hooks.audit(result.document, stale.actor); this.db.query("UPDATE knowledge_edits SET ready=1 WHERE actor=? AND request_id=?").run(stale.actor, stale.request_id); })();
     }
     private abandon(actor: string, request: string): void { this.db.query("UPDATE knowledge_edits SET ready=-1 WHERE actor=? AND request_id=?").run(actor, request); }

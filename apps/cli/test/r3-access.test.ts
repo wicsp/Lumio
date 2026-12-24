@@ -60,6 +60,14 @@ test("every catalog capability has an executable CLI command returning its resul
   await run("knowledge.note.show", ["show", ref]); await run("knowledge.note.links", ["links", ref]);
   const file = join(temp, "ai-note.md");
   await writeFile(file, "Synthetic AI note body");
+  const original = NoteDetail.parse(await run("knowledge.note.show", ["show", "idea_00000000000000000000000004"]));
+  await writeFile(file, original.body + "New closing paragraph.");
+  const updated = KnowledgeAiNoteResult.parse(await run("knowledge.note.update",
+    ["note", "update", original.note.id!, "--revision", original.revision!, "--file", file]));
+  const reread = NoteDetail.parse(await run("knowledge.note.show", ["show", original.note.id!]));
+  expect(reread.revision).toBe(updated.revision);
+  expect(reread.body).toBe(original.body + "New closing paragraph.");
+  await writeFile(file, "Synthetic AI note body");
   const ai = KnowledgeAiNoteResult.parse(await run(AI_NOTE_CAPABILITY_NAMES[0], ["ai-note", "create", "Synthetic AI note", "--file", file, "--sources", JSON.stringify([task.task.id])]));
   const aiDetail = NoteDetail.parse(await run("knowledge.note.show", ["show", ai.note.id!]));
   expect(aiDetail.revision).toBe(ai.revision);
