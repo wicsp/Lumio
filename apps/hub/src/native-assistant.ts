@@ -755,6 +755,11 @@ export class NativeAssistant {
         this.ai.db.query("DELETE FROM assistant_pi WHERE owner=?").run(owner);
         if(input.tool_protocol==="pi") this.ai.db.query("INSERT INTO assistant_pi VALUES (?,?)").run(owner,previous.revision+1);
         if(pin && !this.validResearch(owner,pin)) throw problem("ai.conflict","CONFLICT");
+        // guard() disallows protocol changes while any delivery is pending.
+        // Transfer only those receipts. Historical and unrelated jobs stay pinned.
+        this.ai.db.query(`UPDATE assistant_findings SET revision=? WHERE revision=? AND outcome IS NULL
+          AND turn IN (SELECT id FROM assistant_turns WHERE conversation=?)`)
+          .run(previous.revision + 1, previous.revision, conversation);
         this.modules.research.bind(owner,conversation,previous.revision+1,pin);
         const binding = this.foreground(owner);
         this.ai.putReceipt(scope, input.request_id, fingerprint, binding);

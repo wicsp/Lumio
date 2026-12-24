@@ -14,6 +14,7 @@ import type { HubStore } from "./store.ts";
 import type { SelectModel } from "./revisions.ts";
 import { publicInput } from "./revisions.ts";
 import { containsSensitiveText } from "./security-review.ts";
+import { manifestName } from "./typst-publications.ts";
 import { text } from "./messages.ts";
 
 type Services = {
@@ -35,6 +36,7 @@ type Event = {
   turn: string;
   kind: "work" | "research" | "reading";
   attempts: number;
+  due: number;
   owner: string;
   conversation: string;
   revision: number;
@@ -152,7 +154,8 @@ export class AssistantDelivery {
         entry.typst = typst;
         // Old text can describe a local build or a retry that has since succeeded.
         // The durable receipt is the authority for the current delivery state.
-        entry.content = text(typst === "pending" ? "assistant.delivery.typst_pending" : "assistant.delivery.typst_saved");
+        if (typst === "pending") entry.content = text("assistant.delivery.typst_pending");
+        else if (entry.content === text("assistant.delivery.typst_pending")) entry.content = text("assistant.delivery.typst_saved");
       }
     }
     return DiscussionPage.parse({ ...page, utterances });
@@ -214,7 +217,6 @@ export class AssistantDelivery {
     event: Event,
     content: string | undefined,
     outcome: string,
-    evidence?: { message: string; summary: string },
     reportedBy?:string,
   ) {
     if (this.m.signal.aborted || !this.m.assistantMain.isMain(event.owner, event.conversation)) {
@@ -230,8 +232,6 @@ export class AssistantDelivery {
         .run(content ? "say" : outcome, content ?? null, this.now().toISOString(), event.job);
       if(changed.changes && reportedBy)
         this.db.query("INSERT INTO assistant_report_refs(job,message) VALUES(?,?)").run(event.job,reportedBy);
-      if (changed.changes && evidence)
-        this.m.noteMemory?.enqueueFinding(event.owner, evidence.message, event.job, evidence.summary);
     })();
   }
 
@@ -254,7 +254,7 @@ export class AssistantDelivery {
         (call.name==="execution__job__show" && FinalJobStatus.safeParse(r.status).success) ||
         (call.name==="reading__status" && !!r.report);
     }) ? answer.id : undefined;
-    return { receipt,message: message.id, user: message.content.slice(0, 3200), assistant: answer?.content.slice(0, 2400) };
+    return { desk: input.desk, receipt,message: message.id, user: message.content.slice(0, 3200), assistant: answer?.content.slice(0, 2400) };
   }
 
   /** Only the originating owner, main conversation and active binding can read a report. */
@@ -288,18 +288,16 @@ export class AssistantDelivery {
     const work=event.kind==="work", reading=event.kind==="reading";
     const research=event.kind==="research"?m.research.row(event.job):undefined;
     if(event.kind==="research" && (!research || research.mode!=="answer" || research.owner!==owner ||
-       research.turn!==turn || research.revision!==event.revision || !m.research.role(owner,research.revision))) return;
+       research.turn!==turn || research.conversation!==conversation ||
+       (research.revision!==event.revision && !research.output && job.status==="done"))) return;
     const report = work
       ? m.assistantWork.replies(owner, conversation, [turn]).find((r) => r.job === event.job)
       : undefined;
     const output =
       research?.output && job.status === "done" ? ResearchOutput.parse(JSON.parse(research.output)) : undefined;
     const verified = reading ? await m.readings.get(owner, event.job) : undefined;
-    const authorized = () =>
-      this.db
-        .query("SELECT 1 FROM assistant_readings WHERE job=? AND owner=? AND profile=?")
-        .get(event.job, owner, binding.effective ?? null);
-    if (reading && (!authorized() || !verified?.report)) return;
+    // Readings.get revalidates the original sources, owner and reading profile.
+    if (reading && (!verified?.report || verified.turn !== turn)) return;
     const result = verified
       ? {
           question: verified.question,
@@ -317,7 +315,7 @@ export class AssistantDelivery {
         : { status: job.status, output, coverage: m.research.question(event.job) };
     const summary = JSON.stringify(result);
     if (containsSensitiveText(summary) || (work && !report)) return;
-    return {result,summary,verified,output,authorized};
+    return {result,summary,verified,output};
   }
 
   private async deliver(event: Event, job: Job) {
@@ -332,7 +330,14 @@ export class AssistantDelivery {
     if (work && job.status === "done" && m.publications.state(owner,event.job)) {
       try {
         await m.publications.save(owner,event.job);
-        return this.commit(event, text("assistant.delivery.typst_saved"), "say");
+        const report = job.result?.report ?? "";
+        const edition = manifestName(report)?.slice(0, -".lumio.json".length);
+        const label = edition && !containsSensitiveText(edition) ? edition + " · " : "";
+        // Quote a short, plain change description as a report, never as verified status.
+        const change = report.split(/\r?\n/).map(line => line.trim())
+          .find(line => line && !line.includes(".lumio.json") && line.length <= 180 && !/[`<>[\]\/\\]/.test(line));
+        const detail = change && !containsSensitiveText(report) ? "\n\n" + text("assistant.delivery.changes", change) : "";
+        return this.commit(event, label + text("assistant.delivery.typst_saved") + detail, "say");
       } catch {
         if (m.signal.aborted) return;
         if (event.attempts < 3) return this.later(event, 5000 * 2**event.attempts, true);
@@ -348,25 +353,21 @@ export class AssistantDelivery {
         .get(event.job);
     if (reading && !subscribed()) return this.commit(event, undefined, "silent");
     if (research?.mode==="observe") return fallback();
-    const latest = store.latestTurn(conversation);
-    const watermark = store.inputs.highWater(conversation);
-    const stamp = () => [
-      store.latestTurn(conversation)?.id,
-      store.inputs.highWater(conversation),
-      m.native.foreground(owner).revision,
-    ];
-    const stale = () => JSON.stringify(stamp()) !== JSON.stringify([latest?.id, watermark, binding.revision]);
-    const waiting = store.inputs
-      .command(owner, { action: "list", conversation, pending: true }, this.now().toISOString())
-      .items.some((r) => r.status === "waiting");
-    // A slow foreground turn must not spend the retry budget or discard the finding.
-    if (latest?.status === "running") return this.later(event, 2500);
-    if (waiting && event.attempts < 12) return this.later(event, 2500, true);
     const original = await this.exchange(event, turn);
-    if (!original || event.revision !== binding.revision) return fallback();
-    const data = await this.evidence(event,job);
+    if (!original) return fallback();
+    const data = await this.evidence(event, job);
+    // A foreground switch transfers the pending receipt in the binding transaction.
+    // Re-read that receipt rather than publishing a stale draft or a fallback.
+    const switched = () => m.native.foreground(owner).revision !== event.revision;
+    if (switched()) {
+      const next = this.db.query("SELECT 1 FROM assistant_findings WHERE job=? AND revision<>?").get(event.job,event.revision);
+      return next ? this.later(event, 1000) : fallback();
+    }
     if (!data) return fallback();
-    const {result,summary,verified,output,authorized}=data;
+    const {result,summary,verified,output}=data;
+    if (research && job.status === "cancelled") return this.commit(event, undefined, "silent");
+    if (work || output?.answer || verified?.report)
+      m.noteMemory?.enqueueFinding(owner, original.message, event.job, summary);
     if (research && job.status === "done") {
       const coverage = m.research.question(event.job);
       if (coverage && coverage.version > coverage.covered) {
@@ -376,13 +377,17 @@ export class AssistantDelivery {
         if (newer) return this.commit(event, undefined, "superseded");
       }
     }
-    const evidence = work || output?.answer || verified?.report ? { message: original.message, summary } : undefined;
-    if (research && job.status === "cancelled") return this.commit(event, undefined, "silent");
     const empty = !!research && job.status === "done" && !output?.answer;
-    // Save the verified result independently of model availability. The memory queue
-    // deduplicates by Job even if an unpublished draft has to be discarded.
-    if (evidence && !stale()) this.m.noteMemory?.enqueueFinding(owner, evidence.message, event.job, evidence.summary);
-    const recent = store.discussion(owner, { conversation }).items.slice(-7);
+    // Only speaking waits for the foreground. Waiting is not a failed attempt.
+    const busy = () => store.latestTurn(conversation)?.status === "running" ||
+      store.inputs.command(owner, {action:"list", conversation, pending:true}, this.now().toISOString())
+        .items.some(i => i.status === "waiting" && this.now().getTime() - Date.parse(i.accepted) < 30000);
+    if (busy()) return this.later(event, 2500);
+    const context = () => store.discussion(owner, { conversation, desk: original.desk }).items
+      .filter(item => (item.linked_desk ?? item.desk) === original.desk)
+      .slice(-7);
+    const recent = context();
+    const head = recent.at(-1)?.turn;
     const exchanges = [];
     for (const item of recent) {
       if (item.turn === turn) continue;
@@ -402,7 +407,7 @@ export class AssistantDelivery {
         ? m.ai.model(owner, binding.effective)
         : this.select(owner);
     if (!selected && !binding.session) throw new Error("foreground unavailable");
-    const current = () => !this.m.signal.aborted && m.assistantMain.isMain(owner, conversation) && !stale();
+    const current = () => !this.m.signal.aborted && m.assistantMain.isMain(owner, conversation) && !switched() && !busy() && context().at(-1)?.turn === head;
     if (!current()) return this.later(event, 1000);
     const supplements = research
       ? store.inputs.deliveries
@@ -425,7 +430,7 @@ export class AssistantDelivery {
             supplements,
             result,
             ...(empty && {no_result:true}),
-            already_waited: event.attempts > 0,
+            already_waited: event.due > 0,
           }),
         },
       ],
@@ -442,14 +447,11 @@ export class AssistantDelivery {
     const decision = interpretDecision(reply.content);
     if (reading && (!subscribed() || !(await m.readings.get(owner, event.job)).report)) return fallback();
     if (!(await this.exchange(event, turn))) return fallback();
-    if (!current()) {
-      if (work && event.attempts >= 3) return fallback();
-      return this.later(event, 1500, true);
-    }
-    if (decision.action === "defer" && !event.attempts) return this.later(event, 15000, true);
+    if (!current()) return this.later(event, 1500);
+    if (decision.action === "defer" && !event.due) return this.later(event, 15000);
     if (decision.receipt && [original,...exchanges].some(x=>x.receipt===decision.receipt))
-      return this.commit(event,undefined,"reported",evidence,decision.receipt);
+      return this.commit(event,undefined,"reported",decision.receipt);
     const required = empty ? text("assistant.delivery.empty") : work || (research && job.status!=="done") ? this.fallback(job) : undefined;
-    this.commit(event, decision.content ?? required, "silent", evidence);
+    this.commit(event, decision.content ?? required, "silent");
   }
 }

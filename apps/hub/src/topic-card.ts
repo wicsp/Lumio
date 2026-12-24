@@ -21,11 +21,10 @@ interface TopicModules {
   deskStore: import("./desk-store.ts").DeskStore;
   work: import("@lumio/work").WorkService;
   capabilities: import("./capabilities.ts").Capabilities;
-  semantic: import("./semantic-search.ts").SemanticSearch;
   signal: AbortSignal;
 }
 
-type Candidate = { task: WorkTask; signal?: TopicSignal; runs: TopicSignal["runs"] };
+type Candidate = { task: WorkTask; signal: TopicSignal; runs: TopicSignal["runs"] };
 
 // Gather facts before ranking. An edge to a dependency explains impact but
 // never creates a dependency or gives a model permission to change a task.
@@ -68,13 +67,10 @@ export function taskEvidence(
         queue.push(dep);
       }
   }
-  const sorted = [...visible.values()].sort(
-    (a, b) => Number(b.outcome === "open") - Number(a.outcome === "open") || b.updated.localeCompare(a.updated),
-  );
-  const candidates: Candidate[] = sorted.map((task) => ({
-    task,
-    signal: signals.get(task.id),
-    runs: runs.get(task.id) ?? [],
+  const candidates: Candidate[] = [...signals.values()].map(signal => ({
+    task: visible.get(signal.task)!,
+    signal,
+    runs: signal.runs,
   }));
   return { candidates, signals: [...signals.values()] };
 }
@@ -187,13 +183,13 @@ export class TopicCards {
     try {
       const provider = this.select(owner);
       if (!provider) return fallback;
-      const similar = await this.m.semantic.hits(owner, topic.scope || topic.title, undefined, 8).catch(() => []);
-      const hints = new Set(similar.map((h) => h.note.id));
-      const score = (c: Candidate) => (c.signal ? 2 : Number(c.task.references.some((r) => hints.has(r.id))));
-      const rows = candidates
-        .filter((c) => !containsSensitiveText(c.task.title + " " + c.task.description))
-        .sort((a, b) => score(b) - score(a))
-        .slice(0, 48);
+      const running = candidates.filter(({ task, runs }) => {
+        if (task.outcome !== "open" || task.turn.reason !== "working") return false;
+        const branches = task.turn.parallel ?? [{job: task.turn.job}];
+        return runs?.some(r => r.status === "running" && branches.some(b => b.job === r.id)) &&
+          !containsSensitiveText(task.title + " " + task.description);
+      });
+      const rows = running.slice(0, 48);
       if (!rows.length) return fallback;
       const data = JSON.stringify({
         title: topic.title,
@@ -204,8 +200,8 @@ export class TopicCards {
           i,
           title: t.title.slice(0, 180),
           detail: t.description.slice(0, 200),
-          reason: signal?.reason,
-          via: signal?.via,
+          reason: signal.reason,
+          via: signal.via,
           status: t.outcome,
           turn: t.turn.reason,
           blocked: t.blocked_by?.length,
@@ -241,9 +237,6 @@ export class TopicCards {
         if (!Number.isSafeInteger(item.i) || !row || typeof item.why !== "string" || !item.why.trim()) return fallback;
         selected.set(row.task.id, {
           ...row.signal,
-          reason: row.signal?.reason ?? "model",
-          task: row.task.id,
-          runs: row.runs,
           explanation: item.why.slice(0, 250),
         });
       }
@@ -262,7 +255,7 @@ export class TopicCards {
         ...fallback,
         evaluator: "model",
         signals: [...manual, ...[...selected.values()].filter((s) => s.reason !== "watch")].slice(0, 200),
-        partial: candidates.length > rows.length,
+        partial: fallback.partial || running.length > rows.length,
         summary: cite(answer.summary).slice(0, 600),
         recent_changes: cite(answer.recent_changes ?? "").slice(0, 600),
         suggested_next: cite(answer.suggested_next ?? "").slice(0, 400),
