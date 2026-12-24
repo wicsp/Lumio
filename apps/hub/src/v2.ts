@@ -9,7 +9,7 @@ import { inspectConversationContext, exportTurnDiagnostics, inspectTurns } from 
 import { readDeskBrief, briefInputsFor, briefFingerprint, buildHeuristicBrief, generateDeskBrief } from "./desk-brief.ts";
 import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
-import { Id, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
+import { Id, KnowledgeBodyCommand, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
 import { AssistantChatStopRequest, AssistantTurn, AssistantMessagePage, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import { randomBytes } from "node:crypto";
@@ -54,6 +54,7 @@ export const V2_ROUTES = [
   { operation: "explorations.command", method: "POST", pattern: /^\/v2\/explorations\/commands$/, path: "/v2/explorations/commands" },
   { operation: "show", method: "GET", pattern: /^\/v2\/knowledge\/originals$/, path: "/v2/knowledge/originals" },
   { operation: "resource.read", method: "GET", pattern: /^\/v2\/resources\/([^/]+)$/, path: "/v2/resources/<id>" },
+  { operation: "knowledge.note.update", method: "POST", pattern: /^\/v2\/knowledge\/note-commands$/, path: "/v2/knowledge/note-commands" },
   { operation: "knowledge.ai-note", method: "POST", pattern: /^\/v2\/knowledge\/ai-note-commands$/, path: "/v2/knowledge/ai-note-commands" },
   { operation: "knowledge.graph", method: "GET", pattern: /^\/v2\/knowledge\/graph$/, path: "/v2/knowledge/graph" },
   { operation: "knowledge.delete", method: "DELETE", pattern: /^\/v2\/knowledge\/notes\/([a-z]+_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/knowledge/notes/<id>" },
@@ -402,8 +403,9 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         : summary;
       return Response.json(ResourceSummary.parse(result), { headers: { "Cache-Control": "no-store" } });
     }
-    if (route.operation === "knowledge.ai-note") {
-      const parsed = KnowledgeAiNoteCommand.safeParse(await json(request));
+    if (route.operation === "knowledge.ai-note" || route.operation === "knowledge.note.update") {
+      const schema = route.operation === "knowledge.ai-note" ? KnowledgeAiNoteCommand : KnowledgeBodyCommand;
+      const parsed = schema.safeParse(await json(request));
       if (!parsed.success) throw new HubError("INVALID", { key: "capability.invalid", args: [] });
       audited = true;
       const result = await modules.capabilities.execute(parsed.data.operation.op, parsed.data.operation.args, identity, parsed.data.request_id);

@@ -43,6 +43,7 @@ const otherNoteWrites = new Set([
   "knowledge__idea__save_discussion",
   "knowledge__ainote__create",
   "knowledge__ainote__update",
+  "knowledge__note__update",
 ]);
 function family(name: string, args: Record<string, unknown>) {
   if (otherNoteWrites.has(name)) return "writing__save";

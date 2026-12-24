@@ -1,10 +1,30 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AI_NOTE_CAPABILITY_NAMES, KnowledgeAiNoteCommand } from "@lumio/schema";
+import { AI_NOTE_CAPABILITY_NAMES, KnowledgeBodyCommand, KnowledgeAiNoteCommand } from "@lumio/schema";
 import { ApiClientError, createClient } from "@lumio/api-client";
 import { language } from "@lumio/platform";
 import { hubCredentials } from "./config.ts";
 import { text as msg } from "./messages.ts";
+
+export async function runNoteUpdate(args: string[], log: (line: string) => void): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true,
+    options: {
+      json: { type: "boolean" }, file: { type: "string" }, revision: { type: "string" }, "request-id": { type: "string" },
+    },
+  });
+  const invalid = () => new ApiClientError({ code: "INVALID", message: msg("note_update.invalid") });
+  if (positionals.length !== 2 || positionals[0] !== "update" || !values.file || !values.revision) throw invalid();
+  const body = await (values.file === "-" ? Bun.stdin.text() : Bun.file(values.file).text());
+  const command = KnowledgeBodyCommand.safeParse({
+    request_id: values["request-id"] ?? randomUUID(),
+    operation: { op: "knowledge.note.update", args: { note: positionals[1], expected_revision: values.revision, body } },
+  });
+  if (!command.success) throw invalid();
+  const result = await createClient({ ...hubCredentials(), language: language() }).noteBodyCommand(command.data);
+  log(values.json ? JSON.stringify(result) : `${result.note.id}  ${result.note.path}  ${result.revision}`);
+  return 0;
+}
 
 export async function runAiNote(args: string[], log: (line: string) => void): Promise<number> {
   const [action, ...rest] = args;

@@ -60,7 +60,7 @@ import {
   AssistantConfigUpdate, AssistantConfigView,
 } from "./assistant.ts";
 import { AgentInfo, AgentRevokeRequest, AgentTokenIssued, AgentTokenRequest, JobAccess } from "./access.ts";
-import { CapabilityChange, KnowledgeAiNoteCommand } from "./capabilities.ts";
+import { CapabilityChange, KnowledgeBodyCommand, KnowledgeAiNoteCommand } from "./capabilities.ts";
 import { HandoffPlan, PlanRun, PlanTemplate } from "./plan.ts";
 import { NotificationEvent, PushDevice, PushDeviceUpdate, PushPublicKey, PushSubscriptionInput, PushTestResult } from "./notifications.ts";
 import { ExecutionRoutine, ExecutionRoutineCommandRequest, ExecutionRoutineInfo } from "./execution.ts";
@@ -130,6 +130,7 @@ export const CONTRACTS = {
   post: Post,
   asset: Asset,
   "ai-note": AiNote,
+  "note-body-command": KnowledgeBodyCommand,
   "ai-note-command": KnowledgeAiNoteCommand,
   "resource-summary": ResourceSummary,
   "reading-feed": ReadingFeed, "reading-update": ReadingUpdate, "reading-command": ReadingCommand,

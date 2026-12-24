@@ -1,7 +1,6 @@
 import {deviceFiles} from "./device-files.ts";
 import {attachmentHits} from "./file-tools.ts";
 import {containsSensitiveText} from "@lumio/foundation";
-import { CoreError } from "@lumio/foundation";
 import type { SemanticSearch } from "./semantic-search.ts";
 import type { AiNotes } from "./ai-notes.ts";
 import type { ConversationSource, Resources } from "./resources.ts";
@@ -10,10 +9,10 @@ import type { WorkCommands } from "./work-commands.ts";
 import { WorkError, type WorkService } from "@lumio/work";
 import type { ExecutionRoutines } from "@lumio/execution";
 import { assertNoteVisible } from "./trash.ts";
-import { AI_NOTE_CAPABILITY_NAMES, KnowledgeAiNoteCommand, ORIGINAL_CAPABILITY_NAME, capability, RESPONSE_REASONS, CAPABILITIES, toolName, WorkCommandRequest, WorkAttention, type CapabilityChange, type CapabilityNameOf, type WorkTaskDetail } from "@lumio/schema";
+import { AI_NOTE_CAPABILITY_NAMES, KnowledgeBodyCommand, KnowledgeAiNoteCommand, ORIGINAL_CAPABILITY_NAME, capability, RESPONSE_REASONS, CAPABILITIES, toolName, WorkCommandRequest, WorkAttention, type CapabilityChange, type CapabilityNameOf, type WorkTaskDetail } from "@lumio/schema";
 import { describeInput, ToolInputError, type AssistantTool } from "@lumio/assistant";
 import { KnowledgeService } from "@lumio/knowledge";
-import { FileKnowledgeRepository, readKnowledgeDocument, showOriginal, type SqliteAssistantStore, type SqliteWorkStore } from "@lumio/storage";
+import { FileKnowledgeRepository, showOriginal, type SqliteAssistantStore, type SqliteWorkStore } from "@lumio/storage";
 import type { HubStore, Identity } from "./store.ts";
 import type { HubConfig } from "./config.ts";
 import { authorize } from "./authorize.ts";
@@ -88,7 +87,7 @@ export class Capabilities {
         const humanOwner = this.store.actors().some(value => value.id === context.owner && value.role === "human");
         // This closure is assembled in process. Owner/delegation never comes from capability arguments or an HTTP token.
         let conversation: ConversationSource | undefined;
-        if (isAiNoteCapability(def.name)) {
+        if (isAiNoteCapability(def.name) || def.name === "knowledge.note.update") {
           const turn = this.modules.assistantStore.call(context.request)?.turn;
           conversation = humanOwner && turn ? this.modules.resources.conversationSource(context.owner, turn) : undefined;
           if (!conversation) throw new HubError("FORBIDDEN", { key: "knowledge.ai_note_source_unavailable", args: [] });
@@ -122,7 +121,7 @@ export class Capabilities {
     }
     const args = parsed.data as Record<string, unknown>;
     const aiNote = isAiNoteCapability(name);
-    const operation = aiNote ? "knowledge.ai-note" : def.kind === "write" ? "work.command" : name.startsWith("knowledge.") ? name.split(".")[2]!
+    const operation = name === "knowledge.note.update" ? name : aiNote ? "knowledge.ai-note" : def.kind === "write" ? "work.command" : name.startsWith("knowledge.") ? name.split(".")[2]!
       : name.startsWith("work.") ? "work.read" : name === "approval.proposal.list" ? "proposals" : "execution.read";
     const decision = this.decide(identity.actor, { operation, ...(def.kind === "write" ? { command: name, args } : {}), includePrivate });
     const taskProposal = isTaskProposalCapability(name);
@@ -138,8 +137,8 @@ export class Capabilities {
       this.store.audit(identity, name, "allow", undefined, `read:${original.note.id}`);
       return { result: def.result.parse(original) };
     }
-    if (aiNote) {
-      const input = KnowledgeAiNoteCommand.safeParse({ request_id: requestId, operation: { op: name, args } });
+    if (aiNote || name === "knowledge.note.update") {
+      const input = (name === "knowledge.note.update" ? KnowledgeBodyCommand : KnowledgeAiNoteCommand).safeParse({ request_id: requestId, operation: { op: name, args } });
       if (!input.success) throw new HubError("INVALID", { key: "capability.envelope", args: [] });
       if (!this.modules.aiNotes) throw new HubError("INVALID", { key: "knowledge.no_vault", args: [] });
       const result = await this.modules.aiNotes.execute(input.data, identity, conversation);
@@ -229,14 +228,7 @@ export class Capabilities {
         if (name === "knowledge.note.show") {
           const detail = await this.knowledge!.show(String(args.ref), options);
           if (detail.note.id) assertNoteVisible(this.store.db, detail.note.id);
-          if (!detail.note.id || detail.note.type !== "ai-note" && (identity.actor.role !== "agent" || privateAllowed)) return detail;
-          try {
-            const { document, revision } = await readKnowledgeDocument(this.config.vault, detail.note.id, { stateDir: this.config.stateDir });
-            return { ...document, revision };
-          } catch (cause) {
-            if (cause instanceof CoreError && cause.code === "NOTE_NOT_EDITABLE") return detail;
-            throw cause;
-          }
+          return detail;
         }
         const links = await this.knowledge!.links(String(args.ref), options);
         const id = links.note.id;

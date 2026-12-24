@@ -570,7 +570,9 @@ export class AssistantService {
           if (i === offset) return last.content;
         }
       };
-      const turnTools: AssistantTool[] = [...this.tools, ...recallTools, ...(target?.routing ? [target.routing.tool] : []),
+      // Main conversations must use writing__save with its turn-local reads and hold checks.
+      const baseTools = workbench ? this.tools.filter(tool => tool.capability !== "knowledge.note.update") : this.tools;
+      const turnTools: AssistantTool[] = [...baseTools, ...recallTools, ...(target?.routing ? [target.routing.tool] : []),
         ...(workbench && !request.glance && !state.idea ? [clockTool(() => this.context.now(), turn.user.created)] : []),
         ...(stable && target?.pi ? this.context.piToolsForTurn?.(request,scope) ?? [] : []),
         ...(this.context.toolsForTurn?.(request, scope, previousReply) ?? []),

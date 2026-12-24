@@ -31,7 +31,7 @@ describe("capability catalog (ADR 0029 §2)", () => {
 
   test("writes include Work proposals and own-proposal withdrawal; approval decisions are absent", () => {
     const writes = CAPABILITIES.filter((item) => item.kind === "write").map((item) => item.name).sort();
-    expect(writes).toEqual(["approval.proposal.withdraw", "knowledge.ainote.create", "knowledge.ainote.update", "work.project.create", "work.project.update", "work.task.comment", "work.task.create", "work.task.dispatch", "work.task.hand", "work.task.plan.set", "work.task.update"]);
+    expect(writes).toEqual(["approval.proposal.withdraw", "knowledge.ainote.create", "knowledge.ainote.update", "knowledge.note.update", "work.project.create", "work.project.update", "work.task.comment", "work.task.create", "work.task.dispatch", "work.task.hand", "work.task.plan.set", "work.task.update"]);
     for (const name of writes.filter(name => name.startsWith("work."))) expect(WorkCommand.options.some((option) => option.shape.op.value === name)).toBe(true);
     expect(CAPABILITY_NAMES.some((name) => /accept|reject|routine\.(create|update)|privileged/.test(name))).toBe(false);
   });

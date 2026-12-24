@@ -113,6 +113,17 @@ export class Revisions {
         continue;
       }
       const input = publicInput(this.modules, identity.actor.id, ref.id, true);
+      // Owner-visible native messages have no API turn receipt. Preserve the verified
+      // reference for body edits without exposing a transcript or guessing a quote.
+      if (!input && row.owner === identity.actor.id) {
+        const origin: VersionOrigin = JSON.parse(row.origin);
+        const message = this.modules.assistantStore.message(ref.id);
+        if (origin.reason === "body" && origin.source === ref.id && message?.role === "user" &&
+            this.modules.assistantStore.conversation(message.conversation)?.native_session) {
+          evidence.push(ref);
+          continue;
+        }
+      }
       if (!input || !(await Promise.all(input.ids.map(visible))).every(Boolean)) denied();
       evidence.push({
         ...ref,

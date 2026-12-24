@@ -10,17 +10,21 @@ const contribution = z.strictObject({
   adopt: z.array(z.union([FileCitation, idOf("art")])).min(1).max(4).optional().describe("Keep independent copies in this note, embedding images. Exact file:, attachment: or art_ refs only."),
   sources: z.array(z.union([Id, FileCitation])).max(8).optional(),
 });
+const editTarget = {
+  note: Id,
+  revision: KnowledgeRevision,
+  replace: z.string().min(1).max(32000).optional(),
+};
 export const WritingSave = z.discriminatedUnion("op", [
   contribution.extend({ op: z.literal("create"), title: z.string().trim().min(1).max(200) }),
   z.strictObject({
     op: z.literal("edit"),
     changes: z
       .array(
-        contribution.extend({
-          note: Id,
-          revision: KnowledgeRevision,
-          replace: z.string().min(1).max(32000).optional(),
-        }),
+        z.discriminatedUnion("kind", [
+          contribution.extend(editTarget),
+          contribution.extend({ ...editTarget, kind: z.literal("body"), text: z.string().max(500000) }),
+        ]),
       )
       .min(1)
       .max(8)

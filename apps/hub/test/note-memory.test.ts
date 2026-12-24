@@ -1601,3 +1601,93 @@ test("archive excludes only the originating desk from recall and maintenance, pr
     await f.close();
   }
 });
+
+test("public body updates round-trip every note type, attribution, links and originals through the Hub", async () => {
+  const f = await fixture();
+  try {
+    const agent = f.hub.store.createActor("editor", "agent");
+    const token = f.hub.store.createToken("editor", "editor");
+    const ai = await f.call("knowledge/ai-note-commands", {
+      request_id: randomUUID(), operation: { op: "knowledge.ainote.create", args: { title: "Digest", body: "Initial draft" } },
+    }, token);
+    const digest = (await ai.json() as { note: { id: string } }).note.id;
+    const paper = "pap_00000000000000000000000001";
+    const source = "src_00000000000000000000000005";
+    const original = await writeOriginal(f.vault, { of: source, title: "Synthetic", captured: "2026-01-01T00:00:00Z",
+      extractor: "pasted@1", body: "Untouched source" });
+    const bytes = await readFile(join(f.vault, original.path));
+    const image = join(f.vault, "test.png");
+    await writeFile(image, Buffer.from([1,2,3]));
+    const send = (args: object, request_id = randomUUID(), credential = token) =>
+      f.call("knowledge/note-commands", { request_id, operation: { op: "knowledge.note.update", args } }, credential);
+    for (const note of [id, paper, source, "post_00000000000000000000000014", "exp_00000000000000000000000013", digest]) {
+      const first = await f.doc(note);
+      const body = first.document.body + "\nHuman writing [[Alpha_2024_Paper]] ![plot](/test.png)\n";
+      expect((await f.edit(note, body)).status).toBe(200);
+      const human = await f.doc(note);
+      const args = { note, expected_revision: human.revision, body: body.replace("Human writing", "Edited paragraph") };
+      const request = randomUUID();
+      const response = await send(args, request);
+      expect(response.status).toBe(200);
+      const saved = await response.json();
+      expect(await (await send(args, request)).json()).toEqual(saved);
+      expect((await send({ ...args, body: "stale" })).status).toBe(409);
+      expect((await send({ ...args, body: "other" }, request)).status).toBe(409);
+      const after = await f.doc(note);
+      expect(saved).toEqual({ note: human.document.note, revision: after.revision });
+      expect(after.document.body).toBe(args.body);
+      expect(after.document.frontmatter).toEqual({ ...first.document.frontmatter, updated: after.document.frontmatter.updated });
+      const versions = (await f.page(note)).versions;
+      expect(versions[0]).toMatchObject({ writer: "ai", actor: agent.id, before: { body }, after: { body: args.body } });
+      expect(versions[1]).toMatchObject({ writer: "human", actor: f.actor.id, before: { body: first.document.body }, after: { body } });
+      expect((await f.call("knowledge/notes/" + note + "/document", {
+        expected_revision: args.expected_revision, body: args.body, title: "Stale browser", request_id: randomUUID(),
+      }, undefined, "PUT")).status).toBe(409);
+    }
+    expect(await readFile(join(f.vault, original.path))).toEqual(bytes);
+    expect(await readFile(image)).toEqual(Buffer.from([1,2,3]));
+    const asset = "ast_00000000000000000000000007";
+    const base = await f.doc(asset);
+    expect((await send({ note: asset, expected_revision: base.revision, body: "private" })).status).toBe(403);
+    expect(await f.doc(asset)).toEqual(base);
+    const baseRevision = (await f.doc(id)).revision;
+    const race = await Promise.all(["one", "two"].map(body =>
+      send({ note: id, expected_revision: baseRevision, body })));
+    expect(race.map(response => response.status).sort()).toEqual([200, 409]);
+    const args = { note: id, expected_revision: (await f.doc(id)).revision, body: "replacement" };
+    for (const key of ["writer", "actor", "source", "title", "frontmatter", "include_private", "original"])
+      expect((await send({ ...args, [key]: "forged" })).status).toBe(400);
+    f.hub.store.createActor("machine", "runtime");
+    expect((await send(args, randomUUID(), f.hub.store.createToken("machine", "machine"))).status).toBe(403);
+    f.revoke();
+    expect((await send(args)).status).toBe(403);
+    expect((await f.doc(id)).revision).toBe(args.expected_revision);
+  } finally { await f.close(); }
+});
+
+test("foreground body edits preserve exact Markdown, require same-turn reads and record message provenance", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const before = await f.doc(id);
+    const text = "  # Still Markdown\n\n" + before.document.body + "\n![plot](chart.png)\n";
+    const read = async () => [{ name: "writing__read", args: { note: id } }];
+    const save = (revision: string, body: string, replace?: string) => async () => [{
+      name: "writing__save", args: { op: "edit", changes: [{ note: id, revision, kind: "body", text: body, replace }] },
+    }];
+    plan.push(save(before.revision, "no read"));
+    await f.chat("Missing read");
+    expect(await f.doc(id)).toEqual(before);
+    plan.push(read, save(before.revision, text));
+    await f.chat("Rewrite the main body.");
+    const updated = await f.doc(id);
+    expect(updated.document.body).toBe(text);
+    const entry = (await f.page(id)).versions[0]!;
+    expect(entry).toMatchObject({ writer: "ai", actor: f.hub.store.assistantActor().id, reason: "body",
+      before: { body: before.document.body }, after: { body: text } });
+    expect(entry.evidence.some(e => e.text === "Rewrite the main body.")).toBe(true);
+    plan.push(read, save(updated.revision, "New $& heading", "Still Markdown"));
+    await f.chat("Edit the heading only");
+    expect((await f.doc(id)).document.body).toBe(text.replace("Still Markdown", () => "New $& heading"));
+  } finally { await f.close(); }
+});

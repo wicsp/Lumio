@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { AI_NOTE_CAPABILITY_NAMES, type ClaimEvidence, Id, type KnowledgeAiNoteCommand } from "@lumio/schema";
+import { AI_NOTE_CAPABILITY_NAMES, type KnowledgeBodyCommand, type ClaimEvidence, type NoteDetail, Id, type KnowledgeAiNoteCommand } from "@lumio/schema";
 import { CoreError, newId } from "@lumio/foundation";
 import { KnowledgeCreationStore, KnowledgeEditingStore, openVaultGit, readKnowledgeDocument, updateIndex } from "@lumio/storage";
 import type { HubConfig } from "./config.ts";
@@ -40,7 +40,7 @@ export class AiNotes {
     }
   }
 
-  async execute(input: KnowledgeAiNoteCommand, identity: Identity, conversation?: ConversationSource, guard?: () => Promise<void>) {
+  async execute(input: KnowledgeAiNoteCommand | KnowledgeBodyCommand, identity: Identity, conversation?: ConversationSource, guard?: () => Promise<void>) {
     const { operation, request_id } = input, actor = identity.actor.id;
     const currentSource = conversation?.message ?? identity.job;
     const validateSources = async (sources: readonly string[]) => {
@@ -54,7 +54,7 @@ export class AiNotes {
       const git = await openVaultGit(this.config.vault);
       if (git) try {
         await git.add(path, bytes);
-        await git.commit([path], "lumio: save AI note", { "Lumio-Actor": writer, ...(identity.job && writer === actor ? { "Lumio-Job": identity.job } : {}) });
+        await git.commit([path], operation.op === "knowledge.note.update" ? "lumio: edit knowledge note" : "lumio: save AI note", { "Lumio-Actor": writer, ...(identity.job && writer === actor ? { "Lumio-Job": identity.job } : {}) });
       } catch (cause) {
         this.issue(path, msg("knowledge.commit_failed"));
         throw cause;
@@ -63,16 +63,40 @@ export class AiNotes {
     try {
       return await this.exclusive(async () => {
         await guard?.();
+        const now = this.now();
+        const audit = (target: string) => this.store.audit(identity, operation.op, "allow", undefined, `applied:${target}`);
+        const editHooks = {
+          now,
+          finalize: (doc: NoteDetail, bytes: Buffer, writer: string) => finalize(doc.note.path, bytes, writer),
+          audit: (doc: NoteDetail, writer: string) => {
+            if (writer === actor) audit(doc.note.id!);
+            else this.store.audit(this.store.recoveryIdentity(writer), "knowledge.update", "allow", undefined, `recovered:${doc.note.id}`);
+          },
+        };
+        if (operation.op === "knowledge.note.update") {
+          const { note } = operation.args;
+          const visible = async () => {
+            assertNoteVisible(this.store.db, note);
+            if (process.env.LUMIO_VERSION_WRITES === "0" || process.env.LUMIO_SHARED_WRITING === "0" ||
+                note.startsWith("ast_") || (await this.resources.resolve(note, identity, { conversation })).status !== "visible")
+              throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+          };
+          await visible();
+          const human = identity.actor.role === "human";
+          return this.edits.updateBody(actor, { request_id, operation }, {
+            ...editHooks, beforeWrite: visible,
+            origin: { actor, owner: human ? actor : conversation?.owner, writer: human ? "human" : "ai",
+              reason: "body", source: currentSource },
+          });
+        }
         const evidence = operation.args.evidence ?? [];
         // Evidence pointers do not grant access. Only public knowledge documents can be cited.
         const ids = evidence.flatMap(item => item.sources.map(source => source.id));
         await validateSources(ids);
         if (operation.op === AI_NOTE_CAPABILITY_NAMES[1] && ids.includes(operation.args.note))
           throw new HubError("INVALID", { key: "editing.invalid", args: [] });
-        const now = this.now();
         const origin = { actor, owner:conversation?.owner, writer:"ai" as const, reason:"assistant", source:currentSource,
           model:"model" in operation.args ? operation.args.model : undefined };
-        const audit = (target: string) => this.store.audit(identity, operation.op, "allow", undefined, `applied:${target}`);
         if (operation.op === AI_NOTE_CAPABILITY_NAMES[0]) {
           await validateSources([...(operation.args.derived_from ?? []), ...(currentSource ? [currentSource] : [])]);
           return this.creations.createAiNote(actor, request_id, operation.args, { now, newId: prefix => newId(prefix, now, randomBytes), tz: "UTC" }, {
@@ -83,14 +107,7 @@ export class AiNotes {
         }
         assertNoteVisible(this.store.db, operation.args.note);
         return this.edits.updateAiNote(actor, request_id, operation.args, {
-          now, validateSources, beforeWrite:guard, origin, validateNew: async () => { await this.validateEvidence(evidence); await guard?.(); },
-          finalize: (document, bytes, writer) => finalize(document.note.path, bytes, writer),
-          audit: (document, writer) => {
-            if (writer === actor) audit(document.note.id!);
-            else {
-              this.store.audit(this.store.recoveryIdentity(writer), "knowledge.update", "allow", undefined, `recovered:${document.note.id}`);
-            }
-          },
+          ...editHooks, validateSources, beforeWrite:guard, origin, validateNew: async () => { await this.validateEvidence(evidence); await guard?.(); },
         }, currentSource);
       });
     } catch (cause) {
