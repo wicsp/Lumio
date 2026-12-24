@@ -75,7 +75,8 @@ test("task and knowledge details link back to each other, with hints for unavail
   const note = "ain_00000000000000000000000001";
   const trashed = "ain_00000000000000000000000002";
   const missing = "src_00000000000000000000000002";
-  const detail = WorkTaskDetail.parse({ ...first, task: { ...first.task, references: [
+  const topic = { id:"desk_00000000000000000000000001", title:"Research topic", home:idea };
+  const detail = WorkTaskDetail.parse({ ...first, task: { ...first.task, topic_ids:[topic.id], references: [
     { module: "knowledge", id: idea, label: "Discussion" },
     { module: "knowledge", id: source },
     { module: "knowledge", id: note, label: "AI note" },
@@ -88,6 +89,7 @@ test("task and knowledge details link back to each other, with hints for unavail
   const lookups: string[] = [];
   const navigate = (...args: unknown[]) => { navigations.push(args); };
   const client = {
+    deskState: async () => ({ topics:[topic] }),
     actors: async () => [],
     workTasks: async () => [],
     async resource(id: string) {
@@ -116,6 +118,7 @@ test("task and knowledge details link back to each other, with hints for unavail
     ]);
     for (const link of links) clickLink(link);
     await Bun.sleep(0);
+    expect(descendants(root).flatMap(node => node.children)).toContain(topic.title);
     expect(lookups).toEqual([idea, source, note, trashed, missing]);
     expect(navigations).toEqual([["knowledge", idea], ["knowledge", source], ["knowledge", note]]);
     const notices = descendants(document.body as unknown as ElementStub).flatMap(node => node.children);

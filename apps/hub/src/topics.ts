@@ -10,6 +10,7 @@ interface TopicModules {
   assistantMain: import("./assistant-main.ts").AssistantMainConversations;
   assistantStore: import("@lumio/storage").SqliteAssistantStore;
   resources: import("./resources.ts").Resources;
+  workCommands: import("./work-commands.ts").WorkCommands;
   deskStore: import("./desk-store.ts").DeskStore;
   collectionAuthoring: import("./knowledge-authoring.ts").KnowledgeAuthoring;
 }
@@ -88,6 +89,18 @@ export function topicTools(
   const spec = TopicAction.toJSONSchema({ io: "input" });
   const opened = new Map<string, unknown>();
   return [
+    {
+      effect: "read",
+      spec: {
+        name: "topic__list",
+        input_schema: { type: "object", properties: {}, additionalProperties: false },
+        description: "List accessible open topic IDs and titles to resolve explicit task ownership, including from the free desk.",
+      },
+      async execute(_, ctx) {
+        if (ctx.owner !== owner || ctx.actor !== identity.actor.id || publicInput(m, owner, source)?.turn.id !== turn) denied();
+        return m.workCommands.topics.list(owner, identity);
+      },
+    },
     {
       effect: "write",
       spec: {

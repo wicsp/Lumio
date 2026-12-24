@@ -7,6 +7,7 @@ import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
 import { Workspace } from "./workspace.ts";
+import { TaskTopics } from "./task-topics.ts";
 import { delegateTools } from "./foreground-delegate.ts";
 import { workspaceTools } from "./workspace-tools.ts";
 import {writingTools} from "./shared-writing.ts";
@@ -240,7 +241,7 @@ export class BusinessModules {
       this.instanceGitHub);
     this.hubGitDelivery = new HubGitDelivery(store, this.projectOperations, this.projectDeliverySetup, now, options.githubDeliveryProvider);
     this.assistantWork = new AssistantWork(store, config);
-    this.workCommands = new WorkCommands(this.assistantWork, store, this.work, this.workStore, options.authorize ?? authorize, config.localRuntime, now,
+    this.workCommands = new WorkCommands(this.assistantWork, store, this.work, this.workStore, new TaskTopics(this, store, options.authorize ?? authorize), options.authorize ?? authorize, config.localRuntime, now,
       project => this.projectOperations.managedGit(project));
     store.reconcileHelpers = runtime => this.workCommands.reconcileHelpers(runtime);
     store.requiresHelperAccess = job => !!store.db.query("SELECT 1 FROM work_helper_runs WHERE job=?").get(job);

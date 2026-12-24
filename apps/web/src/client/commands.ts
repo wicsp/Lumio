@@ -46,10 +46,10 @@ export function workPatchCommand(record: WorkTask | WorkProject, patch: Record<s
     : { request_id: requestId, operation: { op: "work.project.update", args: { project: record.id, expected_revision: record.revision, patch: changed } } } as WorkCommandRequest;
 }
 
-export function taskCreateCommand(input: { title: string; description?: string; project?: string; parent?: string; references?: WorkTask["references"] }, requestId = newRequestId()): WorkCommandRequest {
+export function taskCreateCommand(input: { title: string; description?: string; project?: string; parent?: string; topic_ids?: string[]; references?: WorkTask["references"] }, requestId = newRequestId()): WorkCommandRequest {
   return { request_id: requestId, operation: { op: "work.task.create", args: {
     title: input.title.trim(), ...(input.description ? { description: input.description } : {}), ...(input.project ? { project: input.project } : {}),
-    ...(input.references?.length ? { references: input.references } : {}), ...(input.parent ? { parent: input.parent } : {}) } } };
+    ...(input.topic_ids && { topic_ids: input.topic_ids }), ...(input.references?.length ? { references: input.references } : {}), ...(input.parent ? { parent: input.parent } : {}) } } };
 }
 
 export function projectCreateCommand(input: { title: string; description?: string; goal?: string; workdir?: string; auto_worktree?: boolean; worktree_base?: string; max_concurrent?: number }, requestId = newRequestId()): WorkCommandRequest {
@@ -66,9 +66,9 @@ export function commentCommand(task: string, body: string, requestId = newReques
 }
 
 /** 显式委派/继续：目标是选中的 engine@device，并锁定看到的版本。 */
-export function dispatchCommand(task: Pick<WorkTask, "id" | "revision">, target: string, requestId = newRequestId(), interactive = false, connection?: string): WorkCommandRequest {
+export function dispatchCommand(task: Pick<WorkTask, "id" | "revision">, target: string, requestId = newRequestId(), interactive = false, connection?: string, topic_ids?: string[]): WorkCommandRequest {
   return { request_id: requestId, operation: { op: "work.task.dispatch", args: {
-    task: task.id, to: target, expected_revision: task.revision, ...(interactive ? { interaction: "interactive", ...(connection ? { connection } : {}) } : {}),
+    task: task.id, to: target, ...(topic_ids && {topic_ids}), expected_revision: task.revision, ...(interactive ? { interaction: "interactive", ...(connection ? { connection } : {}) } : {}),
   } } };
 }
 

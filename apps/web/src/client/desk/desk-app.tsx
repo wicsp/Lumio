@@ -41,7 +41,7 @@ import {
 import type { Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { drafts } from "../drafts.ts";
-import { runningTopicTasks } from "../execution-groups.ts";
+import { topicTaskGroups } from "../execution-groups.ts";
 import type { SetInterface } from "../frontend.ts";
 import { t } from "../i18n.ts";
 import { LiveData, settled, type LiveSnapshot, type LiveSource } from "../live-data.ts";
@@ -137,8 +137,8 @@ export function PaperDeskApp({
   });
   const projects = projectList.data ?? [];
   const activeJobs = useResource("pd:active-jobs", revision, async () => {
-    const [running, queued] = await Promise.all([session.client.jobs("running"), session.client.jobs("queued")]);
-    return [...new Map([...queued, ...running].map(job => [job.spec.id, job])).values()];
+    const [running, queued, assigned] = await Promise.all([session.client.jobs("running"), session.client.jobs("queued"), session.client.jobs("assigned")]);
+    return [...new Map([...queued, ...assigned, ...running].map(job => [job.spec.id, job])).values()];
   });
   const jobs = activeJobs.data ?? [];
 
@@ -508,10 +508,11 @@ export function PaperDeskApp({
     ).length;
   }, [readingRows, activeDesk.id, activeDesk.primaryDocs]);
 
+  const topicGroups = useMemo(() => activeDesk.topic
+    ? topicTaskGroups(activeDesk.topic, taskById, jobs, brief?.signals) : undefined,
+    [activeDesk.topic, taskById, jobs, brief]);
   const deskRunningCount = useMemo(() => {
-    if (activeDesk.topic) {
-      return runningTopicTasks(brief?.signals ?? [], taskById, jobs).length + deskReadingCount;
-    }
+    if (topicGroups) return topicGroups.running.length + deskReadingCount;
     if (activeDesk.project) {
       const liveJobs = jobs.filter(
         j =>
@@ -521,7 +522,7 @@ export function PaperDeskApp({
       return liveJobs + deskReadingCount;
     }
     return deskReadingCount;
-  }, [activeDesk, brief, taskById, jobs, deskReadingCount]);
+  }, [activeDesk, topicGroups, taskById, jobs, deskReadingCount]);
 
   const runsUnavailable = activeJobs.error !== undefined || snapshot?.tasks.status === "rejected";
   const runsLoading = activeJobs.loading || !snapshot;
@@ -532,15 +533,9 @@ export function PaperDeskApp({
         item => item.project === activeDesk.project!.id && item.outcome === "open" && turnGroup(item) === "needs",
       );
     }
-    if (activeDesk.topic) {
-      const signalTasks = new Set([
-        ...(brief?.signals ?? []).map(s => s.task),
-        ...activeDesk.topic.watching,
-      ]);
-      return tasks.some(item => signalTasks.has(item.id) && item.outcome === "open" && turnGroup(item) === "needs");
-    }
+    if (topicGroups) return topicGroups.needs.length > 0 || topicGroups.review.length > 0;
     return false;
-  }, [runsUnavailable, briefRes.error, activeDesk, brief, tasks]);
+  }, [runsUnavailable, briefRes.error, activeDesk, tasks, topicGroups]);
 
   // ── Horizontal Strip Scroll Geometry & Position Memory ──
   const measureStripVisibility = useCallback((): string[] => {
@@ -1404,6 +1399,8 @@ export function PaperDeskApp({
       const payload = mat.payload;
       return (
         <RightSheetBody
+          topics={topics}
+          sendingTopic={activeDesk.topic}
           payload={payload}
           isFocused={isFocused}
           isVisible={isVisible}
@@ -1498,6 +1495,8 @@ export function PaperDeskApp({
     }
     return (
       <TaskSheet
+        topics={topics}
+        sendingTopic={activeDesk.topic}
         id={paper.id}
         session={session}
         revision={revision}
@@ -1910,7 +1909,7 @@ export function PaperDeskApp({
         jobs={jobs}
         brief={brief}
         briefLoading={briefRes.loading}
-        briefError={briefRes.error}
+        groups={topicGroups}
         runsUnavailable={runsUnavailable}
         runsLoading={runsLoading}
         session={session}

@@ -1,5 +1,5 @@
 /** Execution results are history; task attention follows the current human turn (ADR 0032). */
-import type { Job, TopicSignal, WorkAttention, WorkTask } from "@lumio/schema";
+import type { DeskTopic, Job, TopicSignal, WorkAttention, WorkTask } from "@lumio/schema";
 import { isBlocked, matchesDecision, needsYou } from "./turn.ts";
 
 const LIVE = ["queued", "assigned", "running"];
@@ -44,15 +44,59 @@ export function executionGroups(jobs: Job[], tasks?: WorkTask[], attention?: Wor
 /** The brief establishes relevance only. Its recent runs can be stale or truncated. */
 export function runningTopicTasks(signals: readonly TopicSignal[], tasks: ReadonlyMap<string, WorkTask>, jobs: readonly Job[]) {
   const running = new Map(jobs.filter(j => j.status === "running" && !j.result).map(j => [j.spec.id, j]));
-  return signals.flatMap(signal => {
+  return [...new Map(signals.map(s => [s.task, s])).values()].flatMap(signal => {
     const task = tasks.get(signal.task);
     if (task?.outcome !== "open" || task.turn.reason !== "working") return [];
-    const branches = task.turn.parallel ?? [{ job: task.turn.job, agent: task.turn.holder }];
+    const branches = task.turn.parallel ?? [{ job: task.turn.job, agent: task.turn.holder, round: task.turn.round }];
     const runs = branches.flatMap(branch => {
       const job = branch.job && running.get(branch.job);
-      if (!job || job.spec.source?.task !== task.id) return [];
+      if (!job || job.spec.source?.task !== task.id || job.spec.source.round !== branch.round) return [];
       return [{ job, agent: branch.agent, round: job.spec.source.round }];
     });
     return runs.length ? [{ task, signal, runs }] : [];
   });
+}
+
+// Only old tasks lack the field. An explicit [] must survive later edits to references.
+export function ownsTopic(task: WorkTask, topic: DeskTopic) {
+  return task.topic_ids?.includes(topic.id) ??
+    task.references.some(ref => ref.module === "knowledge" && ref.id === topic.home);
+}
+
+export function taskTopicChoices(task: WorkTask, topics: readonly DeskTopic[]) {
+  const owned = task.topic_ids ?? topics.filter(topic => ownsTopic(task, topic)).map(topic => topic.id);
+  const ids = new Set([...owned, ...topics.filter(topic => !topic.archived).map(topic => topic.id)]);
+  const label = (id: string) => topics.find(topic => topic.id === id)?.title ?? id;
+  return { owned, ids, label };
+}
+
+// The brief may be stale, model-ranked or limited to 200 items. Use it only for explanations.
+export function topicTaskGroups(topic: DeskTopic, tasks: ReadonlyMap<string, WorkTask>, jobs: readonly Job[], evidence: readonly TopicSignal[] = []) {
+  const watched = new Set(topic.watching), excluded = new Set(topic.excluded);
+  const byId = new Map(evidence.map(s => [s.task, s]));
+  const signals: TopicSignal[] = [];
+  for (const task of tasks.values()) {
+    if (topic.archived || excluded.has(task.id) || !(watched.has(task.id) || ownsTopic(task, topic))) continue;
+    const reason = watched.has(task.id) ? "watch" : task.topic_ids ? "owner" : "reference";
+    const signal = byId.get(task.id);
+    signals.push(signal?.reason === reason ? signal : { task: task.id, reason, runs: [] });
+  }
+  const running = runningTopicTasks(signals, tasks, jobs);
+  const active = new Set(running.map(row => row.task.id));
+  const pending = new Map(jobs.filter(j => !j.result && ["assigned", "queued"].includes(j.status)).map(j => [j.spec.id, j.spec.source]));
+  const groups = { running, queued: [] as WorkTask[], needs: [] as WorkTask[], review: [] as WorkTask[], other: [] as WorkTask[], history: [] as WorkTask[] };
+  for (const {task: id} of signals) {
+    if (active.has(id)) continue;
+    const task = tasks.get(id)!;
+    const turn = task.turn;
+    if (task.outcome !== "open") groups.history.push(task);
+    else if (turn.reason === "idle" || turn.reason === "review") groups.review.push(task);
+    else if (turn.reason === "working" && (turn.parallel ?? [turn]).some(b => {
+      const source = b.job && pending.get(b.job);
+      return source && source.task === id && source.round === b.round;
+    })) groups.queued.push(task);
+    else if (turn.holder === "human" && !isBlocked(task)) groups.needs.push(task);
+    else groups.other.push(task);
+  }
+  return groups;
 }

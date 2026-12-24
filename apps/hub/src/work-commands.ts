@@ -1,3 +1,4 @@
+import { verifyTopics, type TaskTopics, type TopicGuard } from "./task-topics.ts";
 import { Jobs } from "./jobs.ts";
 import { executionTargets } from "./targets.ts";
 import { text as msg } from "./messages.ts";
@@ -9,7 +10,7 @@ import type { HubStore, Identity } from "./store.ts";
 
 /** Shared HTTP/tool entry for Work writes. Approval never grants a human identity to the author. */
 export class WorkCommands {
-  constructor(private readonly assistantWork: import("./assistant-work.ts").AssistantWork, private readonly store: HubStore, private readonly work: WorkService, private readonly records: WorkStore, private readonly decide: typeof authorize, private readonly localRuntime?: string,
+  constructor(private readonly assistantWork: import("./assistant-work.ts").AssistantWork, private readonly store: HubStore, private readonly work: WorkService, private readonly records: WorkStore, readonly topics: TaskTopics, private readonly decide: typeof authorize, private readonly localRuntime?: string,
     private readonly now = () => new Date(), private readonly managedGit = (_project: string) => false) {
     store.db.transaction(() => {
       store.db.exec(`CREATE TABLE IF NOT EXISTS work_proposal_requests(actor TEXT NOT NULL, request TEXT NOT NULL,
@@ -293,7 +294,7 @@ export class WorkCommands {
       stage.kind === "agent" && (stage.access === "full" || stage.secrets?.length || stage.hooks));
   }
 
-  execute(input: WorkCommandRequest, identity: Identity, authorizedOwner?: string, source?: { owner: string; turn: string }): WorkCommandResult {
+  execute(input: WorkCommandRequest, identity: Identity, authorizedOwner?: string, source?: { owner: string; turn: string }, checkTopics?: TopicGuard): WorkCommandResult {
     const request = WorkCommandRequest.parse(input), { operation } = request;
     if ((operation.op === "work.task.delete" || operation.op === "work.project.delete") && identity.actor.role !== "human") {
       throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: "agent-cannot-delete-or-archive" });
@@ -311,6 +312,7 @@ export class WorkCommands {
       }
       const replay = this.work.replay(request, identity.actor.id);
       if (replay) return replay;
+      verifyTopics(operation, checkTopics);
       if (operation.op === "work.task.grant" && (operation.args.permissions.git || operation.args.permissions.access === "full")) {
         const project = this.work.task(operation.args.task).project;
         if (project && this.managedGit(project)) throw new HubError("FORBIDDEN", { key: "project-operation.managed-permissions", args: [] });
@@ -382,8 +384,16 @@ export class WorkCommands {
       return value;
     })();
   }
+  async approvalTopics(operation: WorkCommandProposal, author: Identity, proposal: string, approvedBy: string) {
+    const op = operation.args.operation;
+    if (op.op !== "work.task.dispatch") return;
+    const route = this.assistantWork.approved(proposal, op.args.task, approvedBy);
+    return this.topics.prepare(op, author, route, true);
+  }
+
   /** Only the human proposal-decision route calls this, within the proposal-decision transaction. */
-  approved(operation: WorkCommandProposal, author: Identity, proposal: string, approvedBy: string): WorkCommandResult {
+  approved(operation: WorkCommandProposal, author: Identity, proposal: string, approvedBy: string, checkTopics?: TopicGuard): WorkCommandResult {
+    verifyTopics(operation.args.operation, checkTopics);
     const saved = this.store.db.query<{ target_source: string | null }, [string, string, string]>(
       "SELECT target_source FROM work_proposal_requests WHERE actor=? AND request=? AND proposal=?"
     ).get(author.actor.id, operation.args.request_id, proposal);

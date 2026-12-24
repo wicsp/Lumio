@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { KnowledgePassage, Id, idOf, RequestId, Revision, Timestamp, ToolCallStatus } from "./common.ts";
-import { ResourceRef } from "./work.ts";
+import { ResourceRef, TopicId } from "./work.ts";
 
 /**
  * 单入口助手与共用工作台（ADR 0059、0060、0061 第 1、3、4 节，A1-1）。
@@ -53,8 +53,6 @@ const utf8Bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(va
  * 人此刻在看什么。选中文字是上下文数据，**不能作为人批准任何事的证据**（ADR 0060 第 1 节、0061 第 2 节）。
  * 焦点一旦发给模型，就按实际发送的内容计入请求快照。
  */
-// A temporary surface, deliberately outside Id / ResourceRef.
-export const TopicId = z.string().regex(/^desk_[0-9A-HJKMNP-TV-Z]{26}$/);
 export const FocusSnapshot = z
   .strictObject({
     scene: z.strictObject({
@@ -276,7 +274,7 @@ export type DeskState = z.infer<typeof DeskState>;
 // ───────────────────────── L2 桌面工作记忆与上下文透视（ADR 0105） ─────────────────────────
 
 export const TopicSignal = z.strictObject({
-  task: idOf("task"), reason: z.enum(["watch","reference","material","dependency","model","discussion"]),
+  task: idOf("task"), reason: z.enum(["owner","watch","reference","material","dependency","model","discussion"]),
   via: Id.optional(), explanation: z.string().max(250).optional(),
   runs: z.array(z.strictObject({id:idOf("job"), status:z.string().max(64)})).max(6),
 });

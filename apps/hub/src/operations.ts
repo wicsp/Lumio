@@ -74,11 +74,14 @@ export async function handleOperation(request: Request, kind: "operations" | "ac
     }
     if (operation?.op === "work.command") {
       const workOperation = operation;
+      const author = store.actors().find(actor => actor.id === proposal!.author);
+      const proposer = author && { actor: author, label: "approved-work-proposal" };
+      const checkTopics = kind === "proposal.accept" && proposer
+        ? await options.workCommands?.approvalTopics(workOperation, proposer, proposal.id, identity.actor.id) : undefined;
       proposal = store.db.transaction(() => {
         if (kind === "proposal.accept") {
-          const author = store.actors().find(actor => actor.id === proposal!.author);
-          if (!author || !options.workCommands) throw new HubError("CONFLICT", { key: "operations.the_proposal_s_author_no_longer_exists", args: [] });
-          options.workCommands.approved(workOperation, { actor: author, label: "approved-work-proposal" }, proposal!.id, identity.actor.id);
+          if (!proposer || !options.workCommands) throw new HubError("CONFLICT", { key: "operations.the_proposal_s_author_no_longer_exists", args: [] });
+          options.workCommands.approved(workOperation, proposer, proposal!.id, identity.actor.id, checkTopics);
         }
         const decided = store.decideProposal(proposal!.id, kind === "proposal.accept" ? "accepted" : "rejected", identity.actor.id);
         store.audit(identity, kind, "allow", decided.id, decided.status); audited = true; return decided;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { MainInputPage, DiscussionPage, AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
+import { DeskState, DeskBrief, MainInputPage, DiscussionPage, AssistantMain, TurnDiagnostics, ContextTimeline, ContextInspectorResponse, Actor, ApiError, AssistantChatResult, AssistantConfigView, AssistantToolCall, CAPABILITIES, WorkAttention,
   WorkCommandResult, WorkTask, WorkTaskDetail, Job, NoteDetail, ORIGINAL_CAPABILITY_NAME, Source, toolName } from "@lumio/schema";
 import { entityDirectory, parseFrontmatter } from "@lumio/knowledge";
 import { writeOriginal } from "@lumio/storage";
@@ -965,7 +965,7 @@ test("Lumio publishes one synthesized task result despite repeated delivery and 
     conversation, request_id: requestId(), message,
     focus: {scene:{desk, revision:1, captured_at:new Date().toISOString(), timezone:"UTC", displayed:[]}},
   });
-  const a = "desk_00000000000000000000000001", b = "desk_00000000000000000000000002";
+  const a = await openTopic("Report"), b = await openTopic("Other");
   const chat = await ask(a, "Verify the synthetic report");
   const tool=hub.modules.capabilities.tools(chat.turn.id).find(t=>t.spec.name==="work__task__dispatch")!;
   const result=WorkCommandResult.parse(await tool.execute({task:initial.id,expected_revision:initial.revision,to:"pi@server"},
@@ -1035,9 +1035,10 @@ test("main input survives an abandoned browser and only the original receipt run
   expect(hub.store.db.query("SELECT 1 FROM main_recovery").get()).toBeNull();
 });
 
-async function piForeground() {
+async function piForeground(direct = true) {
   const device = hub.store.authenticate(`Bearer ${runtime}`)!.actor.id;
-  const owner = await enableOwnerWork({ assistantWorkRuntime: device, assistantWorkEngine: "pi" });
+  const owner = direct ? await enableOwnerWork({ assistantWorkRuntime: device, assistantWorkEngine: "pi" })
+    : hub.store.authenticate("Bearer " + human)!.actor.id;
   hub.store.registerRuntime(device, { protocol_version: 2, name: "server", engines: [{ name: "pi", version: "synthetic", sandbox: "os" }],
     features: ["stage_permissions"], tags: [], max_concurrent: 1 }, new Date());
   const {ai, native} = hub.modules;
@@ -1215,4 +1216,154 @@ test("Typst record requires a single complete manifest filename", async () => {
   expect(manifestName("A.lumio.json B.lumio.json")).toBeUndefined();
   expect(manifestName("A.lumio.json.old")).toBeUndefined();
   expect(manifestName("V-2.lumio.json")).toBe("V-2.lumio.json");
+});
+
+async function openTopic(title: string) {
+  const owner = hub.store.authenticate(`Bearer ${human}`)!.actor.id;
+  const state = await checked("/v2/desk?topics=command", DeskState, {
+    request_id: requestId(), expected_revision: hub.modules.deskStore.get(owner).revision,
+    action: { op: "open", title, home: "idea_00000000000000000000000004" },
+  }, "PUT");
+  return state.active_desk!;
+}
+const sceneFor = (desk: string) => ({ scene: { desk, revision: 1, captured_at: new Date().toISOString(), timezone: "UTC", displayed: [] } });
+const signalsFor = async (desk: string) => (await checked("/v2/desk/brief?desk=" + desk, DeskBrief)).signals;
+
+test("Pi resolves explicit topics on free desk and shows one live task even when homes are shared", async () => {
+  const conversation = await piForeground();
+  const a = await openTopic("One"), b = await openTopic("Two"), c = await openTopic("Three");
+  let step = 0, listed = "";
+  model = { async complete(input) {
+    if (++step === 1) return { content: "", tool_calls: [issueCall({command:"topics", args:{}}, "exec")] };
+    listed = input.messages.at(-1)!.content;
+    return { content: "", tool_calls: [issueCall({ command:"delegate", args: {
+      title:"Shared", to:"pi@server", topic_ids:[a,b,a],
+    }}, "exec")] };
+  }};
+  const chat = await client().assistantChat({conversation, request_id:requestId(), message:"Work on One and Two", focus:sceneFor("free")});
+  expect(listed).toContain(a);
+  expect(listed).toContain("Two");
+  const receipt = hub.modules.assistantStore.calls(chat.turn.id).at(-1)?.result as {task:string;job:string};
+  const detail = await client().workTask(receipt.task);
+  expect(detail.task.topic_ids).toEqual([a,b]);
+  expect(detail.task.references).toEqual([{module:"assistant", id:chat.messages.find(m => m.role === "user")!.id}]);
+  expect((await api("/v1/runtime/ack", {accepted:[receipt.job]}, runtime)).status).toBe(200);
+  expect((await signalsFor(a))?.[0]?.runs[0]?.status).toBe("assigned");
+  expect((await api("/v1/runtime/sync", {running:[receipt.job],queued:[],outbox:0}, runtime)).status).toBe(200);
+  for (const desk of [a,b]) expect(await signalsFor(desk)).toEqual([
+    {task:receipt.task, reason:"owner", runs:[{id:receipt.job,status:"running"}]},
+  ]);
+  expect(await signalsFor(c)).toEqual([]);
+});
+
+test("creation inherits the sent scene, explicit IDs override it, adjustments preserve provenance", async () => {
+  const conversation = await openMain();
+  const a = await openTopic("Original"), b = await openTopic("Now");
+  const create = async (desk: string, topic_ids?: string[]) => {
+    let sent = false;
+    model = { async complete() {
+      if (sent) return { content:"Created", tool_calls:[] };
+      sent = true;
+      return { content:"", tool_calls:[issueCall({title:"Test", topic_ids,
+        references:[{module:"knowledge",id:"idea_00000000000000000000000004"}]}, "work__task__create")] };
+    }};
+    const chat = await client().assistantChat({conversation, request_id:requestId(), message:"Create a task", focus:sceneFor(desk)});
+    const result = WorkCommandResult.parse(hub.modules.assistantStore.calls(chat.turn.id).at(-1)?.result);
+    if (result.kind !== "task") throw Error(result.kind);
+    return result.task;
+  };
+  const first = await create(a);
+  expect(first.topic_ids).toEqual([a]);
+  expect((await create(a,[b,b])).topic_ids).toEqual([b]);
+  expect((await create("free")).topic_ids).toEqual([]);
+  expect((await signalsFor(a))?.map(s => s.task)).toEqual([first.id]);
+  await command("work.task.update", {task:first.id,expected_revision:1,patch:{topic_ids:[]}});
+  const updated = (await client().workTask(first.id)).task;
+  expect(updated.topic_ids).toEqual([]);
+  expect(updated.references.map(r => r.module)).toEqual(["knowledge","assistant"]);
+  expect(await signalsFor(a)).toEqual([]);
+  for (const [token, ids] of [[agent,[b]], [human,[a,"desk_00000000000000000000000001"]]] as const) {
+    expect((await api("/v2/work/commands", {request_id:requestId(),operation:{op:"work.task.create",
+      args:{title:"Rejected",topic_ids:ids}}}, token)).status).toBe(403);
+  }
+});
+
+test("approval freezes the sent topic, checks it again and never switches to the current topic", async () => {
+  const owner = hub.store.authenticate(`Bearer ${human}`)!.actor.id, conversation = await openMain();
+  const a = await openTopic("Sent");
+  const chat = await client().assistantChat({conversation, request_id:requestId(), message:"Delegate", focus:sceneFor(a)});
+  const propose = async () => {
+    const initial = await task();
+    const tool = hub.modules.capabilities.tools(chat.turn.id).find(t => t.spec.name === "work__task__dispatch")!;
+    const res = WorkCommandResult.parse(await tool.execute({task:initial.id,expected_revision:1,to:"pi@server"},
+      {owner,actor:hub.store.assistantActor().id,request:requestId()}));
+    if (res.kind !== "proposal") throw Error(res.kind);
+    expect((await client().workTask(initial.id)).task.topic_ids).toEqual([]);
+    return {id:initial.id, accept:()=>api("/v2/approval/proposals/"+res.proposal+"/accept",{})};
+  };
+  const first = await propose();
+  const b = await openTopic("Switched");
+  expect((await first.accept()).status).toBe(200);
+  expect((await client().workTask(first.id)).task.topic_ids).toEqual([a]);
+  expect(await signalsFor(b)).toEqual([]);
+  const second = await propose();
+  await checked("/v2/desk?topics=command", DeskState, {request_id:requestId(),expected_revision:hub.modules.deskStore.get(owner).revision,
+    action:{op:"archive",id:a,archived:true}}, "PUT");
+  expect((await second.accept()).status).toBe(403);
+  expect((await client().workTask(second.id)).executions).toHaveLength(0);
+});
+
+test("manual dispatch replaces topics atomically, replays one job and live edits keep the same round", async () => {
+  const a = await openTopic("Old"), b = await openTopic("New");
+  const refs = [{module:"knowledge",id:"idea_00000000000000000000000004"}];
+  const initial = await task({topic_ids:[a],references:refs});
+  const request_id = requestId();
+  const args = {task:initial.id,expected_revision:1,to:"pi@server",topic_ids:[b,b]};
+  const send = () => command("work.task.dispatch",args,human,request_id);
+  const result = await send();
+  if (result.kind !== "job") throw Error(result.kind);
+  expect(await send()).toEqual(result);
+  const after = await client().workTask(initial.id);
+  expect(after.task.topic_ids).toEqual([b]);
+  expect(after.executions).toHaveLength(1);
+  expect(await signalsFor(a)).toEqual([]);
+  const patch = (expected_revision:number) => api("/v2/work/commands", {request_id:requestId(),operation:{
+    op:"work.task.update",args:{task:initial.id,expected_revision,patch:{topic_ids:[a,b,a]}}
+  }});
+  expect((await patch(initial.revision)).status).toBe(409);
+  expect((await patch(after.task.revision)).status).toBe(200);
+  const edited = await client().workTask(initial.id);
+  expect(edited.task).toMatchObject({topic_ids:[a,b],references:refs,turn:{job:result.job.spec.id,reason:"working"}});
+  expect(edited.executions).toHaveLength(1);
+  for (const desk of [a,b]) expect((await signalsFor(desk))?.map(s => s.task)).toEqual([initial.id]);
+});
+
+test("a second human cannot attach the first owner's topic, even when both can read its home", async () => {
+  const topic = await openTopic("Owner only");
+  hub.store.createActor("second-owner","human");
+  const second = hub.store.createToken("secondary","second-owner");
+  const before = hub.modules.work.tasks().length;
+  const response = await api("/v2/work/commands", {request_id:requestId(),operation:{
+    op:"work.task.create",args:{title:"Forbidden",topic_ids:[topic]}
+  }},second);
+  expect(response.status).toBe(403);
+  expect(hub.modules.work.tasks()).toHaveLength(before);
+});
+
+test("Pi delegate inherits the original desk before approval and keeps it on acceptance", async () => {
+  const conversation = await piForeground(false);
+  const a = await openTopic("Original");
+  const b = await openTopic("Current");
+  model = {async complete() { return {content:"",tool_calls:[handoff()]}; }};
+  const chat = await client().assistantChat({conversation,request_id:requestId(),message:"Make a deck",focus:sceneFor(a)});
+  const result = hub.modules.assistantStore.calls(chat.turn.id).at(-1)?.result as {kind:string;task:string;proposal:string};
+  expect(result.kind).toBe("proposal");
+  const created = await client().workTask(result.task);
+  expect(created.task.topic_ids).toEqual([a]);
+  expect(created.executions).toEqual([]);
+  expect((await api("/v2/approval/proposals/"+result.proposal+"/accept",{})).status).toBe(200);
+  const approved = await client().workTask(result.task);
+  expect(approved.executions).toHaveLength(1);
+  expect(approved.task.topic_ids).toEqual([a]);
+  expect(await signalsFor(b)).toEqual([]);
 });

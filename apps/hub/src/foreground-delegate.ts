@@ -25,7 +25,7 @@ export function delegateTools(
     assistantStore: SqliteAssistantStore;
     assistantMain: Pick<AssistantMainConversations, "isMain">;
     resources: Pick<Resources, "conversationSource">;
-    workCommands: Pick<WorkCommands, "execute">;
+    workCommands: Pick<WorkCommands, "execute" | "topics">;
   },
   decide: typeof authorize,
   authorizedOwner: string | undefined,
@@ -38,7 +38,7 @@ export function delegateTools(
   const spec = {
     name: "work__delegate",
     description:
-      "Create and dispatch one distinct deliverable. Use a listed engine@runtime. The exact current request is included. Add only prior context, material identifiers and constraints in brief. Use method=typst for native slides.",
+      "Create and dispatch one distinct deliverable. Use a listed engine@runtime. Pass topic_ids for explicit owning topics, including from the free desk. Omit to inherit the sending topic. The exact current request is included. Add only prior context, material identifiers and constraints in brief. Use method=typst for native slides.",
     input_schema: PiDelegate.toJSONSchema({ io: "input" }),
   };
   return [
@@ -82,22 +82,24 @@ export function delegateTools(
           request_id: turn + ":create",
           operation: {
             op: "work.task.create",
-            args: { title, description, references: [{ module: "assistant", id: source }] },
+            args: { title, description, topic_ids: parsed.data.topic_ids, references: [{ module: "assistant", id: source }] },
           },
         });
         try {
+          const checkTopics = await modules.workCommands.topics.prepare(create.operation, identity, { owner, turn });
+          ctx.signal?.throwIfAborted();
           return hub.db.transaction(() => {
-            const created = modules.workCommands.execute(create, identity);
+            const created = modules.workCommands.execute(create, identity, undefined, { owner, turn }, checkTopics);
             if (created.kind !== "task") return denied();
             const { id: task, revision: expected_revision } = created.task;
             const receipt = modules.workCommands.execute(
               {
                 request_id: turn + ":dispatch",
-                operation: { op: "work.task.dispatch", args: { task, expected_revision, to } },
+                operation: { op: "work.task.dispatch", args: { task, expected_revision, to, ...(created.task.topic_ids?.length && { topic_ids: created.task.topic_ids }) } },
               },
               identity,
               owner === authorizedOwner ? owner : undefined,
-              { owner, turn },
+              { owner, turn }, checkTopics,
             );
             if (receipt.kind === "proposal")
               return PiHandoff.parse({ kind: "proposal", task, to, proposal: receipt.proposal });

@@ -52,12 +52,12 @@ export function assistantToolDescription(def: (typeof CAPABILITIES)[number]): st
     return def.summary.en + " Use a verified note ID from search or links, not a guessed title. If unavailable, do not retry variants of the title.";
   if (isTaskProposalCapability(def.name)) {
     const action = def.name === "work.task.dispatch"
-      ? "Delegate or continue work. For follow-ups (including implementation after diagnosis) resume the existing task with comment containing the new scope, even if the title describes the old round. A job means dispatched, not completed."
+      ? "Delegate or continue work. For explicit owning topics use topic__list and pass topic_ids. For follow-ups (including implementation after diagnosis) resume the existing task with comment containing the new scope, even if the title describes the old round. A job means dispatched, not completed."
       : "Set, replace or clear a handoff plan. Saving does not start it.";
     return `${action} Owner-authorized operations may execute directly. Only a proposal receipt means approval is pending. First read the task with ${toolName("work.task.show")} and pass its revision as expected_revision. Use ${toolName("execution.target.list")} to check delegation targets.`;
   }
   if (def.name === "work.task.create") {
-    return `${def.summary.en} First check related tasks. For a continuation use work__task__dispatch with comment on the existing task. Create only for a distinct deliverable.
+    return `${def.summary.en} First check related tasks. For explicit owning topics use topic__list and pass topic_ids. Omit to inherit the sending topic. For a continuation use work__task__dispatch with comment on the existing task. Create only for a distinct deliverable.
 When the user explicitly asks to delegate article research to Codex, make a saved AI Note the deliverable unless the user specifies another destination. Include the research question, the article's public knowledge ID (in references) or its public URL, and these acceptance criteria in the task description:
 1. Write a complete Markdown report with findings and sources. Use the round's Lumio connection to publish one AI Note via lumio ai-note create <title> --file <report.md> --sources <JSON array of the task ID and article ID or URL> --request-id <stable ID for this save> --json. The Hub records the Job automatically.
 2. Use lumio show <returned note ID> --json to confirm the report is readable. Return a summary in one to three sentences and a Markdown link [Research report](lumio:<returned note ID>). If publishing or read-back fails, report the error and distinguish it from a saved result.
@@ -148,13 +148,14 @@ export class Capabilities {
     if (def.kind === "write") {
       const input = WorkCommandRequest.safeParse({ request_id: requestId, operation: { op: name, args } });
       if (!input.success) throw new HubError("INVALID", { key: "capability.envelope", args: [] });
+      const turn = researchTurn ?? (modelCall && requestId ? this.modules.assistantStore.call(requestId)?.turn : undefined);
+      const source = semanticOwner && turn ? { owner: semanticOwner, turn } : undefined;
       if (taskProposal) {
         try {
+          const checkTopics = await this.modules.workCommands.topics.prepare(input.data.operation, identity, source);
           // Only tools() supplies a verified human owner. HTTP capabilities cannot opt in.
           const owner = modelCall && semanticOwner === this.config.assistantWorkOwner ? semanticOwner : undefined;
-          const turn = researchTurn ?? (modelCall && requestId ? this.modules.assistantStore.call(requestId)?.turn : undefined);
-          const receipt = this.modules.workCommands.execute(input.data, identity, owner,
-            semanticOwner && turn ? { owner: semanticOwner, turn } : undefined);
+          const receipt = this.modules.workCommands.execute(input.data, identity, owner, source, checkTopics);
           if (modelCall && receipt.kind === "job") {
             // A model needs the job ID and status, never the live Runtime lease.
             const job = receipt.job;
@@ -185,13 +186,14 @@ export class Capabilities {
           }
         }
       }
+      const checkTopics = await this.modules.workCommands.topics.prepare(command.operation, identity, source);
       return this.store.db.transaction(() => {
         let before: Record<string, unknown> | undefined;
         if (name.endsWith(".update")) {
           const current = name === "work.task.update" ? this.modules.work.task(String(args.task)) : this.modules.work.project(String(args.project));
           before = Object.fromEntries(Object.keys(args.patch as object).map(key => [key, (current as unknown as Record<string, unknown>)[key] ?? null]));
         }
-        const result = this.modules.workCommands.execute(command, identity);
+        const result = this.modules.workCommands.execute(command, identity, undefined, source, checkTopics);
         const entity = result.kind === "task" ? result.task : result.kind === "project" ? result.project : undefined;
         const change: CapabilityChange = { capability: name, target: entity?.id ?? (result.kind === "comment" ? result.comment.task : ""),
           ...(before ? { before } : {}), ...(entity ? { after_revision: entity.revision } : {}) };
