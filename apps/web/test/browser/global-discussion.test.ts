@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { DiscussionPage, DiscussionItem, DiscussionQuery, MainInput } from "@lumio/schema";
 import { timeline, pendingSpeech, speechKey, pendingReplies, workLabel, quickPreview, belongs, combinePages, discussionWidth } from "../../src/client/desk/discussion-model.ts";
-import { computePaneWidths } from "../../src/client/desk/state.ts";
+import { computeSplitWidths } from "../../src/client/desk/state.ts";
 
 const desk = "desk_00000000000000000000000001";
 const sent = "2026-12-17T09:00:00Z";
@@ -13,12 +13,12 @@ test("parallel previews bound streamed text while preserving short replies and U
   expect(quickPreview("a\nb\nc\nd\ne")).toBe("a\nb\nc…");
 });
 
-test("docking uses remaining width, mobile overlays and preserves the original strip", () => {
+test("docking uses remaining width, mobile overlays and leaves both reading panes intact", () => {
   expect(discussionWidth(640, 410)).toEqual({ width: 640, inset: 0 });
   expect(discussionWidth(1440, 410)).toEqual({ width: 410, inset: 410 });
   expect(discussionWidth(1100, 900).inset).toBe(440);
   const view = 1440 - discussionWidth(1440, 410).inset;
-  expect(computePaneWidths(["summary", "primary", "reference"], view).slice(1)).toEqual([494, 494]);
+  expect(computeSplitWidths(view, 0.5)).toEqual({ left: 510, right: 510 });
 });
 test("one reply can belong to its origin and another desk sharing a paper", () => {
   const input = MainInput.parse({

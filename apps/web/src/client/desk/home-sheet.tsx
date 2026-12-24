@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorkProject, WorkTask } from "@lumio/schema";
 import { ArrowRight, BookOpen, Lock, Play, Plus } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
@@ -7,12 +7,17 @@ import { dueLabel } from "../format.ts";
 import { t } from "../i18n.ts";
 import { turnGroup, turnText } from "../turn.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
+import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
 import type { PaperRef } from "./state.ts";
 
 export function HomeSheet({
   project,
   tasks,
   session,
+  isVisible = true,
+  scrollKey,
+  scrollMemory,
+  paneControls,
   canPutAway,
   onPullRef,
   onOpenCmd,
@@ -23,6 +28,10 @@ export function HomeSheet({
   project: WorkProject;
   tasks: readonly WorkTask[];
   session: Session;
+  isVisible?: boolean;
+  scrollKey?: string;
+  scrollMemory?: Map<string, number>;
+  paneControls?: PaneLayoutControls;
   canPutAway?: boolean;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onOpenCmd(): void;
@@ -37,6 +46,15 @@ export function HomeSheet({
   const [busy, setBusy] = useState(false);
   const [delegatingId, setDelegatingId] = useState<string>();
   const [error, setError] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLElement | null>(null);
+  const { titleScrolledOut, handleScroll } = usePaneScroll(
+    scrollRef,
+    titleRef,
+    scrollKey ?? `home:${project.id}`,
+    isVisible,
+    scrollMemory,
+  );
 
   useEffect(() => {
     setGoalDraft(project.goal ?? "");
@@ -185,13 +203,23 @@ export function HomeSheet({
   }
 
   return (
-    <div className="pd-pane-content" data-pd-loaded={flipped ? undefined : project.id}>
-      <div className="pd-sheet-bar pd-paper-actions">
+    <div
+      ref={scrollRef}
+      onScroll={handleScroll}
+      className="pd-pane-content"
+      data-pd-loaded={flipped ? undefined : project.id}
+    >
+      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
         <div className="pd-sheet-meta">
-          <span className="pd-tag is-accent">项目主页</span>
+          {titleScrolledOut && !flipped ? (
+            <span className="pd-sheet-sticky-title" title={project.title}>{project.title}</span>
+          ) : (
+            <span className="pd-tag is-accent">项目主页</span>
+          )}
         </div>
 
         <div className="pd-sheet-actions">
+          <PaneLayoutButtons controls={paneControls} />
           {!flipped && (
             <button
               type="button"
@@ -212,7 +240,7 @@ export function HomeSheet({
             <button
               type="button"
               onClick={onPutAway}
-              title="收离桌面（随时可从 00 状态卡重新打开）"
+              title="收离桌面（随时可从主题菜单或动态浮层重新打开）"
               className="pd-sheet-action"
             >
               收离桌面
@@ -225,7 +253,7 @@ export function HomeSheet({
         <div className="pd-front space-y-7">
           {/* Header */}
           <div className="space-y-1">
-            <h1 className="pd-doc-title">{project.title}</h1>
+            <h1 ref={el => { titleRef.current = el; }} className="pd-doc-title">{project.title}</h1>
             <textarea
               rows={1}
               value={goalDraft}

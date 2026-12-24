@@ -1,3 +1,4 @@
+import { readingBody } from "../../src/client/desk/reading-body.ts";
 import { expect, test } from "bun:test";
 import { DeskState, DeskStateUpdate, WorkbenchAction } from "@lumio/schema";
 import { buildAssets } from "../../src/build.ts";
@@ -6,11 +7,10 @@ import { deskColor } from "../../src/client/desk/current-desk.tsx";
 import { snapSelection } from "../../src/client/desk/fuzzy-selection.ts";
 import {
   addPrimaryPaper,
-  computePaneWidths,
-  computeTargetScrollLeft,
+  buildDeskMaterials,
+  nextMaterialId,
   MAX_PRIMARY_DOCS,
   reorderPrimaryPapers,
-  SPINE_WIDTH,
 } from "../../src/client/desk/state.ts";
 
 test("webInterface supports classic and desk options (old react interface removed)", () => {
@@ -25,27 +25,15 @@ test("desk colors distinguish adjacent topic IDs and stay stable on return", () 
   expect(deskColor(first)).toBe(color);
 });
 
-test("invariant two-page width keeps primary paper width stable when a reference opens or closes", () => {
-  const vw = 1440;
-  const withoutRef = computePaneWidths(["summary", "primary", "primary"], vw);
-  const withRef = computePaneWidths(["summary", "primary", "reference", "primary"], vw);
-
-  // Summary stays capped at 380px
-  expect(withoutRef[0]).toBe(380);
-  expect(withRef[0]).toBe(380);
-
-  // Primary paper width is INVARIANT whether a temporary reference is open or closed -> zero flash/drift
-  expect(withoutRef[1]).toBe(withRef[1]);
-  expect(withoutRef[1]).toBe(Math.floor((vw - SPINE_WIDTH) / 2));
-
-  // Target scroll to primary 1 is identical before and after opening/closing a reference
-  expect(computeTargetScrollLeft(withoutRef, 1, vw)).toBe(computeTargetScrollLeft(withRef, 1, vw));
-});
-
-test("single-pane and summary+single-primary desks fill the full viewport width", () => {
-  const vw = 1440;
-  expect(computePaneWidths(["primary"], vw)).toEqual([1440]);
-  expect(computePaneWidths(["summary", "primary"], vw)).toEqual([380, 1060]);
+test("material shortcuts skip the opposite pane and follow desk order without wrapping", () => {
+  const docs = ["a", "b", "c"].map(id => ({ kind: "note" as const, id }));
+  const materials = buildDeskMaterials("free", docs);
+  expect(nextMaterialId(materials, "note:a", 1, "note:b")).toBe("note:c");
+  expect(nextMaterialId(materials, "note:c", -1, "note:b")).toBe("note:a");
+  expect(nextMaterialId(materials, "note:a", -1)).toBeUndefined();
+  const reordered = buildDeskMaterials("free", reorderPrimaryPapers(docs, 1, 0));
+  expect(reordered.map(m => m.key)).toEqual([materials[1]!.key, materials[0]!.key, materials[2]!.key]);
+  expect(nextMaterialId(reordered, "note:a", -1)).toBe("note:b");
 });
 
 test("primary paper list enforces the 4-document cognitive cap and deduplicates", () => {
@@ -116,4 +104,12 @@ test("snapSelection expands rough drags to clean word, sentence, and paragraph b
   const roughDrag = snapSelection(doc, "讨论了动态路由机制，并给出了延迟");
   expect(roughDrag.defaultGranularity).toBe("sentence");
   expect(roughDrag.sentence).toBe("第二句讨论了动态路由机制，并给出了延迟对比。");
+});
+
+test("only hide an exact duplicate leading title in the reading view", () => {
+  expect(readingBody("\n# 观察记录  \r\n正文", "观察记录")).toBe("正文");
+  expect(readingBody("# 观察记录", "观察记录")).toBe("");
+  for (const body of ["## 观察记录", "# 观察记录（上）", "    # 观察记录", "前言\n# 观察记录", "# [观察记录](a.md)"]) {
+    expect(readingBody(body, "观察记录")).toBe(body);
+  }
 });

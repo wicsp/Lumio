@@ -1,15 +1,15 @@
 import { TopicFilesPanel } from "./topic-files-panel.tsx";
-import { useResource } from "./resources.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
-import { useState, useEffect, useRef } from "react";
-import { ArrowUpRight, FileText, Plus, RefreshCw, Sparkles, X } from "lucide-react";
-import type { DeskTopic, Job, TopicCommand, WorkProject, WorkTask } from "@lumio/schema";
+import { useState, useEffect, useRef, type FormEvent } from "react";
+import { ArrowUpRight, FileText, Home, Plus, RefreshCw, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import type { DeskBrief, DeskTopic, Job, TopicCommand, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
-import { taskCreateCommand } from "../commands.ts";
-import { ago } from "../format.ts";
+import { taskCreateCommand, workPatchCommand } from "../commands.ts";
+import { ago, dueLabel } from "../format.ts";
 import { runningTopicTasks } from "../execution-groups.ts";
 import { t } from "../i18n.ts";
-import type { PaperRef } from "./state.ts";
+import { turnGroup, turnText } from "../turn.ts";
+import type { DeskModel, PaperRef } from "./state.ts";
 
 type Change = (action: TopicCommand["action"]) => Promise<void>;
 
@@ -19,7 +19,7 @@ export function ArchivedTopics({ topics, change }: { topics: DeskTopic[]; change
   const archived = topics.filter(topic => topic.archived);
   if (!archived.length) return null;
   return (
-    <details className="pd-disclosure mt-6">
+    <details className="pd-disclosure">
       <summary>
         {t("Archived topics")}
         <span className="pd-mono text-[11px] text-[var(--pd-ink-4)] ml-1">{archived.length}</span>
@@ -285,49 +285,564 @@ const reasons = {
   model: "AI 建议",
 };
 
-export function TopicCard({
+/**
+ * Top-left popover triggered by the independent desk activity/status button next to the desk switcher.
+ * Shows current desk scope/goal, refresh & AI analysis, running tasks, and background reading
+ * without occupying permanent reading canvas space or stealing focus.
+ */
+export function DeskActivityPopover({
+  open,
+  onClose,
+  desk,
+  modern,
+  tasks,
+  jobs,
+  brief,
+  briefLoading,
+  briefError,
+  runsUnavailable,
+  runsLoading,
+  session,
+  change,
+  onRefreshBrief,
+  onReload,
+  onOpenHome,
+  onOpenTopicManage,
+  onOpenNewTopic,
+  onOpenCmd,
+  onShowTask,
+  onShowRun,
+  onPullNote,
+  onSpeak,
+}: {
+  open: boolean;
+  onClose(): void;
+  desk: DeskModel;
+  modern: boolean;
+  tasks: readonly WorkTask[];
+  jobs: readonly Job[];
+  brief?: DeskBrief;
+  briefLoading: boolean;
+  briefError?: unknown;
+  runsUnavailable: boolean;
+  runsLoading: boolean;
+  session: Session;
+  change: Change;
+  onRefreshBrief(): Promise<void>;
+  onReload(): void;
+  onOpenHome?(): void;
+  onOpenTopicManage?(): void;
+  onOpenNewTopic(): void;
+  onOpenCmd(): void;
+  onShowTask(paper: PaperRef): void;
+  onShowRun(jobId: string, title: string): void;
+  onPullNote(id: string): void;
+  onSpeak(text: string): void;
+}) {
+  const [scope, setScope] = useState(desk.topic?.scope ?? "");
+  const [goalDraft, setGoalDraft] = useState(desk.project?.goal ?? "");
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setScope(desk.topic?.scope ?? "");
+    setGoalDraft(desk.project?.goal ?? "");
+    setError("");
+  }, [desk.id, desk.topic?.scope, desk.project?.goal]);
+
+  if (!open) return null;
+
+  const topic = desk.topic;
+  const project = desk.project;
+  const byId = new Map(tasks.map(item => [item.id, item]));
+  const topicRunning = topic ? runningTopicTasks(brief?.signals ?? [], byId, jobs) : [];
+  const legacyTasks = project
+    ? tasks.filter(item => item.project === project.id && item.outcome === "open")
+    : [];
+  const legacyRunning = project
+    ? jobs.filter(
+        j =>
+          (j.status === "running" || j.status === "queued") &&
+          (j.project ?? byId.get(j.spec.source?.task ?? "")?.project) === project.id,
+      )
+    : [];
+
+  async function runAction(fn: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveLegacyGoal() {
+    if (!project || busy) return;
+    const trimmed = goalDraft.trim();
+    if (trimmed === (project.goal ?? "")) return;
+    await runAction(async () => {
+      const cmd = workPatchCommand(project, { goal: trimmed });
+      if (cmd) {
+        await session.client.workCommand(cmd);
+        onReload();
+      }
+    });
+  }
+
+  async function createLegacyTask(event: FormEvent) {
+    event.preventDefault();
+    const title = newTaskTitle.trim();
+    if (!project || !title || busy) return;
+    await runAction(async () => {
+      const res = await session.client.workCommand(taskCreateCommand({ title, description: "", project: project.id }));
+      setNewTaskTitle("");
+      onReload();
+      if (res.kind === "task") onSpeak(`已在「${desk.name}」新建任务《${res.task.title}》。`);
+    });
+  }
+
+  const canAnalyze = topic
+    ? !busy && !analyzing && topicRunning.length > 0 && !runsUnavailable && !runsLoading
+    : !busy && !analyzing;
+
+  return (
+    <div
+      className="pd-popover-backdrop absolute inset-0 z-47"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <aside aria-label="本桌动态" className="pd-popover-panel pd-popover-left pd-popover-wide">
+        <div className="pd-popover-header">
+          <div className="min-w-0">
+            <span className="pd-popover-title block truncate">{desk.name} · 动态</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              className="pd-btn pd-btn-ghost pd-btn-sm !h-7"
+              disabled={busy || briefLoading}
+              onClick={() => {
+                setError("");
+                onReload();
+              }}
+            >
+              <RefreshCw size={12} strokeWidth={1.6} className={briefLoading ? "animate-spin" : ""} />
+              <span>{t("Refresh")}</span>
+            </button>
+            <button
+              type="button"
+              className="pd-btn pd-btn-ghost pd-btn-sm !h-7 !text-[var(--pd-accent)]"
+              disabled={!canAnalyze}
+              onClick={() => {
+                setError("");
+                setAnalyzing(true);
+                void onRefreshBrief()
+                  .catch(err => setError(errorText(err)))
+                  .finally(() => setAnalyzing(false));
+              }}
+            >
+              <Sparkles size={12} strokeWidth={1.6} />
+              <span>{analyzing ? t("Checking…") : topic ? "研判" : "更新摘要"}</span>
+            </button>
+            <button type="button" onClick={onClose} aria-label={t("Close")} className="pd-icon-btn !w-7 !h-7">
+              <X size={15} strokeWidth={1.6} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-4 text-[13px]">
+          {error && <p role="alert" className="pd-alert">{error}</p>}
+
+          {/* Scope / Goal */}
+          {topic ? (
+            <section className="space-y-1.5">
+              <div className="pd-section-label">关注范围</div>
+              <textarea
+                className="pd-textarea text-[13px]"
+                rows={2}
+                value={scope}
+                maxLength={1200}
+                onChange={e => setScope(e.target.value)}
+                placeholder="写下本桌关注的重点、成果或风险…"
+              />
+              {scope !== topic.scope && (
+                <div>
+                  <button
+                    type="button"
+                    className="pd-btn pd-btn-primary pd-btn-sm"
+                    disabled={busy}
+                    onClick={() => void runAction(() => change({ op: "scope", id: topic.id, scope }))}
+                  >
+                    保存关注范围
+                  </button>
+                </div>
+              )}
+            </section>
+          ) : project ? (
+            <section className="space-y-1.5">
+              <div className="pd-section-label">项目目标</div>
+              <textarea
+                className="pd-textarea text-[13px]"
+                rows={2}
+                value={goalDraft}
+                onChange={e => setGoalDraft(e.target.value)}
+                onBlur={() => void saveLegacyGoal()}
+                placeholder="写下这张桌子的目标或当前重点…"
+              />
+            </section>
+          ) : (
+            <section className="space-y-2">
+              <p className="text-[12.5px] text-[var(--pd-ink-3)] leading-relaxed">
+                自由书桌适合随手阅读与对照；围绕单一议题时，可新建主题集中追踪任务与工作记忆。
+              </p>
+              {modern && (
+                <button
+                  type="button"
+                  className="pd-btn pd-btn-primary pd-btn-sm"
+                  onClick={() => {
+                    onClose();
+                    onOpenNewTopic();
+                  }}
+                >
+                  <Plus size={13} strokeWidth={1.6} />
+                  <span>新建主题</span>
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* AI Analysis / Working Memory */}
+          {topic && !runsUnavailable && !runsLoading && topicRunning.length > 0 && brief?.evaluator === "model" && (
+            <section className="pd-callout is-sage space-y-1.5">
+              <h3 className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--pd-sage)]">
+                <Sparkles size={12} strokeWidth={1.7} />
+                AI 研判
+              </h3>
+              <p className="text-[12.5px] text-[var(--pd-ink)]">{brief.summary}</p>
+              {brief.recent_changes && <p className="text-[12px] text-[var(--pd-ink-2)]">{brief.recent_changes}</p>}
+              {brief.suggested_next && <p className="text-[12px] font-medium text-[var(--pd-sage)]">→ {brief.suggested_next}</p>}
+            </section>
+          )}
+
+          {!topic && brief && (
+            <section className="pd-callout is-accent space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--pd-accent)]">
+                <Sparkles size={12} strokeWidth={1.7} />
+                工作记忆 · {brief.evaluator === "model" ? "模型摘要" : "实时汇总"}
+              </div>
+              <p className="text-[12.5px] text-[var(--pd-ink)]">{brief.summary}</p>
+              {brief.recent_changes && <p className="text-[12px] text-[var(--pd-ink-2)]">{brief.recent_changes}</p>}
+              {brief.suggested_next && <p className="text-[12px] font-medium text-[var(--pd-sage)]">→ {brief.suggested_next}</p>}
+            </section>
+          )}
+
+          {/* Background Reading Shelf for this desk */}
+          <ReadingShelf
+            session={session}
+            desk={desk.id}
+            sources={desk.primaryDocs.map(p => p.id)}
+            open={id => {
+              onClose();
+              onPullNote(id);
+            }}
+          />
+
+          {/* Topic Running Tasks */}
+          {topic && (
+            <section className="pt-3 border-t border-[var(--pd-edge)] space-y-2">
+              <div className="pd-section-head !mb-0">
+                <h3 className="pd-section-label">
+                  {t("Running tasks")}
+                  {!runsUnavailable && !runsLoading && topicRunning.length > 0 && (
+                    <span className="pd-mono font-normal text-[var(--pd-sage)] ml-1.5">{topicRunning.length}</span>
+                  )}
+                </h3>
+              </div>
+
+              {runsUnavailable || briefError !== undefined ? (
+                <p role="alert" className="pd-alert">{t("Could not refresh task status.")}</p>
+              ) : runsLoading || !brief ? (
+                !error && <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("Checking…")}</p>
+              ) : topicRunning.length === 0 ? (
+                <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("No tasks are running for this topic.")}</p>
+              ) : (
+                <div className="divide-y divide-[var(--pd-edge)]">
+                  {topicRunning.map(({ task, signal: s, runs }) => (
+                    <article key={s.task} className="py-2.5 first:pt-1 space-y-1.5">
+                      <button
+                        type="button"
+                        className="text-left text-[13.5px] font-medium text-[var(--pd-ink)] hover:text-[var(--pd-accent)] transition-colors"
+                        onClick={() => {
+                          onClose();
+                          onShowTask({ kind: "task", id: task.id, title: task.title });
+                        }}
+                      >
+                        {task.title}
+                      </button>
+                      <div className="space-y-1">
+                        {runs.map(({ job, agent, round }) => (
+                          <button
+                            key={job.spec.id}
+                            type="button"
+                            className="flex items-center gap-1.5 text-left text-[12px] text-[var(--pd-sage)] hover:underline"
+                            onClick={() => {
+                              onClose();
+                              onShowRun(job.spec.id, task.title);
+                            }}
+                            title={t("View run details")}
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse shrink-0" />
+                            <span className="truncate">
+                              {[
+                                t("Running"),
+                                agent,
+                                t("Round {0}", round),
+                                job.last_seen && t("Last update · {0}", ago(job.last_seen)),
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                            <ArrowUpRight size={12} strokeWidth={1.6} className="shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                      <details className="text-[12px] text-[var(--pd-ink-3)]">
+                        <summary className="cursor-pointer hover:text-[var(--pd-ink-2)]">{reasons[s.reason]}</summary>
+                        <div className="mt-1.5 pl-3 border-l border-[var(--pd-edge-strong)] space-y-1.5">
+                          {s.via && (
+                            <p className="text-[var(--pd-ink-2)]">
+                              {byId.get(s.via)?.title || desk.primaryDocs.find(p => p.id === s.via)?.title || s.via}
+                            </p>
+                          )}
+                          <p>{s.explanation}</p>
+                          <div className="flex items-center gap-3 pt-0.5">
+                            <button
+                              type="button"
+                              className="pd-link-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(() =>
+                                  change({ op: "attention", id: topic.id, task: task.id, mode: s.reason === "watch" ? "auto" : "watch" }),
+                                )
+                              }
+                            >
+                              {s.reason === "watch" ? "恢复自动" : "关注"}
+                            </button>
+                            <button
+                              type="button"
+                              className="pd-link-btn !text-[var(--pd-ink-3)] hover:!text-[var(--pd-crimson)]"
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(() =>
+                                  change({ op: "attention", id: topic.id, task: task.id, mode: "exclude" }),
+                                )
+                              }
+                            >
+                              从本桌排除
+                            </button>
+                          </div>
+                        </div>
+                      </details>
+                    </article>
+                  ))}
+                </div>
+              )}
+              {brief?.partial && <p className="text-[12px] text-[var(--pd-ink-3)]">{t("Only some related tasks were checked.")}</p>}
+            </section>
+          )}
+
+          {/* Legacy Project Running Jobs & Tasks */}
+          {project && (
+            <section className="pt-3 border-t border-[var(--pd-edge)] space-y-2.5">
+              {legacyRunning.length > 0 && (
+                <div className="space-y-1">
+                  <div className="pd-section-label">
+                    正在运行 <span className="pd-mono text-[var(--pd-sage)] ml-1">{legacyRunning.length}</span>
+                  </div>
+                  {legacyRunning.map(job => {
+                    const taskTitle = job.spec.source?.task ? byId.get(job.spec.source.task)?.title : undefined;
+                    const label = taskTitle ?? `${job.spec.run.kind === "agent" ? job.spec.run.engine : "Command"} @ ${job.spec.runtime}`;
+                    return (
+                      <button
+                        key={job.spec.id}
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onShowRun(job.spec.id, label);
+                        }}
+                        className="pd-sum-item"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse shrink-0" />
+                          <span className="truncate font-medium">{label}</span>
+                        </span>
+                        <ArrowUpRight size={13} strokeWidth={1.6} className="shrink-0 text-[var(--pd-ink-4)]" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="pd-section-label">
+                本桌待办 <span className="pd-mono text-[var(--pd-ink-4)] ml-1">{legacyTasks.length}</span>
+              </div>
+              <form onSubmit={e => void createLegacyTask(e)} className="flex items-center gap-1.5">
+                <input
+                  value={newTaskTitle}
+                  onChange={e => setNewTaskTitle(e.target.value)}
+                  placeholder="快速添加待办…"
+                  disabled={busy}
+                  className="pd-input h-8 text-[12.5px]"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !newTaskTitle.trim()}
+                  aria-label={t("New task")}
+                  className="pd-btn h-8 w-8 !p-0 shrink-0"
+                >
+                  <Plus size={14} strokeWidth={1.6} />
+                </button>
+              </form>
+              {legacyTasks.length === 0 ? (
+                <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("Your to-do list is clear.")}</p>
+              ) : (
+                <div className="space-y-0.5">
+                  {legacyTasks.slice(0, 8).map(task => {
+                    const due = dueLabel(task.due);
+                    const needs = turnGroup(task) === "needs";
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onShowTask({ kind: "task", id: task.id, title: task.title });
+                        }}
+                        className="pd-sum-item items-start"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-medium text-[var(--pd-ink)]">{task.title}</div>
+                          <div className="text-[11.5px] text-[var(--pd-ink-3)]">{turnText(task)}</div>
+                        </div>
+                        {needs ? (
+                          <span className="pd-tag is-crimson shrink-0">待决定</span>
+                        ) : due ? (
+                          <span className={`shrink-0 text-[11.5px] pd-mono ${due.overdue ? "text-[var(--pd-crimson)] font-medium" : "text-[var(--pd-ink-3)]"}`}>
+                            {due.text}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+
+        <div className="pd-popover-footer">
+          {onOpenHome ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenHome();
+              }}
+              className="pd-btn pd-btn-sm"
+            >
+              {topic ? <FileText size={13} strokeWidth={1.6} /> : <Home size={13} strokeWidth={1.6} />}
+              <span>{topic ? "打开首页" : "打开项目主页"}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCmd();
+              }}
+              className="pd-btn pd-btn-sm"
+            >
+              <Plus size={13} strokeWidth={1.6} />
+              <span>拿资料上桌</span>
+            </button>
+          )}
+
+          {topic && onOpenTopicManage ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenTopicManage();
+              }}
+              className="pd-link-btn"
+            >
+              <SlidersHorizontal size={12.5} strokeWidth={1.6} />
+              <span>管理主题…</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCmd();
+              }}
+              className="pd-link-btn"
+            >
+              <span>拿上桌</span>
+            </button>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+/**
+ * Topic Management Modal — opened from the top-left topic menu or activity popover.
+ * Houses home-note management, watched/excluded task associations, export/cleanup,
+ * archiving, and closing without occupying a permanent 00 pane on the desk.
+ */
+export function TopicManageModal({
+  open,
+  onClose,
   topic,
   conversation,
   papers,
   tasks,
   session,
   change,
-  version,
-  open,
-  showTask,
-  jobs,
-  runsUnavailable,
-  runsLoading,
-  showRun,
+  openPaper,
   refresh,
 }: {
-  topic: DeskTopic;
+  open: boolean;
+  onClose(): void;
+  topic?: DeskTopic;
   conversation?: string;
   papers: PaperRef[];
   tasks: readonly WorkTask[];
   session: Session;
   change: Change;
-  version: string;
-  open(p: PaperRef): void;
-  showTask(p: PaperRef): void;
-  jobs: readonly Job[];
-  runsUnavailable: boolean;
-  runsLoading: boolean;
-  showRun(job: string, title: string): void;
+  openPaper(paper: PaperRef): void;
   refresh(): void;
 }) {
-  const [scope, setScope] = useState(topic.scope);
-  const [reload, setReload] = useState(0);
-  const facts = useResource(version, reload, () => session.client.deskBrief(topic.id));
-  const latest = useRef(version);
-  latest.current = version;
-  const brief = facts.data;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
   const [title, setTitle] = useState("");
 
-  useEffect(() => setScope(topic.scope), [topic.scope, topic.id]);
+  useEffect(() => {
+    if (open) setError("");
+  }, [open, topic?.id]);
+
+  if (!open || !topic) return null;
+
+  const byId = new Map(tasks.map(item => [item.id, item]));
+  const home = papers.find(p => p.id === topic.home);
+  const otherNotes = papers.filter(p => p.kind === "note" && p.id !== topic.home);
 
   async function run(write: () => Promise<void>) {
     if (busy) return;
@@ -344,226 +859,70 @@ export function TopicCard({
 
   const attention = (task: string, mode: "watch" | "exclude" | "auto") =>
     change({ op: "attention", id: topic.id, task, mode });
-  const home = papers.find(p => p.id === topic.home);
-  const otherNotes = papers.filter(p => p.kind === "note" && p.id !== topic.home);
-  const byId = new Map(tasks.map(t => [t.id, t]));
-  const running = runningTopicTasks(brief?.signals ?? [], byId, jobs);
 
   return (
-    <div className="pd-front space-y-5 text-[13px] leading-relaxed">
-      {/* Header & Utility Actions */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[11.5px] text-[var(--pd-ink-3)]">
-          <span className="pd-mono font-medium whitespace-nowrap shrink-0">00 · 状态卡</span>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 shrink-0">
+    <div
+      className="pd-modal-backdrop absolute inset-0 z-50 flex items-center justify-center"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div
+        role="dialog"
+        aria-label={`管理主题 · ${topic.title}`}
+        className="pd-modal-surface w-full max-w-[520px] max-h-[min(100%,680px)]"
+      >
+        <header className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--pd-edge)] bg-[var(--pd-surface-2)]">
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--pd-ink)] truncate">
+              {topic.title} · 管理
+            </h2>
+          </div>
+          <button type="button" onClick={onClose} aria-label={t("Close")} className="pd-icon-btn">
+            <X size={16} strokeWidth={1.6} />
+          </button>
+        </header>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5 text-[13px]">
+          {error && <p role="alert" className="pd-alert">{error}</p>}
+
+          {/* Home note */}
+          <section className="space-y-1.5">
+            <div className="pd-section-label">主题首页</div>
             <button
               type="button"
-              className="pd-link-btn !text-[var(--pd-ink-3)] hover:!text-[var(--pd-ink)]"
-              disabled={busy || facts.loading}
+              className="pd-sum-item"
               onClick={() => {
-                setError("");
-                setReload(v => v + 1);
-                refresh();
+                onClose();
+                openPaper(home ?? { kind: "note", id: topic.home });
               }}
             >
-              <RefreshCw size={11.5} strokeWidth={1.6} className={facts.loading ? "animate-spin" : ""} />
-              <span>{t("Refresh")}</span>
+              <span className="flex items-center gap-2 min-w-0">
+                <FileText size={14} strokeWidth={1.6} className="shrink-0 text-[var(--pd-accent)]" />
+                <span className="truncate font-medium">{home?.title || "打开首页笔记"}</span>
+              </span>
+              <ArrowUpRight size={13} strokeWidth={1.6} className="shrink-0 text-[var(--pd-ink-4)]" />
             </button>
-            <button
-              type="button"
-              className="pd-link-btn"
-              disabled={busy || !running.length || runsUnavailable || runsLoading}
-              onClick={() =>
-                void run(async () => {
-                  setAnalyzing(true);
-                  try {
-                    const result = await session.client.refreshDeskBrief(topic.id);
-                    if (latest.current === version) facts.replace(result);
-                  } finally {
-                    setAnalyzing(false);
-                  }
-                })
-              }
-            >
-              <Sparkles size={11.5} strokeWidth={1.6} />
-              <span>{analyzing ? t("Checking…") : t("Analyze running tasks")}</span>
-            </button>
-          </div>
-        </div>
-
-        <h1 className="pd-sheet-title">{topic.title}</h1>
-
-        <textarea
-          className="pd-goal-input !mb-0"
-          rows={2}
-          value={scope}
-          maxLength={1200}
-          onChange={e => setScope(e.target.value)}
-          placeholder="写下本次关注的重点或范围…"
-        />
-        {scope !== topic.scope && (
-          <div className="pt-1">
-            <button
-              type="button"
-              className="pd-btn pd-btn-primary pd-btn-sm"
-              disabled={busy}
-              onClick={() => void run(() => change({ op: "scope", id: topic.id, scope }))}
-            >
-              更新关注范围
-            </button>
-          </div>
-        )}
-      </div>
-
-      <ReadingShelf session={session} desk={topic.id} sources={papers.map(p => p.id)} open={id => open({ kind: "note", id })} />
-
-      {/* Home Note & Other Desk Notes */}
-      <section className="pt-4 border-t border-[var(--pd-edge)] space-y-1">
-        <div className="pd-section-head">
-          <span className="pd-section-label">主题首页</span>
-        </div>
-        <button
-          type="button"
-          className="pd-sum-item"
-          onClick={() => open(home ?? { kind: "note", id: topic.home })}
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <FileText size={14} strokeWidth={1.6} className="shrink-0 text-[var(--pd-accent)]" />
-            <span className="truncate font-medium">{home?.title || "打开首页笔记"}</span>
-          </span>
-          <ArrowUpRight size={13} strokeWidth={1.6} className="shrink-0 text-[var(--pd-ink-4)]" />
-        </button>
-        {otherNotes.length > 0 && (
-          <div className="pt-1 space-y-0.5">
-            {otherNotes.map(p => (
-              <div key={p.id} className="flex items-center justify-between gap-2 py-1 text-[12px] text-[var(--pd-ink-3)]">
-                <span className="truncate">{p.title || p.id}</span>
-                <button
-                  type="button"
-                  className="pd-link-btn shrink-0 !text-[11.5px]"
-                  disabled={busy}
-                  onClick={() => void run(() => change({ op: "home", id: topic.id, home: p.id }))}
-                >
-                  设为首页
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {error && (
-        <p role="alert" className="pd-alert">
-          {error}
-        </p>
-      )}
-
-      {/* AI Analysis Callout */}
-      {!runsUnavailable && !runsLoading && running.length > 0 && brief?.evaluator === "model" && (
-        <section className="pd-callout is-sage space-y-1.5">
-          <h3 className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--pd-sage)]">
-            <Sparkles size={12} strokeWidth={1.7} />
-            AI 研判
-          </h3>
-          <p className="text-[12.5px] text-[var(--pd-ink)]">{brief.summary}</p>
-          {brief.recent_changes && <p className="text-[12px] text-[var(--pd-ink-2)]">{brief.recent_changes}</p>}
-          {brief.suggested_next && <p className="text-[12px] font-medium text-[var(--pd-sage)]">→ {brief.suggested_next}</p>}
-        </section>
-      )}
-
-      {/* Running Tasks */}
-      <section className="pt-4 border-t border-[var(--pd-edge)] space-y-2.5">
-        <div className="pd-section-head !mb-0">
-          <h2 className="pd-section-label">
-            {t("Running tasks")}
-            {!runsUnavailable && !runsLoading && running.length > 0 && (
-              <span className="pd-mono font-normal text-[var(--pd-sage)] ml-1.5">{running.length}</span>
-            )}
-          </h2>
-        </div>
-
-        {runsUnavailable || facts.error !== undefined ? (
-          <p role="alert" className="pd-alert">{t("Could not refresh task status.")}</p>
-        ) : runsLoading || !brief ? (
-          !error && <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("Checking…")}</p>
-        ) : !running.length ? (
-          <p className="text-[12.5px] text-[var(--pd-ink-3)]">{t("No tasks are running for this topic.")}</p>
-        ) : (
-          <div className="divide-y divide-[var(--pd-edge)]">
-            {running.map(({ task, signal: s, runs }) => (
-              <article key={s.task} className="py-3 first:pt-1 space-y-1.5">
-                <button
-                  type="button"
-                  className="text-left text-[13.5px] font-medium text-[var(--pd-ink)] hover:text-[var(--pd-accent)] transition-colors"
-                  onClick={() => showTask({ kind: "task", id: task.id, title: task.title })}
-                >
-                  {task.title}
-                </button>
-                <div className="space-y-1">
-                  {runs.map(({ job, agent, round }) => (
+            {otherNotes.length > 0 && (
+              <div className="pt-1 space-y-1">
+                {otherNotes.map(p => (
+                  <div key={p.id} className="flex items-center justify-between gap-2 py-1 text-[12.5px] text-[var(--pd-ink-3)]">
+                    <span className="truncate">{p.title || p.id}</span>
                     <button
-                      key={job.spec.id}
                       type="button"
-                      className="flex items-center gap-1.5 text-left text-[12px] text-[var(--pd-sage)] hover:underline"
-                      onClick={() => showRun(job.spec.id, task.title)}
-                      title={t("View run details")}
+                      className="pd-link-btn shrink-0 !text-[12px]"
+                      disabled={busy}
+                      onClick={() => void run(() => change({ op: "home", id: topic.id, home: p.id }))}
                     >
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse shrink-0" />
-                      <span className="truncate">
-                        {[
-                          t("Running"),
-                          agent,
-                          t("Round {0}", round),
-                          job.last_seen && t("Last update · {0}", ago(job.last_seen)),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                      <ArrowUpRight size={12} strokeWidth={1.6} className="shrink-0" />
+                      设为首页
                     </button>
-                  ))}
-                </div>
-                <details className="text-[12px] text-[var(--pd-ink-3)]">
-                  <summary className="cursor-pointer hover:text-[var(--pd-ink-2)]">{reasons[s.reason]}</summary>
-                  <div className="mt-1.5 pl-3 border-l border-[var(--pd-edge-strong)] space-y-1.5">
-                    {s.via && (
-                      <p className="text-[var(--pd-ink-2)]">
-                        {byId.get(s.via)?.title || papers.find(p => p.id === s.via)?.title || s.via}
-                      </p>
-                    )}
-                    <p>{s.explanation}</p>
-                    <div className="flex items-center gap-3 pt-0.5">
-                      <button
-                        type="button"
-                        className="pd-link-btn"
-                        disabled={busy}
-                        onClick={() => void run(() => attention(task.id, s.reason === "watch" ? "auto" : "watch"))}
-                      >
-                        {s.reason === "watch" ? "恢复自动" : "关注"}
-                      </button>
-                      <button
-                        type="button"
-                        className="pd-link-btn !text-[var(--pd-ink-3)] hover:!text-[var(--pd-crimson)]"
-                        disabled={busy}
-                        onClick={() => void run(() => attention(task.id, "exclude"))}
-                      >
-                        从本桌排除
-                      </button>
-                    </div>
                   </div>
-                </details>
-              </article>
-            ))}
-          </div>
-        )}
-        {brief?.partial && <p className="text-[12px] text-[var(--pd-ink-3)]">{t("Only some related tasks were checked.")}</p>}
-      </section>
+                ))}
+              </div>
+            )}
+          </section>
 
-      {/* Topic Management Disclosures */}
-      <div className="space-y-3 pt-2">
-        <details className="pd-disclosure">
-          <summary>{t("Manage topic tasks")}</summary>
-          <div className="pd-disclosure-body">
+          {/* Manage topic tasks */}
+          <section className="pt-4 border-t border-[var(--pd-edge)] space-y-2.5">
+            <div className="pd-section-label">{t("Manage topic tasks")}</div>
             {topic.watching.filter(id => byId.has(id)).map(id => (
               <div key={id} className="flex items-center justify-between gap-2 text-[12.5px]">
                 <span className="truncate text-[var(--pd-ink)]">{byId.get(id)!.title}</span>
@@ -618,7 +977,7 @@ export function TopicCard({
             >
               <input
                 className="pd-input h-8 text-[12.5px]"
-                placeholder="新建独立任务"
+                placeholder="新建独立任务并关注"
                 value={title}
                 onChange={e => setTitle(e.target.value)}
               />
@@ -627,56 +986,69 @@ export function TopicCard({
                 <span>添加</span>
               </button>
             </form>
-          </div>
-        </details>
+          </section>
 
-        <TopicFilesPanel
-          key={topic.id + "/" + topic.home + "/" + conversation}
-          conversation={conversation}
-          topic={topic}
-          papers={papers}
-          tasks={tasks}
-          client={session.client}
-          refresh={refresh}
-        />
+          {/* Export / Clean up */}
+          <TopicFilesPanel
+            key={topic.id + "/" + topic.home + "/" + conversation}
+            conversation={conversation}
+            topic={topic}
+            papers={papers}
+            tasks={tasks}
+            client={session.client}
+            refresh={refresh}
+          />
 
-        <details className="pd-disclosure">
-          <summary>{t("Archive this topic")}</summary>
-          <div className="pd-disclosure-body">
-            <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
-              {t("Exclude this discussion from recall and automatic notes. Keep messages, shared notes and running tasks. Restore from the free desk.")}
-            </p>
-            <div>
-              <button
-                type="button"
-                disabled={busy}
-                className="pd-btn pd-btn-sm"
-                onClick={() => void run(() => change({ op: "archive", id: topic.id, archived: true }))}
-              >
-                {t("Confirm archive")}
-              </button>
+          {/* Archive */}
+          <details className="pd-disclosure">
+            <summary>{t("Archive this topic")}</summary>
+            <div className="pd-disclosure-body">
+              <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
+                {t("Exclude this discussion from recall and automatic notes. Keep messages, shared notes and running tasks. Restore from the free desk.")}
+              </p>
+              <div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="pd-btn pd-btn-sm"
+                  onClick={() =>
+                    void run(async () => {
+                      await change({ op: "archive", id: topic.id, archived: true });
+                      onClose();
+                    })
+                  }
+                >
+                  {t("Confirm archive")}
+                </button>
+              </div>
             </div>
-          </div>
-        </details>
+          </details>
 
-        <details className="pd-disclosure">
-          <summary>关闭主题</summary>
-          <div className="pd-disclosure-body">
-            <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
-              只移除本桌布局与临时关注，任务和笔记都会保留。
-            </p>
-            <div>
-              <button
-                type="button"
-                disabled={busy}
-                className="pd-btn pd-btn-danger pd-btn-sm"
-                onClick={() => void run(() => change({ op: "close", id: topic.id }))}
-              >
-                确认关闭这张桌
-              </button>
+          {/* Close topic */}
+          <details className="pd-disclosure">
+            <summary>关闭主题</summary>
+            <div className="pd-disclosure-body">
+              <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
+                只移除本桌布局与临时关注，任务和笔记都会保留。
+              </p>
+              <div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="pd-btn pd-btn-danger pd-btn-sm"
+                  onClick={() =>
+                    void run(async () => {
+                      await change({ op: "close", id: topic.id });
+                      onClose();
+                    })
+                  }
+                >
+                  确认关闭这张桌
+                </button>
+              </div>
             </div>
-          </div>
-        </details>
+          </details>
+        </div>
       </div>
     </div>
   );

@@ -15,7 +15,7 @@ test("a right reference is independent of the selection on the primary note", ()
   const result = withReference(focus, { kind: "note", id: target });
   expect(result?.primary?.id).toBe(id);
   expect(result?.selection_text).toBe("excerpt");
-  expect(result?.selected).toEqual([{ module: "knowledge", id: target, label: "Right reference" }]);
+  expect(result?.selected).toEqual([{ module: "knowledge", id: target, label: "Related material" }]);
   expect(withReference(focus, { kind: "note", id: "bad" })).toBe(focus);
 });
 

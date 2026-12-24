@@ -11,7 +11,11 @@ export function placementIsCurrent(desk: string, initial: string | undefined, pl
 
 export function withReference(focus: FocusSnapshot | undefined, paper?: PaperRef) {
   if (!focus?.primary || !paper || paper.id === focus.primary.id) return focus;
-  const ref: ResourceRef = { module: paper.kind === "note" ? "knowledge" : "work", id: paper.id, label: "Right reference" };
+  const ref: ResourceRef = {
+    module: paper.kind === "note" ? "knowledge" : "work",
+    id: paper.id,
+    label: paper.title || "Related material",
+  };
   const parsed = FocusSnapshot.safeParse({ ...focus, selected: [ref] });
   return parsed.success ? parsed.data : focus;
 }
@@ -71,7 +75,7 @@ export function presentedInDesk(id: string, slot: "primary" | "reference" | "ann
     if (slot === "annotation") {
       if (node.dataset.pdAnnotation !== id || node.dataset.pdBody !== body) continue;
     } else if (node.dataset.pdLoaded !== id || Boolean(node.closest(".pd-pane.reference")) !== (slot === "reference")) continue;
-    if (node.closest(".collapsed, [aria-hidden=true]")) continue;
+    if (node.closest(".collapsed, [hidden], [aria-hidden=true]")) continue;
     const rect = node.getBoundingClientRect();
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
     if (rect.width && rect.height && node.contains(document.elementFromPoint(x, y))) return true;
@@ -90,11 +94,23 @@ export async function confirmPresentation(id: string, slot: "primary" | "referen
 }
 
 // Capture synchronously before opening the conversation or awaiting network IO.
-// Do not use the debounced scroll sample as evidence of what was visible at send.
-function panel(id: string | undefined, right: boolean) {
-  return Array.from(document.querySelectorAll<HTMLElement>("[data-pd-loaded]")).find(node =>
-    node.dataset.pdLoaded === id && !!node.closest(".pd-pane.reference") === right &&
-    !node.closest(".collapsed,[aria-hidden=true]") && node.getBoundingClientRect().width > 0);
+// Left and right panes carry equal weight: the focused pane (including a right temporary
+// reference) is observed as primary, and the companion pane on screen as secondary.
+function visibleLoadedPanels() {
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-pd-loaded]")).filter(node =>
+    !node.closest(".collapsed, [hidden], [aria-hidden=true]") && node.getBoundingClientRect().width > 0);
+}
+
+function panelForFocus(id: string | undefined) {
+  if (!id) return undefined;
+  const loaded = visibleLoadedPanels().filter(node => node.dataset.pdLoaded === id);
+  return loaded.find(node => Boolean(node.closest(".pd-pane.active"))) ?? loaded[0];
+}
+
+function panelForRelated(id: string | undefined, exclude?: HTMLElement) {
+  if (!id) return undefined;
+  const loaded = visibleLoadedPanels().filter(node => node.dataset.pdLoaded === id && node !== exclude);
+  return loaded[0];
 }
 
 function onScreen(el: Element) {
@@ -131,22 +147,38 @@ function visibleText(root?: HTMLElement) {
   return text.join(" ").replace(/\s+/gu, " ").slice(0, 320) || undefined;
 }
 
-export function observeDesk(base: FocusSnapshot | undefined, desk: string, revision: number, paper?: PaperRef) {
-  const primary = panel(base?.primary?.id, false);
-  const secondary = panel(paper?.id, true);
-  const right = paper && paper.id !== base?.primary?.id ? {
-    module: paper.kind === "note" ? "knowledge" : "work", id: paper.id, revision: secondary?.dataset.revision,
+export function observeDesk(base: FocusSnapshot | undefined, desk: string, revision: number, relatedPaper?: PaperRef) {
+  const primary = panelForFocus(base?.primary?.id);
+  const secondary = panelForRelated(relatedPaper?.id, primary);
+  const right = relatedPaper && relatedPaper.id !== base?.primary?.id ? {
+    module: relatedPaper.kind === "note" ? "knowledge" : "work",
+    id: relatedPaper.id,
+    revision: secondary?.dataset.revision,
   } : undefined;
   const displayed = primary ? Array.from(primary.querySelectorAll<HTMLElement>("[data-suggestion]"))
     .filter(onScreen).map(n => n.dataset.suggestion!).slice(0, 8) : [];
-  const scene = { desk, revision, captured_at: new Date().toISOString(),
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", displayed,
-    viewport: visibleText(primary), right, right_viewport: right && visibleText(secondary),
-    draft: primary?.dataset.draft ? true : undefined };
-  const focus = { ...base, primary: base?.primary && { ...base.primary, revision: primary?.dataset.revision ?? base.primary.revision } };
-  for (const candidate of [scene, { ...scene, right_viewport: undefined, viewport: undefined }, { ...scene, right: undefined, right_viewport: undefined, viewport: undefined }]) {
+  const scene = {
+    desk,
+    revision,
+    captured_at: new Date().toISOString(),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    displayed,
+    viewport: visibleText(primary),
+    right,
+    right_viewport: right && visibleText(secondary),
+    draft: primary?.dataset.draft ? true : undefined,
+  };
+  const focus = {
+    ...base,
+    primary: base?.primary && { ...base.primary, revision: primary?.dataset.revision ?? base.primary.revision },
+  };
+  for (const candidate of [
+    scene,
+    { ...scene, right_viewport: undefined, viewport: undefined },
+    { ...scene, right: undefined, right_viewport: undefined, viewport: undefined },
+  ]) {
     const parsed = FocusSnapshot.safeParse({ ...focus, scene: candidate });
     if (parsed.success) return parsed.data;
   }
-  return withReference(base, paper);
+  return withReference(base, relatedPaper);
 }

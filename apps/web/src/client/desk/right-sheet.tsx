@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowRight, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { artifactPresentation } from "../artifact-row.ts";
@@ -6,6 +6,8 @@ import { answerCommand, newRequestId } from "../commands.ts";
 import { ago } from "../format.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
+import type { SnappedSelection, ViewportExcerpt } from "./fuzzy-selection.ts";
+import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
 import { useResource } from "./resources.ts";
 import { NoteSheet } from "./note-sheet.tsx";
 import { TaskSheet } from "./task-sheet.tsx";
@@ -14,12 +16,20 @@ import type { DeskDecision, PaperRef, RightSheetPayload } from "./state.ts";
 function ApprovalSheetBody({
   decision,
   session,
+  isVisible = true,
+  scrollKey,
+  scrollMemory,
+  paneControls,
   onClose,
   onRefresh,
   onSpeak,
 }: {
   decision: DeskDecision;
   session: Session;
+  isVisible?: boolean;
+  scrollKey?: string;
+  scrollMemory?: Map<string, number>;
+  paneControls?: PaneLayoutControls;
   onClose(): void;
   onRefresh(): void;
   onSpeak(text: string): void;
@@ -28,6 +38,15 @@ function ApprovalSheetBody({
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLElement | null>(null);
+  const { titleScrolledOut, handleScroll } = usePaneScroll(
+    scrollRef,
+    titleRef,
+    scrollKey ?? "ref:approval",
+    isVisible,
+    scrollMemory,
+  );
 
   async function acceptProposal() {
     if (decision.type !== "proposal" || busy) return;
@@ -95,12 +114,17 @@ function ApprovalSheetBody({
           : "Agent 正在等待你的授权以继续执行。";
 
   return (
-    <div className="pd-pane-content">
-      <div className="pd-sheet-bar pd-paper-actions">
+    <div ref={scrollRef} onScroll={handleScroll} className="pd-pane-content">
+      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
         <div className="pd-sheet-meta">
-          <span className="pd-tag is-crimson">待你决定</span>
+          {titleScrolledOut && !flipped ? (
+            <span className="pd-sheet-sticky-title" title={title}>{title}</span>
+          ) : (
+            <span className="pd-tag is-crimson">待你决定</span>
+          )}
         </div>
         <div className="pd-sheet-actions">
+          <PaneLayoutButtons controls={paneControls} />
           <button
             type="button"
             onClick={() => setFlipped(v => !v)}
@@ -121,7 +145,7 @@ function ApprovalSheetBody({
 
       {!flipped ? (
         <div className="pd-front space-y-5">
-          <h1 className="pd-sheet-title">{title}</h1>
+          <h1 ref={el => { titleRef.current = el; }} className="pd-sheet-title">{title}</h1>
 
           <div
             className="pd-markdown text-[14.5px]"
@@ -191,6 +215,10 @@ function JobSheetBody({
   title,
   session,
   revision,
+  isVisible = true,
+  scrollKey,
+  scrollMemory,
+  paneControls,
   onPullRef,
   onClose,
   onRefresh,
@@ -200,6 +228,10 @@ function JobSheetBody({
   title?: string;
   session: Session;
   revision: number;
+  isVisible?: boolean;
+  scrollKey?: string;
+  scrollMemory?: Map<string, number>;
+  paneControls?: PaneLayoutControls;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onClose(): void;
   onRefresh(): void;
@@ -210,6 +242,15 @@ function JobSheetBody({
   const [flipped, setFlipped] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLElement | null>(null);
+  const { titleScrolledOut, handleScroll } = usePaneScroll(
+    scrollRef,
+    titleRef,
+    scrollKey ?? `ref:job:${jobId}`,
+    isVisible && Boolean(detail.data),
+    scrollMemory,
+  );
 
   const job = detail.data;
   const isLive = job ? job.status === "queued" || job.status === "running" : false;
@@ -232,18 +273,27 @@ function JobSheetBody({
     }
   }
 
+  const headingText = title || job?.spec.source?.task || job?.spec.id || jobId;
+
   return (
-    <div className="pd-pane-content">
-      <div className="pd-sheet-bar pd-paper-actions">
+    <div ref={scrollRef} onScroll={handleScroll} className="pd-pane-content">
+      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
         <div className="pd-sheet-meta">
-          <span className={`pd-tag ${isLive ? "is-sage" : job?.status === "failed" ? "is-crimson" : ""}`}>
-            {isLive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse" />}
-            执行记录 · {job?.status ?? "加载中"}
-          </span>
-          {engineLabel && <span className="pd-mono text-[11.5px]">{engineLabel}</span>}
-          {job?.spec.created && <span className="pd-mono text-[11.5px]">{ago(job.spec.created)}</span>}
+          {titleScrolledOut && !flipped ? (
+            <span className="pd-sheet-sticky-title" title={headingText}>{headingText}</span>
+          ) : (
+            <>
+              <span className={`pd-tag ${isLive ? "is-sage" : job?.status === "failed" ? "is-crimson" : ""}`}>
+                {isLive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse" />}
+                执行记录 · {job?.status ?? "加载中"}
+              </span>
+              {engineLabel && <span className="pd-mono text-[11.5px]">{engineLabel}</span>}
+              {job?.spec.created && <span className="pd-mono text-[11.5px]">{ago(job.spec.created)}</span>}
+            </>
+          )}
         </div>
         <div className="pd-sheet-actions">
+          <PaneLayoutButtons controls={paneControls} />
           {isLive && (
             <button
               type="button"
@@ -274,8 +324,8 @@ function JobSheetBody({
 
       {!flipped ? (
         <div className="pd-front space-y-5">
-          <h1 className="pd-sheet-title">
-            {title || job?.spec.source?.task || job?.spec.id || jobId}
+          <h1 ref={el => { titleRef.current = el; }} className="pd-sheet-title">
+            {headingText}
           </h1>
 
           {job?.spec.source?.task && (
@@ -357,6 +407,13 @@ export function RightSheetBody({
   onResolveReference,
   session,
   revision,
+  isFocused = true,
+  isVisible = true,
+  scrollKey,
+  scrollMemory,
+  paneControls,
+  onSelectContext,
+  onViewportContext,
   onPullRef,
   onPromote,
   onClose,
@@ -367,6 +424,13 @@ export function RightSheetBody({
   onResolveReference(paper: PaperRef): void;
   session: Session;
   revision: number;
+  isFocused?: boolean;
+  isVisible?: boolean;
+  scrollKey?: string;
+  scrollMemory?: Map<string, number>;
+  paneControls?: PaneLayoutControls;
+  onSelectContext?(selection: SnappedSelection): void;
+  onViewportContext?(viewport: ViewportExcerpt): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
   onPromote(): void;
   onClose(): void;
@@ -378,6 +442,10 @@ export function RightSheetBody({
       <ApprovalSheetBody
         decision={payload.decision}
         session={session}
+        isVisible={isVisible}
+        scrollKey={scrollKey}
+        scrollMemory={scrollMemory}
+        paneControls={paneControls}
         onClose={onClose}
         onRefresh={onRefresh}
         onSpeak={onSpeak}
@@ -391,6 +459,10 @@ export function RightSheetBody({
         title={payload.title}
         session={session}
         revision={revision}
+        isVisible={isVisible}
+        scrollKey={scrollKey}
+        scrollMemory={scrollMemory}
+        paneControls={paneControls}
         onPullRef={onPullRef}
         onClose={onClose}
         onRefresh={onRefresh}
@@ -406,7 +478,14 @@ export function RightSheetBody({
         session={session}
         revision={revision}
         isReference
+        isVisible={isVisible}
+        scrollKey={scrollKey}
+        scrollMemory={scrollMemory}
+        paneControls={paneControls}
         sourceTitle={payload.sourceTitle}
+        onTitleResolved={title => {
+          if (payload.paper.title !== title) onResolveReference({ ...payload.paper, title });
+        }}
         onPullRef={onPullRef}
         onPromote={onPromote}
         onCloseRef={onClose}
@@ -419,13 +498,23 @@ export function RightSheetBody({
     <NoteSheet
       key={`ref:note:${payload.paper.id}`}
       onTitleResolved={(title, id) => {
-        if (id && payload.paper.id !== id) onResolveReference({ kind: "note", title, id });
+        const nextId = id ?? payload.paper.id;
+        if (payload.paper.id !== nextId || payload.paper.title !== title) {
+          onResolveReference({ kind: "note", title, id: nextId });
+        }
       }}
       id={payload.paper.id}
       session={session}
       revision={revision}
       isReference
+      isFocused={isFocused}
+      isVisible={isVisible}
+      scrollKey={scrollKey}
+      scrollMemory={scrollMemory}
+      paneControls={paneControls}
       sourceTitle={payload.sourceTitle}
+      onSelectContext={onSelectContext}
+      onViewportContext={onViewportContext}
       onPullRef={onPullRef}
       onPromote={onPromote}
       onCloseRef={onClose}
