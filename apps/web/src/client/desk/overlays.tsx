@@ -1,12 +1,13 @@
 import { useResource } from "./resources.ts";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import type { Capture, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
+import type { Capture, DeskTopic, InboxIntentResult, Job, Notice, TopicCommand, WorkTask } from "@lumio/schema";
 import {
   ArrowRight,
   BarChart3,
   CheckSquare,
   ChevronRight,
   FileText,
+  Home,
   Inbox,
   LayoutGrid,
   LogOut,
@@ -16,6 +17,7 @@ import {
   PlayCircle,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   X,
@@ -23,6 +25,7 @@ import {
 import { errorText, type Session } from "../api.ts";
 import { deskColor } from "./current-desk.tsx";
 import { ForegroundPicker } from "./foreground-picker.tsx";
+import { ArchivedTopics } from "./topic-panel.tsx";
 import { openUsageDialog } from "../ai-usage.ts";
 import { captureInput } from "../capture-input.ts";
 import { newRequestId, taskCreateCommand } from "../commands.ts";
@@ -302,8 +305,12 @@ export function DeskSwitcherPopover({
   open,
   desks,
   activeDeskIdx,
+  topics,
   modern,
   onSelectDesk,
+  onOpenHome,
+  onOpenTopicManage,
+  onChangeTopic,
   onOpenOverview,
   onOpenNewTopic,
   onClose,
@@ -311,13 +318,18 @@ export function DeskSwitcherPopover({
   open: boolean;
   desks: readonly DeskModel[];
   activeDeskIdx: number;
+  topics: DeskTopic[];
   modern: boolean;
   onSelectDesk(deskId: string): void;
+  onOpenHome?(): void;
+  onOpenTopicManage?(): void;
+  onChangeTopic(action: TopicCommand["action"]): Promise<void>;
   onOpenOverview(): void;
   onOpenNewTopic(): void;
   onClose(): void;
 }) {
   if (!open) return null;
+  const activeDesk = desks[activeDeskIdx];
 
   return (
     <div
@@ -325,50 +337,102 @@ export function DeskSwitcherPopover({
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
       <aside
-        aria-label="切换书桌"
+        aria-label="切换与管理主题"
         className="pd-popover-panel pd-popover-left pd-popover-narrow"
       >
         <div className="pd-popover-header">
-          <span className="pd-popover-title">切换书桌</span>
+          <span className="pd-popover-title">主题与书桌</span>
           <button type="button" onClick={onClose} aria-label={t("Close")} className="pd-icon-btn !w-7 !h-7">
             <X size={15} strokeWidth={1.6} />
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5">
-          {desks.map((desk, idx) => {
-            const active = idx === activeDeskIdx;
-            return (
-              <button
-                key={desk.id}
-                type="button"
-                aria-current={active ? "true" : undefined}
-                onClick={() => {
-                  onClose();
-                  onSelectDesk(desk.id);
-                }}
-                className={`w-full flex items-center justify-between gap-2.5 rounded-[10px] px-3 py-2.5 text-left transition-colors ${
-                  active
-                    ? "bg-[var(--pd-accent-soft)] text-[var(--pd-ink)] font-semibold"
-                    : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-hover)]"
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <span
-                    className="h-3.5 w-[3px] shrink-0 rounded-full"
-                    style={{ background: deskColor(desk.id) }}
-                  />
-                  <span className="pd-mono text-[11px] text-[var(--pd-ink-4)] shrink-0">
-                    {String(idx + 1).padStart(2, "0")}
+        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+          <div className="space-y-0.5">
+            {desks.map((desk, idx) => {
+              const active = idx === activeDeskIdx;
+              return (
+                <button
+                  key={desk.id}
+                  type="button"
+                  aria-current={active ? "true" : undefined}
+                  onClick={() => {
+                    onClose();
+                    onSelectDesk(desk.id);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2.5 rounded-[10px] px-3 py-2 text-left transition-colors ${
+                    active
+                      ? "bg-[var(--pd-accent-soft)] text-[var(--pd-ink)] font-semibold"
+                      : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-hover)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span
+                      className="h-3.5 w-[3px] shrink-0 rounded-full"
+                      style={{ background: deskColor(desk.id) }}
+                    />
+                    <span className="truncate text-[13.5px] text-[var(--pd-ink)]">{desk.name}</span>
                   </span>
-                  <span className="truncate text-[13.5px] text-[var(--pd-ink)]">{desk.name}</span>
-                </span>
-                <span className="pd-mono shrink-0 text-[11px] text-[var(--pd-ink-4)]">
-                  {desk.primaryDocs.length}/{MAX_PRIMARY_DOCS}
-                </span>
-              </button>
-            );
-          })}
+                  <span className="pd-mono shrink-0 text-[11px] text-[var(--pd-ink-4)]">
+                    {desk.primaryDocs.length}/{MAX_PRIMARY_DOCS}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeDesk && (onOpenHome || (activeDesk.topic && onOpenTopicManage)) && (
+            <div className="pt-2 border-t border-[var(--pd-edge)] px-1 space-y-0.5">
+              {onOpenHome && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenHome();
+                  }}
+                  className="pd-list-row text-[13px]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {activeDesk.topic ? (
+                      <FileText size={14} strokeWidth={1.6} className="text-[var(--pd-accent)]" />
+                    ) : (
+                      <Home size={14} strokeWidth={1.6} className="text-[var(--pd-accent)]" />
+                    )}
+                    <span>{activeDesk.topic ? "打开首页笔记" : "打开项目主页"}</span>
+                  </span>
+                  <ChevronRight size={13} strokeWidth={1.6} className="text-[var(--pd-ink-4)]" />
+                </button>
+              )}
+              {activeDesk.topic && onOpenTopicManage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenTopicManage();
+                  }}
+                  className="pd-list-row text-[13px]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <SlidersHorizontal size={14} strokeWidth={1.6} className="text-[var(--pd-ink-3)]" />
+                    <span>管理当前主题（首页、关联、归档、关闭）</span>
+                  </span>
+                  <ChevronRight size={13} strokeWidth={1.6} className="text-[var(--pd-ink-4)]" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {modern && topics.some(item => item.archived) && (
+            <div className="px-2 pt-1">
+              <ArchivedTopics
+                topics={topics}
+                change={async action => {
+                  await onChangeTopic(action);
+                  onClose();
+                }}
+              />
+            </div>
+          )}
         </div>
 
         <div className="pd-popover-footer">
@@ -828,7 +892,7 @@ export function DeskOverview({
   open: boolean;
   desks: readonly DeskModel[];
   activeDeskIdx: number;
-  onSelectDesk(deskIdx: number, target?: PaperRef | "summary"): void;
+  onSelectDesk(deskIdx: number, target?: PaperRef): void;
   onClose(): void;
 }) {
   if (!open) return null;
@@ -865,9 +929,6 @@ export function DeskOverview({
                       className="h-4 w-[3px] rounded-full shrink-0"
                       style={{ background: deskColor(desk.id) }}
                     />
-                    <span className="pd-mono text-[12px] text-[var(--pd-ink-4)]">
-                      {String(dIdx + 1).padStart(2, "0")}
-                    </span>
                     <span className="text-[15px] font-semibold text-[var(--pd-ink)] group-hover:text-[var(--pd-accent)] transition-colors">
                       {desk.name}
                     </span>
@@ -878,40 +939,40 @@ export function DeskOverview({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {desk.primaryDocs.length === 0 ? (
                   <button
                     type="button"
-                    onClick={() => onSelectDesk(dIdx, "summary")}
-                    className={`rounded-2xl border p-4 text-left space-y-1.5 transition-all hover:-translate-y-0.5 hover:border-[var(--pd-edge-strong)] hover:shadow-[var(--pd-shadow-subtle)] ${
-                      isCurrent
-                        ? "border-[var(--pd-accent-line)] bg-[var(--pd-summary)]"
-                        : "border-[var(--pd-edge)] bg-[var(--pd-summary)]"
+                    onClick={() => onSelectDesk(dIdx)}
+                    className={`rounded-2xl border px-4 py-3.5 text-left w-full sm:w-auto sm:min-w-[260px] space-y-1 transition-all hover:border-[var(--pd-edge-strong)] ${
+                      isCurrent ? "border-[var(--pd-accent-line)] bg-[var(--pd-paper)]" : "border-[var(--pd-edge)] bg-[var(--pd-paper)]"
                     }`}
                   >
-                    <span className="block pd-mono text-[11px] text-[var(--pd-ink-4)]">00 · 状态卡</span>
-                    <strong className="block text-[14px] font-semibold text-[var(--pd-ink)] truncate">
-                      {desk.name}
-                    </strong>
-                    <span className="block text-[12px] text-[var(--pd-ink-3)] line-clamp-2">
-                      {desk.topic?.scope || desk.project?.goal || "本桌目标与待办总览"}
-                    </span>
-                  </button>
-                  {desk.primaryDocs.map((doc, i) => (
-                    <button
-                      key={paperKey(doc)}
-                      type="button"
-                      onClick={() => onSelectDesk(dIdx, doc)}
-                      className="rounded-2xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-4 text-left space-y-1.5 transition-all hover:-translate-y-0.5 hover:border-[var(--pd-edge-strong)] hover:shadow-[var(--pd-shadow-subtle)]"
-                    >
-                      <span className="block pd-mono text-[11px] text-[var(--pd-ink-4)]">
-                        0{i + 1} · {doc.kind === "note" ? "笔记" : doc.kind === "home" ? "主页" : "任务"}
+                    <strong className="block text-[13.5px] font-medium text-[var(--pd-ink)]">空书桌 · 点击进入</strong>
+                    {(desk.topic?.scope || desk.project?.goal) && (
+                      <span className="block text-[12px] text-[var(--pd-ink-3)] line-clamp-1">
+                        {desk.topic?.scope || desk.project?.goal}
                       </span>
-                      <strong className="block text-[14px] font-semibold text-[var(--pd-ink)] truncate">
-                        {doc.title ?? doc.id}
-                      </strong>
-                    </button>
-                  ))}
-                </div>
+                    )}
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {desk.primaryDocs.map((doc, i) => (
+                      <button
+                        key={paperKey(doc)}
+                        type="button"
+                        onClick={() => onSelectDesk(dIdx, doc)}
+                        className="rounded-2xl border border-[var(--pd-edge)] bg-[var(--pd-paper)] p-4 text-left space-y-1.5 transition-all hover:-translate-y-0.5 hover:border-[var(--pd-edge-strong)] hover:shadow-[var(--pd-shadow-subtle)]"
+                      >
+                        <span className="block pd-mono text-[11px] text-[var(--pd-ink-4)]">
+                          {String(i + 1).padStart(2, "0")} · {doc.kind === "note" ? "笔记" : doc.kind === "home" ? "主页" : "任务"}
+                        </span>
+                        <strong className="block text-[14px] font-semibold text-[var(--pd-ink)] truncate">
+                          {doc.title ?? doc.id}
+                        </strong>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </section>
             );
           })}

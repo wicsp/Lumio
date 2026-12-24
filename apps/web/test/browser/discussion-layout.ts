@@ -15,8 +15,15 @@ function mount(topic: boolean) {
   const note = { id: "idea_00000000000000000000000001", type: "idea", path: "ideas/example.md", title: "观察记录" };
   const paper = { kind: "note", id: note.id, title: note.title };
   let doc = { document: { note, frontmatter: {}, body: "第一组样本已经完成初步标注。" }, revision: "test" };
+  const otherPaper = { ...paper, id: "idea_00000000000000000000000002", title: "第二组样本" };
+  const spread = location.search.includes("spread");
+  const second = { ...doc, document: { ...doc.document,
+    note: { ...note, id: otherPaper.id, title: otherPaper.title },
+    body: "# 第二组样本\n\n第二组样本需要复核。\n\n# 结论\n\n保留其他标题。",
+  } };
+  const documentFor = (id: string) => id === otherPaper.id ? second : doc;
   const desk = {
-    revision: 1, active_desk: topic ? id : "free", desks: { free: [], [id]: [paper], [other]: [paper] },
+    revision: 1, active_desk: topic ? id : "free", desks: { free: [], [id]: spread ? [paper, otherPaper] : [paper], [other]: [paper] },
     topics: [
       { id, title: "布局测试", scope: "", watching: [], excluded: [] },
       { id: other, title: longTitle, scope: "", watching: [], excluded: [] },
@@ -35,7 +42,7 @@ function mount(topic: boolean) {
     mainInputs: async () => ({ items: [] }), jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: empty,
     search: async () => ({ hits: [] }), notices: async () => ({ notices: [] }),
     readingFeed: undefined, readings: empty,
-    show: async () => doc.document, knowledgeDocument: async () => doc,
+    show: async (key: string) => documentFor(key).document, knowledgeDocument: async (key: string) => documentFor(key),
     updateNote: async (_id: string, { title, body }: { title: string; body: string }) => {
       doc = { document: { ...doc.document, note: { ...note, title }, body }, revision: doc.revision + "1" };
       return doc;
@@ -45,7 +52,7 @@ function mount(topic: boolean) {
     assistantMain: async () => ({ conversation: "conv_00000000000000000000000001" }),
     conversationMessages: async () => ({ messages: [] }),
     discussion: async () => ({
-      ...(topic && { utterances: [utterance], work: [report] }),
+      ...(topic && !spread && { utterances: [utterance], work: [report] }),
       items: [1, 2, 3].map(turn => ({
       ...(topic && turn === 1 && {
         work: [report],
@@ -75,6 +82,7 @@ async function verify() {
   const assert = (ok: boolean, why: string) => { if (!ok) throw new Error(status.textContent + " " + why); };
   function check() {
     const pill = box(".pd-whisper-pill");
+    assert(box(".pd-whisper-input").width >= 96, "composer squeezed");
     const error = Math.abs(pill.left + pill.width / 2 - view.contentWindow!.innerWidth / 2);
     maxError = Math.max(maxError, error);
     assert(error <= 1, "center error " + error);
@@ -106,14 +114,15 @@ async function verify() {
       }
     }
     assert(label.title === name && get(selector + " bdi").textContent === name, "wrong desk label");
-    assert(get(".pd-ws-hit[aria-current=true]").getAttribute("aria-label") === name, "switcher out of sync");
+    assert(get(".pd-topbar .pd-current-desk bdi").textContent === name, "switcher out of sync");
+    if (get(".pd-root").dataset.discussion !== "overlay") reachable(".pd-desk-status-btn");
     const rect = box(selector + " bdi");
     assert(rect.width > 24 && rect.left >= 0 && rect.right <= view.clientWidth && rect.top >= 0, "clipped label");
     reachable(selector + " bdi");
   }
   async function verifyOpen(width: number, preferred: number) {
     await settle();
-    checkDesk(get(".pd-front h1").textContent!);
+    checkDesk(get(".pd-topbar .pd-current-desk bdi").textContent!);
     const rail = box(".pd-discussion");
     const docked = width >= 996;
     const expected = docked ? Math.min(width - 660, preferred) : width;
@@ -149,15 +158,15 @@ async function verify() {
           view.src = url;
         });
         const title = page === "home" ? "自由书桌" : "布局测试";
-        for (let i = 0; i < 120 && view.contentDocument!.querySelector(".pd-front h1")?.textContent !== title; i++) await frame();
-        assert(get(".pd-front h1").textContent === title, "wrong desk");
+        for (let i = 0; i < 120 && view.contentDocument!.querySelector(".pd-topbar .pd-current-desk bdi")?.textContent !== title; i++) await frame();
+        assert(get(".pd-topbar .pd-current-desk bdi").textContent === title, "wrong desk");
         await settle();
         checkDesk(title);
         const bubble = view.contentDocument!.querySelector<HTMLElement>("[data-speech] button");
         if (bubble) {
           assert(get("[data-speech] strong").textContent === "已核实", "missing notification formatting");
           bubble.click();
-        } else get(".pd-whisper-input + button").click();
+        } else get(".pd-whisper-disc-btn").click();
       }
       await load();
       await verifyOpen(width, 410);
@@ -247,8 +256,49 @@ async function verify() {
       }
     }
   }
+  status.textContent = "two documents";
+  view.width = "1360";
+  view.height = "820";
+  view.style.transform = "scale(" + Math.min(1, (innerWidth - 8) / 1360) + ")";
+  await new Promise<void>(resolve => {
+    view.onload = () => resolve();
+    view.src = "/?spread";
+  });
+  const doc = view.contentDocument!;
+  for (let i = 0; i < 120 && doc.querySelectorAll("[data-reading]").length !== 2; i++) await frame();
+  await settle();
+  assert(doc.querySelectorAll(".pd-index-chip").length === 2, "missing material index");
+  assert(!doc.querySelector(".pd-spine"), "unexpected spine");
+  get(".pd-target-trigger").click();
+  await settle();
+  get(".pd-target-menu");
+  get(".pd-target-trigger").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await settle();
+  assert(!doc.querySelector(".pd-target-menu, .pd-viewport.in-overview"), "Escape should only dismiss the target menu");
+  get(".pd-index-chip-wrap:last-child .pd-index-split-btn").click();
+  await settle();
+  const right = get('[data-pane-side="right"]');
+  assert(!doc.querySelector(".pd-material-index"), "redundant index in split");
+  assert(!right.querySelector("[data-reading]")?.textContent?.includes("第二组样本第二组样本"), "duplicate title");
+  assert(right.querySelector("[data-reading] h2")?.textContent === "结论", "incorrect heading suppression");
+  right.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  await settle();
+  assert(get(".pd-target-trigger").title.includes("第二组样本"), "wrong input target");
+  get(".pd-whisper-disc-btn").click();
+  await verifyOpen(1360, 410);
+  assert(box('[data-pane-side="right"]').width === 470, "explicit split lost at 950px");
+  view.width = "1024";
+  await settle();
+  assert(get(".pd-stage").dataset.layout === "touch-swipe", "split failed to fold");
+  assert(view.contentWindow!.getComputedStyle(get(".pd-pane-content")).overscrollBehaviorX === "auto",
+    "paper traps horizontal gestures");
+  assert(get(".pd-index-chip[aria-current=true]").textContent!.includes("第二组样本"), "lost right focus");
+  view.width = "1360";
+  await settle();
+  assert(get('[data-pane-side="right"]') === right, "remounted on resize");
+  assert(!doc.querySelector(".pd-material-index"), "split failed to restore");
   status.textContent = "PASS · " + checks + " samples · max center error " + maxError + "px";
 }
 
 if (window === top) void verify().catch(error => { app.prepend(String(error)); });
-else mount(location.search.startsWith("?topic"));
+else mount(location.search.startsWith("?topic") || location.search === "?spread");

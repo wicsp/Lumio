@@ -11,6 +11,8 @@ import { noteLinkTarget, renderMarkdown, safeExternalUrl } from "../utils/markdo
 import { snapSelection, type SnappedSelection, type ViewportExcerpt } from "./fuzzy-selection.ts";
 import { Manuscript, useManuscript } from "./manuscript.tsx";
 import { NoteBody } from "./note-body.tsx";
+import { readingBody } from "./reading-body.ts";
+import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
 import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
@@ -24,6 +26,11 @@ export function NoteSheet({
   session,
   revision,
   isReference,
+  isFocused = true,
+  isVisible = true,
+  scrollKey,
+  scrollMemory,
+  paneControls,
   sourceTitle,
   canPutAway,
   onTitleResolved,
@@ -41,6 +48,11 @@ export function NoteSheet({
   session: Session;
   revision: number;
   isReference?: boolean;
+  isFocused?: boolean;
+  isVisible?: boolean;
+  scrollKey?: string;
+  scrollMemory?: Map<string, number>;
+  paneControls?: PaneLayoutControls;
   sourceTitle?: string;
   canPutAway?: boolean;
   onTitleResolved?(title: string, id?: string): void;
@@ -101,11 +113,22 @@ export function NoteSheet({
   const callbacks = useRef({ onDirty, onTitleResolved, onRefresh });
   callbacks.current = { onDirty, onTitleResolved, onRefresh };
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLElement | null>(null);
   const proseRef = useRef<HTMLDivElement | null>(null);
   const vpTimer = useRef<number | undefined>(undefined);
+  const { titleScrolledOut, handleScroll } = usePaneScroll(
+    scrollRef,
+    titleRef,
+    scrollKey ?? `note:${id}`,
+    isVisible && Boolean(doc.data || note.data),
+    scrollMemory,
+  );
 
   const display = doc.data?.document ?? note.data;
-  const html = useMemo(() => renderMarkdown(display?.body ?? ""), [display?.body]);
+  const html = useMemo(
+    () => renderMarkdown(readingBody(display?.body ?? "", display?.note.title)),
+    [display?.body, display?.note.title],
+  );
   const manuscript = useManuscript(client, scrollRef, html);
   const linkContext = display && { path: display.note.path, links: links.data };
   const currentTitle = titleDraft || display?.note.title || id;
@@ -180,7 +203,7 @@ export function NoteSheet({
   const sourceUrl = typeof display?.frontmatter.url === "string" ? safeExternalUrl(display.frontmatter.url) : undefined;
 
   function captureFuzzySelection() {
-    if (!noteId || !onSelectContext) return;
+    if (!noteId || !onSelectContext || !isVisible) return;
     const sel = window.getSelection();
     const raw = sel?.toString().trim() ?? "";
     if (raw.length < 2 || raw.length > 800) return;
@@ -204,7 +227,7 @@ export function NoteSheet({
   const captureRef = useRef(captureFuzzySelection);
   captureRef.current = captureFuzzySelection;
   useEffect(() => {
-    if (!noteId || !onSelectContext || flipped || editingBody) return;
+    if (!noteId || !onSelectContext || !isVisible || flipped || editingBody) return;
     let timer: number | undefined;
     const onSelectionChange = () => {
       window.clearTimeout(timer);
@@ -215,11 +238,11 @@ export function NoteSheet({
       window.clearTimeout(timer);
       document.removeEventListener("selectionchange", onSelectionChange);
     };
-  }, [noteId, onSelectContext, flipped, editingBody]);
+  }, [noteId, onSelectContext, isVisible, flipped, editingBody]);
 
-  // Viewport awareness: report the top visible paragraph(s) so the Whisper Bar knows what the user is reading.
+  // Viewport awareness: report the top visible paragraph(s) for whichever pane is focused (left or right).
   const reportViewport = useCallback(() => {
-    if (isReference || !noteId || !onViewportContext || !scrollRef.current || !proseRef.current) return;
+    if (!isFocused || !isVisible || !noteId || !onViewportContext || !scrollRef.current || !proseRef.current) return;
     const containerRect = scrollRef.current.getBoundingClientRect();
     const blocks = scrollRef.current.querySelectorAll("[data-pdf-page], [data-reading] :is(p, h1, h2, h3, li, blockquote)");
     const visible: string[] = [];
@@ -238,12 +261,13 @@ export function NoteSheet({
         excerpt: visible.join(" ").slice(0, 320),
       });
     }
-  }, [isReference, noteId, currentTitle, onViewportContext]);
+  }, [isFocused, isVisible, noteId, currentTitle, onViewportContext]);
 
   useEffect(() => {
+    if (!isFocused || !isVisible) return;
     const timer = window.setTimeout(reportViewport, 120);
     return () => window.clearTimeout(timer);
-  }, [reportViewport, display?.body, manuscript?.id, flipped, editingBody]);
+  }, [reportViewport, isFocused, isVisible, display?.body, manuscript?.id, flipped, editingBody]);
 
   async function removeAnnotation(annId: string) {
     try {
@@ -262,31 +286,39 @@ export function NoteSheet({
       data-pd-loaded={display && !flipped && !note.error ? noteId : undefined}
       className="pd-pane-content"
       onScroll={() => {
+        handleScroll();
         if (vpTimer.current) window.clearTimeout(vpTimer.current);
         vpTimer.current = window.setTimeout(reportViewport, 180);
       }}
     >
-      {/* Unified Sheet Header Bar */}
-      <div className="pd-sheet-bar pd-paper-actions">
+      {/* Unified Sticky Sheet Header Bar — never repeats the big title until it scrolls out */}
+      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
         <div className="pd-sheet-meta">
-          {isReference && sourceTitle && (
-            <span className="pd-tag is-ochre truncate">参考 · {sourceTitle}</span>
-          )}
-          <span className="shrink-0">{noteLabels[display?.note.type ?? "note"] ?? display?.note.type}</span>
-          {sourceUrl && (
-            <a
-              href={sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[var(--pd-accent)] hover:underline"
-            >
-              <ExternalLink size={12} strokeWidth={1.6} />
-              <span>{t("Open original link")}</span>
-            </a>
+          {titleScrolledOut && !flipped ? (
+            <span className="pd-sheet-sticky-title" title={currentTitle}>{currentTitle}</span>
+          ) : (
+            <>
+              {isReference && sourceTitle && (
+                <span className="pd-tag is-ochre truncate">参考 · {sourceTitle}</span>
+              )}
+              <span className="shrink-0">{noteLabels[display?.note.type ?? "note"] ?? display?.note.type}</span>
+              {sourceUrl && (
+                <a
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[var(--pd-accent)] hover:underline"
+                >
+                  <ExternalLink size={12} strokeWidth={1.6} />
+                  <span>{t("Open original link")}</span>
+                </a>
+              )}
+            </>
           )}
         </div>
 
         <div className="pd-sheet-actions">
+          <PaneLayoutButtons controls={paneControls} />
           {!isReference && !flipped && aiAnnotations.length > 0 && (
             <button
               type="button"
@@ -371,6 +403,7 @@ export function NoteSheet({
             <>
               {editable && doc.data ? (
                 <input
+                  ref={el => { titleRef.current = el; }}
                   value={titleDraft}
                   onChange={e => {
                     const next = e.target.value;
@@ -383,7 +416,7 @@ export function NoteSheet({
                   aria-label={t("Title")}
                 />
               ) : (
-                <h1 className="pd-doc-title mb-3">
+                <h1 ref={el => { titleRef.current = el; }} className="pd-doc-title mb-3">
                   {display.note.title}
                 </h1>
               )}

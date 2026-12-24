@@ -9,7 +9,7 @@ import { KnowledgeOriginal, type MainInput, type WorkProject } from "@lumio/sche
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MainChatRecovery } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
-import { ArrowUp, ArrowUpRight, Square, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Check, ChevronDown, Crosshair, MessageCircle, Pin, Square, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
 import { lang, t } from "../i18n.ts";
@@ -23,12 +23,23 @@ import {
 import { confirmPresentation, observeDesk, placementIsCurrent, withReference } from "./paper-context.ts";
 import type { PaperRef } from "./state.ts";
 
+export interface ComposerTargetOption {
+  id: string;
+  label: string;
+  side?: "left" | "right";
+  isReference?: boolean;
+  focus?: ResourceRef;
+  related?: PaperRef;
+}
+
 export function WhisperBar({
   session,
   focus,
   deskId,
   deskRevision,
   reference,
+  targetOptions,
+  onFocusTarget,
   selection,
   viewport,
   onChangeGranularity,
@@ -67,6 +78,8 @@ export function WhisperBar({
   deskId: string;
   deskRevision(): number;
   reference?: PaperRef;
+  targetOptions?: readonly ComposerTargetOption[];
+  onFocusTarget?(id: string): void;
   selection?: SnappedSelection;
   viewport?: ViewportExcerpt;
   onChangeGranularity?(g: SelectionGranularity): void;
@@ -101,7 +114,17 @@ export function WhisperBar({
   onRefresh(): void;
 }) {
   const { client } = session;
-  const locationKey = JSON.stringify([deskId, focus?.id, reference?.id === focus?.id ? undefined : reference?.id]);
+  const [deskScopeOnly, setDeskScopeOnly] = useState(false);
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const targetMenuRef = useRef<HTMLDivElement>(null);
+
+  const effectiveFocus = deskScopeOnly ? undefined : focus;
+  const effectiveRelated = deskScopeOnly ? undefined : reference;
+  const locationKey = JSON.stringify([
+    deskId,
+    effectiveFocus?.id ?? (deskScopeOnly ? "__desk__" : undefined),
+    effectiveRelated?.id === effectiveFocus?.id ? undefined : effectiveRelated?.id,
+  ]);
   const currentLocation = useRef(locationKey);
   currentLocation.current = locationKey;
   type Pinned = { key: string; label: string; focus: MainInput["focus"] };
@@ -111,6 +134,29 @@ export function WhisperBar({
   const [pin, setPin] = useState<Pinned | undefined>(saved?.pin);
   const showing = useRef(chatOpen);
   showing.current = chatOpen;
+
+  useEffect(() => {
+    setDeskScopeOnly(false);
+  }, [deskId, focus?.id]);
+
+  useEffect(() => {
+    if (!targetMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!targetMenuRef.current?.contains(e.target as Node)) setTargetMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setTargetMenuOpen(false);
+      targetMenuRef.current?.querySelector("button")?.focus();
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [targetMenuOpen]);
 
   useEffect(() => {
     if (input) store.write("discussion.draft", { text: input, pin });
@@ -271,31 +317,63 @@ export function WhisperBar({
     if (head.status === "waiting" && head.uploaded.length === head.attachments) void run(head.input);
   }, [busy, head, queue.paused]);
 
-  function snapshot() {
-    const section = focus?.module === "knowledge" ? "knowledge" : focus?.module === "work" ? "work" : "overview";
+  function buildSnapshotFor(targetFocus: ResourceRef | undefined, targetRelated: PaperRef | undefined, useActiveSelection: boolean) {
+    const section = targetFocus?.module === "knowledge" ? "knowledge" : targetFocus?.module === "work" ? "work" : "overview";
     const supportsScene = session.client.supportsDeskScene?.();
-    const selectionText = selection
-      ? activeSelectionText(selection)
-      : !supportsScene && viewport?.excerpt
-        ? `[视口可见段落] ${viewport.excerpt}`
+    const sel = useActiveSelection ? selection : undefined;
+    const vp = useActiveSelection ? viewport : undefined;
+    const selectionText = sel
+      ? activeSelectionText(sel)
+      : !supportsScene && vp?.excerpt
+        ? `[视口可见段落] ${vp.excerpt}`
         : undefined;
-    const baseFocus = focus
+    const baseFocus = targetFocus
       ? buildFocus({
           section,
-          id: focus.id,
-          label: focus.label,
-          revision: focus.revision,
+          id: targetFocus.id,
+          label: targetFocus.label,
+          revision: targetFocus.revision,
           selection: selectionText,
         })
       : undefined;
-    const scoped = supportsScene
-      ? observeDesk(baseFocus, deskId, deskRevision(), reference)
-      : withReference(baseFocus, reference);
-    return scoped;
+    return supportsScene
+      ? observeDesk(baseFocus, deskId, deskRevision(), targetRelated)
+      : withReference(baseFocus, targetRelated);
   }
 
-  function currentPin() {
-    return { key: locationKey, label: [deskName, focus?.label].filter(Boolean).join(" · "), focus: snapshot() };
+  function snapshot() {
+    return buildSnapshotFor(effectiveFocus, effectiveRelated, !deskScopeOnly);
+  }
+
+  function currentPin(): Pinned {
+    const label = effectiveFocus?.label ? [deskName, effectiveFocus.label].join(" · ") : deskName;
+    return { key: locationKey, label, focus: snapshot() };
+  }
+
+  function chooseTarget(opt: ComposerTargetOption) {
+    setTargetMenuOpen(false);
+    const hasDraft = input.trim().length > 0;
+    const isDeskOpt = opt.id === "desk";
+    const optKey = JSON.stringify([
+      deskId,
+      isDeskOpt ? "__desk__" : opt.focus?.id,
+      opt.related?.id === opt.focus?.id ? undefined : opt.related?.id,
+    ]);
+    if (hasDraft) {
+      const optLabel = isDeskOpt ? deskName : [deskName, opt.label].join(" · ");
+      setPin({
+        key: optKey,
+        label: optLabel,
+        focus: buildSnapshotFor(opt.focus, opt.related, !isDeskOpt && opt.focus?.id === focus?.id),
+      });
+      return;
+    }
+    if (isDeskOpt) {
+      setDeskScopeOnly(true);
+    } else {
+      setDeskScopeOnly(false);
+      onFocusTarget?.(opt.id);
+    }
   }
 
   async function send(event: FormEvent) {
@@ -330,6 +408,7 @@ export function WhisperBar({
       setInput(current => (current === input ? "" : current));
       if (replyTarget) clearReply();
       setPin(undefined);
+      setDeskScopeOnly(false);
       materials.clear();
     } catch {
       onCue(t("Could not save locally. Your message is still in the input."));
@@ -637,7 +716,7 @@ export function WhisperBar({
               </button>
             </div>
           </div>
-        ) : viewport ? (
+        ) : viewport && !deskScopeOnly && (!pin || pin.key === locationKey) ? (
           <div className="pd-whisper-viewport flex items-center gap-1.5 max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/88 backdrop-blur-md px-3 py-1 text-[11.5px] text-[var(--pd-ink-3)] shadow-[var(--pd-shadow-subtle)]">
             <span className="shrink-0">正在阅读</span>
             {viewport.docTitle && viewport.docTitle !== focus?.label && (
@@ -784,6 +863,83 @@ export function WhisperBar({
         }}
       >
         {client.supportsSharedInput?.() && materials.button}
+        {targetOptions && targetOptions.length > 0 && (() => {
+          const isPinnedElsewhere = Boolean(pin && pin.key !== locationKey);
+          const triggerLabel = isPinnedElsewhere
+            ? pin!.focus?.primary?.label || pin!.label
+            : deskScopeOnly
+              ? deskName
+              : focus?.label || deskName;
+          return (
+            <div ref={targetMenuRef} className="pd-target-wrap">
+              <button
+                type="button"
+                aria-expanded={targetMenuOpen}
+                aria-label={isPinnedElsewhere ? "已锁定发送目标 " + pin!.label : "发言目标 " + triggerLabel}
+                aria-haspopup="menu"
+                title={isPinnedElsewhere ? `已锁定发送目标：${pin!.label}（点击切换）` : `发言目标：${triggerLabel}（点击切换）`}
+                onClick={() => setTargetMenuOpen(v => !v)}
+                className={`pd-target-trigger ${isPinnedElsewhere ? "is-pinned" : ""}`}
+              >
+                {isPinnedElsewhere && <Pin size={11} strokeWidth={1.8} className="shrink-0" />}
+                {!isPinnedElsewhere && <Crosshair size={16} className="pd-target-icon" />}
+                <span className="truncate">{triggerLabel}</span>
+                <ChevronDown size={11.5} strokeWidth={1.7} className={`shrink-0 opacity-70 transition-transform ${targetMenuOpen ? "rotate-180" : ""}`} />
+              </button>
+              {targetMenuOpen && (
+                <div role="menu" aria-label="切换发言目标" className="pd-target-menu">
+                  <div className="pd-target-menu-head">发言目标</div>
+                  {isPinnedElsewhere && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pd-target-item is-active"
+                      onClick={() => setTargetMenuOpen(false)}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Pin size={11.5} strokeWidth={1.7} className="shrink-0 text-[var(--pd-accent)]" />
+                        <span className="truncate">{pin!.label}</span>
+                      </span>
+                      <Check size={13} strokeWidth={1.8} className="shrink-0 text-[var(--pd-accent)]" />
+                    </button>
+                  )}
+                  {targetOptions.map(opt => {
+                    const isDeskOpt = opt.id === "desk";
+                    const optKey = JSON.stringify([
+                      deskId,
+                      isDeskOpt ? "__desk__" : opt.focus?.id,
+                      opt.related?.id === opt.focus?.id ? undefined : opt.related?.id,
+                    ]);
+                    const selected = isPinnedElsewhere
+                      ? false
+                      : isDeskOpt
+                        ? deskScopeOnly || !focus
+                        : !deskScopeOnly && optKey === locationKey;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => chooseTarget(opt)}
+                        className={`pd-target-item ${selected ? "is-active" : ""}`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {opt.side && (
+                            <span className={`pd-target-side ${opt.isReference ? "is-ref" : ""}`}>
+                              {opt.side === "left" ? "左" : "右"}
+                            </span>
+                          )}
+                          <span className="truncate">{opt.label}</span>
+                        </span>
+                        {selected && <Check size={13} strokeWidth={1.8} className="shrink-0 text-[var(--pd-accent)]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <input
           value={input}
           onChange={e => {
@@ -792,17 +948,8 @@ export function WhisperBar({
             else if (!input || !pin) setPin(currentPin());
             setInput(text);
           }}
-          placeholder={
-            busy
-              ? "继续输入，回车排队…"
-              : selection
-                ? "针对所选段落提问或记录…"
-                : viewport
-                  ? "围绕当前内容提问或记录…"
-                  : focus?.label
-                    ? `围绕《${focus.label}》提问或记录…`
-                    : "提问、记录或下达指令…"
-          }
+          aria-label="提问或记录"
+          placeholder={busy ? "继续输入…" : selection && !deskScopeOnly ? "围绕选段提问…" : "提问或记录…"}
           className="pd-whisper-input"
         />
         <button
@@ -812,6 +959,7 @@ export function WhisperBar({
             void ensureMain().catch(() => {});
             onExpandChat();
           }}
+          aria-label={t("Discussion") + (unread > 0 ? " " + unread : "")}
           className="pd-whisper-disc-btn"
         >
           {researching ? (
@@ -819,6 +967,7 @@ export function WhisperBar({
               {t("Studying")} {researching} ·
             </span>
           ) : null}
+          <MessageCircle size={16} className="pd-disc-icon" />
           <span>{t("Discussion")}</span>
           {unread > 0 ? <b className="pd-disc-count">{unread}</b> : <ArrowUpRight size={13} strokeWidth={1.6} />}
         </button>
@@ -831,6 +980,7 @@ export function WhisperBar({
           <button
             type="button"
             onClick={() => (recovery.current ? void recovery.current.stop() : streamRef.current?.abort())}
+            aria-label={t("Stop")}
             className="pd-whisper-stop"
           >
             <Square size={11} strokeWidth={2} fill="currentColor" />
@@ -840,6 +990,7 @@ export function WhisperBar({
           <button
             type="submit"
             disabled={!input.trim() && !materials.files.length}
+            aria-label="开口"
             className="pd-whisper-send"
           >
             <ArrowUp size={14} strokeWidth={2} />

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Lock, Play, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { commentCommand, dispatchCommand, workPatchCommand } from "../commands.ts";
@@ -6,6 +6,7 @@ import { ago, dueLabel } from "../format.ts";
 import { t } from "../i18n.ts";
 import { turnActionCommand, turnActions, TURN_ACTION_LABELS, turnText } from "../turn.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
+import { PaneLayoutButtons, usePaneScroll, type PaneLayoutControls } from "./pane-chrome.tsx";
 import { useResource } from "./resources.ts";
 import type { PaperRef } from "./state.ts";
 
@@ -14,6 +15,10 @@ export function TaskSheet({
   session,
   revision,
   isReference,
+  isVisible = true,
+  scrollKey,
+  scrollMemory,
+  paneControls,
   sourceTitle,
   canPutAway,
   onTitleResolved,
@@ -28,6 +33,10 @@ export function TaskSheet({
   session: Session;
   revision: number;
   isReference?: boolean;
+  isVisible?: boolean;
+  scrollKey?: string;
+  scrollMemory?: Map<string, number>;
+  paneControls?: PaneLayoutControls;
   sourceTitle?: string;
   canPutAway?: boolean;
   onTitleResolved?(title: string): void;
@@ -48,6 +57,15 @@ export function TaskSheet({
   const [commentText, setCommentText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLElement | null>(null);
+  const { titleScrolledOut, handleScroll } = usePaneScroll(
+    scrollRef,
+    titleRef,
+    scrollKey ?? `task:${id}`,
+    isVisible && Boolean(detail.data),
+    scrollMemory,
+  );
 
   const task = detail.data?.task;
   useEffect(() => {
@@ -135,23 +153,38 @@ export function TaskSheet({
     task.next_target?.target,
   );
 
+  const currentTitle = titleDraft || task?.title || id;
+
   return (
-    <div className="pd-pane-content" data-revision={task?.revision} data-pd-loaded={flipped ? undefined : task?.id}>
-      <div className="pd-sheet-bar pd-paper-actions">
+    <div
+      ref={scrollRef}
+      onScroll={handleScroll}
+      className="pd-pane-content"
+      data-revision={task?.revision}
+      data-pd-loaded={flipped ? undefined : task?.id}
+    >
+      <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
         <div className="pd-sheet-meta">
-          {isReference && sourceTitle && (
-            <span className="pd-tag is-ochre">参考 · {sourceTitle}</span>
-          )}
-          <span>{t("Task")}</span>
-          {task && <span className="pd-tag is-accent">{turnText(task)}</span>}
-          {due && (
-            <span className={`pd-tag pd-mono ${due.overdue ? "is-crimson" : ""}`}>
-              {due.text}
-            </span>
+          {titleScrolledOut && !flipped ? (
+            <span className="pd-sheet-sticky-title" title={currentTitle}>{currentTitle}</span>
+          ) : (
+            <>
+              {isReference && sourceTitle && (
+                <span className="pd-tag is-ochre">参考 · {sourceTitle}</span>
+              )}
+              <span>{t("Task")}</span>
+              {task && <span className="pd-tag is-accent">{turnText(task)}</span>}
+              {due && (
+                <span className={`pd-tag pd-mono ${due.overdue ? "is-crimson" : ""}`}>
+                  {due.text}
+                </span>
+              )}
+            </>
           )}
         </div>
 
         <div className="pd-sheet-actions">
+          <PaneLayoutButtons controls={paneControls} />
           {!flipped && task && (
             <button
               type="button"
@@ -200,6 +233,7 @@ export function TaskSheet({
           {task && (
             <>
               <input
+                ref={el => { titleRef.current = el; }}
                 value={titleDraft}
                 onChange={e => { setTitleDraft(e.target.value); onTitleResolved?.(e.target.value || task.title); }}
                 onBlur={() => void savePatch()}
