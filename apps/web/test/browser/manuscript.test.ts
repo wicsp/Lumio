@@ -29,10 +29,17 @@ test("the first published edition is the body, without loading history or relyin
 });
 
 test("unrelated files and mismatched editions never become a manuscript pair", async () => {
-  expect(await firstEdition(library("Paper-v1.zip"), [pdf, zip])).toBeUndefined();
-  expect(await firstEdition(library(), [zip, pdf])).toBeUndefined();
+  expect(await firstEdition(library("Paper-v1.zip"), [pdf, zip])).toEqual({id:pdf, name:"Paper-v2.pdf", source:undefined});
+  expect((await firstEdition(library(), [zip, pdf]))?.id).toBe(pdf);
   expect(await firstEdition(library(undefined, "image/png"), [pdf])).toBeUndefined();
   expect(await firstEdition(library(), [])).toBeUndefined();
+});
+
+test("an appendix or unavailable sibling does not prevent continuous reading", async () => {
+  expect(await firstEdition(library("Appendix.pdf"), [pdf, old])).toMatchObject({id:pdf, source:undefined});
+  const client = library();
+  expect(await firstEdition({ artifact: (id, q) => id === old ? Promise.reject(Error()) : client.artifact(id,q) }, [old,pdf,old]))
+    .toMatchObject({id:pdf, source:undefined});
 });
 
 test("the assistant sees the page and visible portion of a zoomed column", () => {

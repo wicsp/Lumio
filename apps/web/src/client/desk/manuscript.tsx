@@ -5,36 +5,40 @@ import { saveFile, type LibraryPdf } from "../library.ts";
 import { loadPdf, pageViewport, previewPdf, type Pdf } from "../pdf-preview.ts";
 import { useResource } from "./resources.ts";
 
-// A delivery starts with a PDF/ZIP pair. Use the library filenames, never
-// Markdown labels (which may be translated, renamed or contain page counts).
+// Only a ready, adjacent namesake can be offered as this edition's source.
+async function sourceFor(client: Pick<Client, "artifact">, name: string, next?: string) {
+  if (!next || !name.endsWith(".pdf")) return;
+  const source = await client.artifact(next, { includePrivate: true }).catch(() => undefined);
+  if (source?.status === "ready" && source.owner.module === "library" &&
+      source.owner.name === name.slice(0, -4) + ".zip") return next;
+}
+
 export async function firstEdition(client: Pick<Client, "artifact">, ids: string[]) {
-  const [first, second] = ids;
-  if (!first) return;
-  const file = await client.artifact(first, { includePrivate: true });
-  if (file.status !== "ready" || file.owner.module !== "library" || file.media_type !== "application/pdf") return;
-  const name = file.owner.name;
-  if (second) {
-    const source = await client.artifact(second, { includePrivate: true });
-    if (source.status !== "ready" || source.owner.module !== "library" || !name.endsWith(".pdf") ||
-      source.owner.name !== name.slice(0, -4) + ".zip") return;
+  for (const [index, id] of ids.entries()) {
+    const file = await client.artifact(id, { includePrivate: true }).catch(() => undefined);
+    if (file?.status !== "ready" || file.owner.module !== "library" || file.media_type !== "application/pdf") continue;
+    const name = file.owner.name;
+    return { id, name, source: await sourceFor(client, name, ids[index+1]) };
   }
-  return { id: first, name, source: second };
 }
 
 export function useManuscript(client: Client, pane: RefObject<HTMLDivElement | null>, html: string) {
-  const ids = useMemo(() => {
-    if (!html.includes("data-library-file=")) return [];
+  const { ids, auto } = useMemo(() => {
+    if (!html.includes("data-library-file=")) return {ids: [], auto: false};
     const template = document.createElement("template");
     template.innerHTML = html;
     const files = template.content.querySelectorAll<HTMLButtonElement>("button[data-library-file]");
     const links = Array.from(files).filter(el => !el.querySelector("img"));
     // A PDF cited in ordinary prose should remain a link until explicitly opened.
-    if (links.length === 1 && template.content.textContent?.trim() !== links[0]!.textContent?.trim()) return [];
-    return links.map(el => el.dataset.libraryFile!);
+    const ids = links.map(el => el.dataset.libraryFile!);
+    return { ids, auto: ids.length > 1 || template.content.textContent?.trim() === links[0]?.textContent?.trim() };
   }, [html]);
-  const key = ids.slice(0, 2).join("/");
-  const latest = useResource(key || undefined, 0, () => firstEdition(client, ids), !!key);
   const [picked, pick] = useState<LibraryPdf>();
+  const selected = picked && ids.includes(picked.id) ? picked : undefined;
+  const key = selected ? "pick/" + selected.id + "/" + ids[ids.indexOf(selected.id)+1] : auto ? ids.join("/") : "";
+  const latest = useResource(key || undefined, 0, async () => selected
+    ? { ...selected, source: await sourceFor(client, selected.name, ids[ids.indexOf(selected.id)+1]) }
+    : firstEdition(client, ids), !!key);
   useEffect(() => {
     const node = pane.current;
     if (!node) return;
@@ -46,10 +50,8 @@ export function useManuscript(client: Client, pane: RefObject<HTMLDivElement | n
     node.addEventListener("lumio:read-pdf", open);
     return () => node.removeEventListener("lumio:read-pdf", open);
   }, [pane]);
-  useEffect(() => { pick(undefined); }, [key]);
-  if (picked && html.includes('data-library-file="' + picked.id + '"') && picked.id !== latest.data?.id)
-    return { ...picked, source: undefined };
-  return latest.data;
+  useEffect(() => { pick(undefined); }, [ids[0]]);
+  return latest.data ?? selected;
 }
 
 type Page = Awaited<ReturnType<Pdf["getPage"]>>;

@@ -1,6 +1,8 @@
+import { TopicFilesPanel } from "./topic-files-panel.tsx";
+import { useResource } from "./resources.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef } from "react";
-import type { DeskBrief, DeskTopic, Job, TopicAction, WorkProject, WorkTask } from "@lumio/schema";
+import type { DeskTopic, Job, TopicAction, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand } from "../commands.ts";
 import { ago } from "../format.ts";
@@ -213,7 +215,7 @@ const reasons = {
   model: "AI 建议",
 };
 export function TopicCard({
-  topic,
+  topic, conversation,
   papers,
   tasks,
   session,
@@ -227,7 +229,7 @@ export function TopicCard({
   showRun,
   refresh,
 }: {
-  topic: DeskTopic;
+  topic: DeskTopic; conversation?:string;
   papers: PaperRef[];
   tasks: readonly WorkTask[];
   session: Session;
@@ -242,37 +244,16 @@ export function TopicCard({
   refresh(): void;
 }) {
   const [scope, setScope] = useState(topic.scope);
-  const [brief, setBrief] = useState<DeskBrief>();
+  const [reload, setReload] = useState(0);
+  const facts = useResource(version, reload, () => session.client.deskBrief(topic.id));
+  const latest = useRef(version);
+  latest.current = version;
+  const brief = facts.data;
   const [error, setError] = useState("");
-  const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [title, setTitle] = useState("");
   useEffect(() => setScope(topic.scope), [topic.scope, topic.id]);
-  useEffect(() => {
-    let live = true;
-    setBrief(undefined);
-    setLoading(true);
-    const load = async () => {
-      const facts = await session.client.deskBrief(topic.id);
-      if (!live) return;
-      setBrief(facts);
-      if ((facts.evaluator === "heuristic" || attempt > 0) && tasks.length) {
-        const model = await session.client.refreshDeskBrief(topic.id);
-        if (live) setBrief(model);
-      }
-    };
-    void load()
-      .catch((err) => {
-        if (live) setError(errorText(err));
-      })
-      .finally(() => {
-        if (live) setLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [session, topic.id, version, attempt]);
   async function run(write: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -294,16 +275,25 @@ export function TopicCard({
     <div className="pd-front text-[13px] leading-relaxed">
       <div className="flex justify-between text-xs text-[var(--pd-ink-3)]">
         <span>00 · 状态卡</span>
+        <button className={link} disabled={busy || facts.loading} onClick={() => {
+          setError("");
+          setReload(v => v + 1);
+          refresh();
+        }}>{t("Refresh")}</button>
         <button
           className={link}
-          disabled={loading}
-          onClick={() => {
-            setError("");
-            refresh();
-            retry((v) => v + 1);
-          }}
+          disabled={busy || !running.length || runsUnavailable || runsLoading}
+          onClick={() => void run(async () => {
+            setAnalyzing(true);
+            try {
+              const result = await session.client.refreshDeskBrief(topic.id);
+              if (latest.current === version) facts.replace(result);
+            } finally {
+              setAnalyzing(false);
+            }
+          })}
         >
-          {loading ? "核对中…" : "刷新"}
+          {analyzing ? t("Checking…") : t("Analyze running tasks")}
         </button>
       </div>
       <h1 className="pd-serif text-[21px] font-bold mt-2">{topic.title}</h1>
@@ -348,7 +338,7 @@ export function TopicCard({
           {error}
         </p>
       )}
-      {brief?.evaluator === "model" && (
+      {!runsUnavailable && !runsLoading && running.length > 0 && brief?.evaluator === "model" && (
         <section className="my-4 space-y-2 p-3 rounded-lg bg-[var(--pd-sage-soft)]">
           <h3 className="text-xs text-[var(--pd-sage)]">AI 研判</h3>
           <p>{brief.summary}</p>
@@ -357,7 +347,7 @@ export function TopicCard({
         </section>
       )}
       <h2 className="mt-5 font-medium">{t("Running tasks")}{!runsUnavailable && !runsLoading && running.length > 0 && " · " + running.length}</h2>
-      {runsUnavailable ? (
+      {runsUnavailable || facts.error !== undefined ? (
         <p role="alert">{t("Could not refresh task status.")}</p>
       ) : runsLoading || !brief ? (
         !error && <p className="text-[var(--pd-ink-3)]">{t("Checking…")}</p>
@@ -455,6 +445,7 @@ export function TopicCard({
           </button>
         </form>
       </details>
+      <TopicFilesPanel key={topic.id + "/" + topic.home + "/" + conversation} conversation={conversation} topic={topic} papers={papers} tasks={tasks} client={session.client} refresh={refresh} />
       <details className="mt-6 text-[var(--pd-ink-3)]">
         <summary className="cursor-pointer">关闭主题</summary>
         <p>只移除本桌布局与临时关注。任务会继续运行。</p>
