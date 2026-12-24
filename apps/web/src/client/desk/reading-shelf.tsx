@@ -60,7 +60,7 @@ export function ReadingShelf({ session, desk, sources, compact, revision, open, 
       后台精读 · {unread.length && !revision ? <span role="status" className="font-semibold">{unread.length} 项待查看</span> : count ? count + " 项进行中" : labels[shown[0]!.status]} {expanded ? "▾" : "▴"}
     </button>
     {expanded && <section aria-label="后台精读记录" className={(compact ? "pd-reading-history absolute right-0 bottom-full z-30 w-[min(90vw,440px)] shadow-xl " : "") +
-      "my-1 max-h-[55vh] overflow-y-auto bg-[var(--pd-paper)] text-[var(--pd-ink)] border border-[var(--pd-edge)] rounded-xl p-3"}>
+      "my-1 max-h-[min(45vh,calc(var(--viewport-height,100dvh)-160px))] overflow-y-auto bg-[var(--pd-paper)] text-[var(--pd-ink)] border border-[var(--pd-edge)] rounded-xl p-3"}>
       <div className="flex justify-between text-[var(--pd-ink-3)]">
         <span>{compact ? "全部书桌 · 最近精读" : "与本桌相关"}</span>
         <button type="button" onClick={() => void refresh()}>刷新</button>

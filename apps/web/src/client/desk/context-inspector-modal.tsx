@@ -125,13 +125,13 @@ export function ContextInspectorModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/25 backdrop-blur-[4px]"
+      className="pd-modal-backdrop absolute inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[4px]"
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div
         role="dialog"
         aria-label="AI 上下文与前缀缓存透视"
-        className="w-full max-w-[1040px] h-[min(82vh,760px)] flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
+        className="w-full max-w-[1040px] h-[min(100%,760px)] flex flex-col rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] shadow-[var(--pd-shadow-float)] overflow-hidden"
       >
         {/* Header */}
         <header className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--pd-edge)] bg-[var(--pd-summary)]">
@@ -193,7 +193,7 @@ export function ContextInspectorModal({
             <p className="text-xs text-[var(--pd-ink-3)]">在底部对讲条发出一句话后，这里会展示发给模型的每一块上下文、来源、估算 Token 数与前缀匹配比例。</p>
           </div>
         ) : (
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(0,26%)_1fr] md:grid-rows-1 md:grid-cols-[220px_1fr]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(76px,28%)_1fr] md:grid-rows-1 md:grid-cols-[220px_1fr]">
             {/* Left Turn/Step List */}
             <aside className="border-b md:border-b-0 md:border-r border-[var(--pd-edge)] bg-[var(--pd-back)]/60 overflow-y-auto p-2.5 space-y-1.5">
               <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-[var(--pd-ink-3)]">
@@ -202,7 +202,7 @@ export function ContextInspectorModal({
               {turns.map((turn, idx) => (
                 <button type="button" key={turn.turn} onClick={() => setSelectedIdx(idx)}
                   aria-pressed={idx === selectedIdx}
-                  className={`w-full text-left rounded-xl border px-3 py-2 space-y-1 \${idx === selectedIdx
+                  className={`w-full text-left rounded-xl border px-3 py-2 space-y-1 ${idx === selectedIdx
                     ? "border-[var(--pd-accent)]/50 bg-[var(--pd-paper)] shadow-xs"
                     : "border-transparent hover:bg-[var(--pd-paper)]/70"}`}>
                   <div className="line-clamp-2 break-words text-xs font-medium text-[var(--pd-ink)]">{turnTitle(turn)}</div>
@@ -335,7 +335,7 @@ export function TurnOverview({turn}: {turn: TimelineTurn}) {
             {rewrite && <span className="block pl-5 text-xs text-[var(--pd-crimson)] break-words">
               前文变化 · {differences(step,previous).join("、")} · 上一步有 {cmp.lost_tokens.toLocaleString()} tokens 无法复用
             </span>}
-            {receipts.map((c,k) => <span key={k} className={`block pl-5 text-xs break-words \${c.status === "failed" ? "text-[var(--pd-crimson)]" : "text-[var(--pd-ink-2)]"}`}>
+            {receipts.map((c,k) => <span key={k} className={`block pl-5 text-xs break-words ${c.status === "failed" ? "text-[var(--pd-crimson)]" : "text-[var(--pd-ink-2)]"}`}>
               {c.skill ? "加载 Skill · " + c.skill : c.name} · {states[c.status]} {c.code ?? ""}
               {c.recall_count !== undefined && " · " + c.recall_count + " 条回忆"}
               {c.presentations?.map(v=>" · "+display[v])}

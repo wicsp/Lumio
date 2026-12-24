@@ -37,6 +37,7 @@ interface Props {
   read(id: string): void;
   readJob?(id: string): void;
   width: number;
+  maxWidth?: number;
   resize(n: number): void;
   docked: boolean;
   close(): void;
@@ -555,13 +556,16 @@ export function Discussion(p: Props) {
           aria-orientation="vertical"
           aria-valuenow={p.width}
           aria-valuemin={336}
-          aria-valuemax={660}
+          aria-valuemax={p.maxWidth ?? 660}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             e.preventDefault();
           }}
           onPointerMove={(e) => {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) p.resize(window.innerWidth - e.clientX);
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              const viewportW = document.documentElement.clientWidth || window.innerWidth;
+              p.resize(viewportW - e.clientX);
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -573,9 +577,9 @@ export function Discussion(p: Props) {
       )}
       <header>
         <div className="pd-disc-title">
-          <strong>Lumio</strong>
+          <strong className="shrink-0">Lumio</strong>
           {!p.docked && <CurrentDesk desk={desk} />}
-          <button aria-label={t("Collapse discussion")} title={t("Collapse discussion")} onClick={p.close}>
+          <button className="shrink-0" aria-label={t("Collapse discussion")} title={t("Collapse discussion")} onClick={p.close}>
             <X size={17} />
           </button>
         </div>

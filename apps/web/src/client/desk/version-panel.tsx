@@ -247,7 +247,10 @@ export function VersionPanel({
             aria-label={title}
             onClose={() => setOpen(false)}
             onKeyDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
           >
             <header>
               <strong>{title}</strong>

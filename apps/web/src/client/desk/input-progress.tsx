@@ -212,7 +212,7 @@ export function InputReceipts({
         <span>{expanded ? "⌄" : "⌃"}</span>
       </button>
       {expanded && (
-        <div className="pd-input-list px-3 pb-2 overflow-y-auto max-h-[32vh] divide-y divide-[var(--pd-edge)]">
+        <div className="pd-input-list px-3 pb-2 overflow-y-auto max-h-[min(32dvh,calc(var(--viewport-height,100dvh)-180px))] divide-y divide-[var(--pd-edge)]">
           {review && args && (
             <div className="sticky top-0 bg-[var(--pd-paper)] p-2 space-y-2">
               <strong>{"title" in args ? args.title : "content" in args ? args.content : operation?.op}</strong>

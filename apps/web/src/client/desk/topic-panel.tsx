@@ -2,6 +2,7 @@ import { TopicFilesPanel } from "./topic-files-panel.tsx";
 import { useResource } from "./resources.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef } from "react";
+import { X } from "lucide-react";
 import type { DeskTopic, Job, TopicCommand, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand } from "../commands.ts";
@@ -95,8 +96,9 @@ export function TopicDialog({
     <dialog
       ref={dialog}
       onClose={dismiss}
+      onClick={(e) => { if (e.target === e.currentTarget) dismiss(); }}
       aria-label="新建主题"
-      className="m-auto w-[min(440px,94vw)] rounded-2xl bg-[var(--pd-paper)] p-6 text-[var(--pd-ink)] shadow-xl backdrop:bg-black/25"
+      className="pd-topic-dialog m-auto w-[min(440px,calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-h-[calc(var(--viewport-height,100dvh)-24px)] overflow-y-auto rounded-2xl bg-[var(--pd-paper)] p-5 sm:p-6 text-[var(--pd-ink)] shadow-xl backdrop:bg-black/25"
     >
       <form
         className="space-y-4 text-[13px]"
@@ -112,7 +114,17 @@ export function TopicDialog({
           );
         }}
       >
-        <h2 className="pd-serif text-xl font-semibold">新建主题</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="pd-serif text-xl font-semibold">新建主题</h2>
+          <button
+            type="button"
+            onClick={dismiss}
+            aria-label={t("Close")}
+            className="pd-touch-icon rounded-lg p-1 text-[var(--pd-ink-3)] hover:bg-black/5 hover:text-[var(--pd-ink)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
         <label className="block">
           主题名称
           <input

@@ -41,8 +41,8 @@ export function Connect({
   }
 
   return (
-    <main className="pd-root min-h-full w-full flex items-center justify-center p-6">
-      <div className="w-full max-w-[420px] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-7 shadow-[var(--pd-shadow-float)] space-y-5">
+    <main className="pd-root h-full w-full overflow-y-auto flex items-center justify-center p-4 sm:p-6">
+      <div className="my-auto w-full max-w-[420px] rounded-2xl border border-[var(--pd-edge-strong)] bg-[var(--pd-paper)] p-6 sm:p-7 shadow-[var(--pd-shadow-float)] space-y-5">
         <header className="flex items-center justify-between">
           <strong className="pd-serif text-lg font-bold text-[var(--pd-ink)]">Lumio · 纸面书桌</strong>
           <button

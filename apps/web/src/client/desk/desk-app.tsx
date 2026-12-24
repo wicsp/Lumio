@@ -1,7 +1,7 @@
 import { useResource } from "./resources.ts";
 import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import {Discussion} from "./discussion.tsx";
-import {pendingReplies,pendingSpeech,speechKey,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
+import {pendingReplies,pendingSpeech,speechKey,discussionMaxWidth,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArchivedTopics, TopicCard, TopicDialog } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, TopicCommand, Notice, ResourceRef } from "@lumio/schema";
@@ -19,16 +19,21 @@ import { HomeSheet } from "./home-sheet.tsx";
 import type { SnappedSelection, ViewportExcerpt } from "./fuzzy-selection.ts";
 import { studying, useResearch } from "./research.tsx";
 import { NoteSheet } from "./note-sheet.tsx";
-import { BringToDeskModal, CornerTrayPopover, DeskOverview, DeskQuickSettings } from "./overlays.tsx";
+import { BringToDeskModal, CornerTrayPopover, DeskOverview, DeskQuickSettings, DeskSwitcherPopover } from "./overlays.tsx";
 import { RightSheetBody } from "./right-sheet.tsx";
 import {
   addPrimaryPaper,
+  buildDeskSlots,
   computePaneWidths,
   computeTargetScrollLeft,
+  currentDeskSlot,
+  isSinglePane,
   loadPersistedDesks,
   MAX_PRIMARY_DOCS,
   paperKey,
   reorderPrimaryPapers,
+  resolveScrolledSlotId,
+  resolveTargetSlotIndex,
   savePersistedDesks,
   SPINE_WIDTH,
   type DeskDecision,
@@ -72,7 +77,8 @@ export function PaperDeskApp({
   });
   const jobs = activeJobs.data ?? [];
   const [chatOpen,setChatOpen]=useState(false);
-  const [screen,setScreen]=useState(()=>window.innerWidth);
+  const readViewportWidth = () => Math.max(320, Math.round(document.documentElement.clientWidth || window.innerWidth));
+  const [screen,setScreen]=useState(readViewportWidth);
   const [preferred,setPreferred]=useState(()=>drafts().read<number>("discussion.width")??410);
   const [view,setView]=useState<DiscussionView>("all");
   const [target,setTarget]=useState<ReplyChoice|undefined>(()=>drafts().read<ReplyChoice>("discussion.target"));
@@ -82,7 +88,8 @@ export function PaperDeskApp({
   const read=useCallback((id:string)=>setUnread(prev=>{if(!prev.has(id))return prev;const next=new Set(prev);next.delete(id);return next}),[]);
   const rail=discussionWidth(screen,Number.isFinite(preferred)?preferred:410);
   const inset=chatOpen?rail.inset:0;
-  const vw=screen-inset;
+  const vw=Math.max(320,screen-inset);
+  const singlePane=isSinglePane(vw);
   const [openAt,setOpenAt]=useState<string>();
   const closeDiscussion=()=>{setChatOpen(false);setOpenAt(undefined);setCue("")};
   useEffect(()=>{ if(target)drafts().write("discussion.target",target);else drafts().remove("discussion.target") },[target]);
@@ -98,7 +105,9 @@ export function PaperDeskApp({
   const [rightSheets, setRightSheets] = useState<Record<string, RightSheetPayload | undefined>>({});
   const [exitingKeys, setExitingKeys] = useState<Set<string>>(() => new Set());
   const [activePrimaryByDesk, setActivePrimaryByDesk] = useState<Record<string, string>>({});
+  const [activeSlotByDesk, setActiveSlotByDesk] = useState<Record<string, string>>({});
 
+  const [deskMenuOpen, setDeskMenuOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -136,18 +145,22 @@ export function PaperDeskApp({
   const [viewportExcerpt, setViewportExcerpt] = useState<ViewportExcerpt>();
 
   const stripRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const initializedScroll = useRef<Set<string>>(new Set());
+  const sheetTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const programmaticUntil = useRef(0);
+  const scrollSettleTimer = useRef<number | undefined>(undefined);
   const hubHydratedRef = useRef(false);
   const hubUpdatedRef = useRef<string | undefined>(undefined);
   const hubRevisionRef = useRef<number>(0);
   const skipNextHubSaveRef = useRef(false);
   const wsNavRef = useRef<HTMLElement | null>(null);
+  const wsScrubRectRef = useRef<DOMRect | null>(null);
   const spineDragRef = useRef<{ deskId: string; paperKey: string; startX: number; moved: boolean } | null>(null);
+  const spineJustDraggedRef = useRef(false);
   const name = humans[0] ?? t("Me");
 
   const blockArrival = useRef(false);
   const openedProject = useRef(false);
-  blockArrival.current = topicDialog || overviewOpen || cmdOpen || trayOpen || settingsOpen;
+  blockArrival.current = topicDialog || overviewOpen || cmdOpen || trayOpen || settingsOpen || deskMenuOpen;
   const receive = useCallback((remote: DeskState, follow: boolean) => {
     if (session.signal.aborted || remote.revision < hubRevisionRef.current) return;
     if (remote.revision > hubRevisionRef.current) {
@@ -207,11 +220,17 @@ export function PaperDeskApp({
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") refresh();
     }, 15_000);
-    const onResize = () => setScreen(window.innerWidth);
+    const onResize = () => setScreen(readViewportWidth());
     window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", onResize);
     return () => {
       window.clearInterval(timer);
+      window.clearTimeout(scrollSettleTimer.current);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      vv?.removeEventListener("resize", onResize);
     };
   }, [refresh]);
 
@@ -251,6 +270,14 @@ export function PaperDeskApp({
 
   const activeDeskIdx = Math.max(0, desks.findIndex(d => d.id === (activeDeskId || (modern ? "free" : desks[0]?.id))));
   const activeDesk = desks[activeDeskIdx] ?? desks[0]!;
+  const activeRightSheet = rightSheets[activeDesk.id];
+  const activeSlots = useMemo(
+    () => buildDeskSlots(activeDesk.id, activeDesk.primaryDocs, activeRightSheet),
+    [activeDesk.id, activeDesk.primaryDocs, activeRightSheet],
+  );
+  const activeRoles = useMemo<PaneRole[]>(() => activeSlots.map(s => s.kind), [activeSlots]);
+  const activeSlotId = currentDeskSlot(activeSlots, activeSlotByDesk[activeDesk.id], activePrimaryByDesk[activeDesk.id]);
+  const layoutKey = JSON.stringify([activeDesk.id, vw, activeSlots.map(slot => slot.id)]);
 
   const saving = useRef<Promise<void> | undefined>(undefined);
   const pendingLayout = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -294,9 +321,11 @@ export function PaperDeskApp({
       });
       receive(state, action.op === "open" || action.op === "close" || action.op === "archive");
       if (action.op === "home") {
-        setActivePrimaryByDesk(prev => ({ ...prev, [action.id]: paperKey({kind:"note",id:action.home}) }));
+        const homeKey = paperKey({ kind: "note", id: action.home });
+        setActivePrimaryByDesk(prev => ({ ...prev, [action.id]: homeKey }));
+        setActiveSlotByDesk(prev => ({ ...prev, [action.id]: homeKey }));
         setRightSheets(prev => ({ ...prev, [action.id]: undefined }));
-        stripRefs.current[action.id]?.scrollTo({ left: 0 });
+        pendingScroll.current = { deskId: action.id, slotId: homeKey, smooth: false };
       }
       setTopicDialog(false);
     } catch (error) {
@@ -309,35 +338,63 @@ export function PaperDeskApp({
   const scrollDeskToIndex = useCallback((deskId: string, roles: readonly PaneRole[], targetIdx: number, smooth = true) => {
     const strip = stripRefs.current[deskId];
     if (!strip) return;
-    const widths = computePaneWidths(roles, strip.clientWidth || vw);
-    const targetLeft = computeTargetScrollLeft(widths, targetIdx, strip.clientWidth || vw);
+    const width = strip.clientWidth || vw;
+    const widths = computePaneWidths(roles, width);
+    const targetLeft = computeTargetScrollLeft(widths, targetIdx, width);
+    programmaticUntil.current = performance.now() + (smooth ? 480 : 120);
     strip.scrollTo({ left: targetLeft, behavior: smooth ? "smooth" : "instant" });
   }, [vw]);
 
-  // Docking changes the usable strip width even when the browser hasn't resized.
-  const previousWidth=useRef(vw);
-  useLayoutEffect(()=>{
-    if(previousWidth.current===vw)return;
-    previousWidth.current=vw;
-    const strip=stripRefs.current[activeDesk.id];
-    if(!strip)return;
-    const panes=Array.from(strip.children);
-    const index=panes.findIndex(el=>el.classList.contains("active"));
-    if(index<0)return;
-    const roles=panes.map((el,i):PaneRole=>!i?"summary":el.classList.contains("reference")?"reference":"primary");
-    scrollDeskToIndex(activeDesk.id,roles,index,false);
-  },[vw,activeDesk.id,scrollDeskToIndex]);
-
-  // Initial landing: if a desk has 2+ primary docs, scroll past 00 Summary so 00 sits as leftmost 42px spine!
-  useEffect(() => {
-    const desk = activeDesk;
-    if (!desk || initializedScroll.current.has(desk.id)) return;
-    if (desk.primaryDocs.length >= 2) {
-      const roles: PaneRole[] = ["summary", ...desk.primaryDocs.map(() => "primary" as const)];
-      initializedScroll.current.add(desk.id);
-      requestAnimationFrame(() => scrollDeskToIndex(desk.id, roles, 1, false));
+  const focusSlot = useCallback((deskId: string, slotId: string, roles: readonly PaneRole[], targetIdx: number, isPrimary: boolean, smooth = true) => {
+    setActiveSlotByDesk(prev => (prev[deskId] === slotId ? prev : { ...prev, [deskId]: slotId }));
+    if (isPrimary) {
+      setActivePrimaryByDesk(prev => (prev[deskId] === slotId ? prev : { ...prev, [deskId]: slotId }));
     }
-  }, [activeDesk, scrollDeskToIndex]);
+    scrollDeskToIndex(deskId, roles, targetIdx, smooth);
+  }, [scrollDeskToIndex]);
+
+  // Restore exact reading position on desk switch, rotation, Split View resize,
+  // discussion dock/undock, initial hydration, and programmatic focus changes.
+  const lastLayout = useRef("");
+  const pendingScroll = useRef<{ deskId: string; slotId: string; smooth: boolean } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!stripRefs.current[activeDesk.id]) return;
+    const pending = pendingScroll.current?.deskId === activeDesk.id ? pendingScroll.current : undefined;
+    if (!pending && lastLayout.current === layoutKey) return;
+    if (pending) pendingScroll.current = undefined;
+    lastLayout.current = layoutKey;
+    const index = resolveTargetSlotIndex(activeSlots, pending?.slotId ?? activeSlotId, vw, activePrimaryByDesk[activeDesk.id]);
+    scrollDeskToIndex(activeDesk.id, activeRoles, index, pending?.smooth ?? false);
+  }, [layoutKey, activeDesk.id, activeSlots, activeRoles, activeSlotId, activePrimaryByDesk, vw, scrollDeskToIndex]);
+
+  // Rotation can hide the current tab even when both orientations use one pane.
+  useLayoutEffect(() => {
+    sheetTabRefs.current[activeSlotId]?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [layoutKey, activeSlotId]);
+
+  const takeOverScroll = () => {
+    programmaticUntil.current = 0;
+    window.clearTimeout(scrollSettleTimer.current);
+  };
+  useEffect(() => () => window.clearTimeout(scrollSettleTimer.current), [layoutKey]);
+
+  const handleStripScroll = useCallback((deskId: string, strip: HTMLDivElement) => {
+    if (performance.now() < programmaticUntil.current) return;
+    window.clearTimeout(scrollSettleTimer.current);
+    scrollSettleTimer.current = window.setTimeout(() => {
+      if (performance.now() < programmaticUntil.current) return;
+      const width = strip.clientWidth || vw;
+      const widths = computePaneWidths(activeRoles, width);
+      const currentSlot = activeSlotId;
+      const nextSlot = resolveScrolledSlotId(activeSlots, widths, strip.scrollLeft, width, currentSlot);
+      if (!nextSlot || nextSlot === currentSlot) return;
+      setActiveSlotByDesk(prev => (prev[deskId] === nextSlot ? prev : { ...prev, [deskId]: nextSlot }));
+      const matched = activeSlots.find(s => s.id === nextSlot);
+      if (matched?.kind === "primary") {
+        setActivePrimaryByDesk(prev => (prev[deskId] === nextSlot ? prev : { ...prev, [deskId]: nextSlot }));
+      }
+    }, 120);
+  }, [vw, activeRoles, activeSlots, activeSlotId]);
 
   const updatePaperTitle = useCallback((deskId: string, paper: PaperRef, nextTitle: string) => {
     setDeskPapers(prev => {
@@ -348,23 +405,6 @@ export function PaperDeskApp({
       return { ...prev, [deskId]: list.map(item => (paperKey(item) === key ? { ...item, title: nextTitle } : item)) };
     });
   }, []);
-
-  // Use the committed pane order, including any reference between papers.
-  const pendingPrimary = useRef<{ desk: string; key: string } | undefined>(undefined);
-  useLayoutEffect(() => {
-    const pending = pendingPrimary.current;
-    pendingPrimary.current = undefined;
-    if (!pending || activeDesk.id !== pending.desk || activePrimaryByDesk[pending.desk] !== pending.key) return;
-    const strip = stripRefs.current[pending.desk];
-    if (!strip) return;
-    const panes = Array.from(strip.children);
-    const index = panes.findIndex(pane => pane.classList.contains("active"));
-    if (index < 0) return;
-    const roles = panes.map((pane, i): PaneRole => !i ? "summary" :
-      pane.classList.contains("reference") ? "reference" : "primary");
-    initializedScroll.current.add(pending.desk);
-    scrollDeskToIndex(pending.desk, roles, index);
-  }, [activeDesk, activePrimaryByDesk, scrollDeskToIndex]);
 
   const addPrimary = useCallback((deskId: string, paper: PaperRef) => {
     const desk = desks.find(d => d.id === deskId);
@@ -379,8 +419,9 @@ export function PaperDeskApp({
       return next.added ? { ...prev, [deskId]: next.list } : prev;
     });
     const key = paperKey(paper);
-    pendingPrimary.current = { desk: deskId, key };
+    pendingScroll.current = { deskId, slotId: key, smooth: true };
     setActivePrimaryByDesk(prev => ({ ...prev, [deskId]: key }));
+    setActiveSlotByDesk(prev => ({ ...prev, [deskId]: key }));
   }, [desks, deskPapers]);
 
   const putAwayPrimary = useCallback((deskId: string, paper: PaperRef) => {
@@ -388,12 +429,25 @@ export function PaperDeskApp({
     const exitId = `${deskId}:${key}`;
     setExitingKeys(prev => new Set(prev).add(exitId));
     setTimeout(() => {
+      const desk = desks.find(d => d.id === deskId);
+      const base = deskPapers[deskId] ?? desk?.primaryDocs ?? [];
+      const removedIdx = base.findIndex(item => paperKey(item) === key);
+      const remaining = base.filter(item => paperKey(item) !== key);
+      const neighbor = remaining[Math.max(0, removedIdx - 1)] ?? remaining[0];
+      const fallbackSlot = neighbor ? paperKey(neighbor) : "summary";
       setDeskPapers(prev => {
-        const desk = desks.find(d => d.id === deskId);
-        const base = prev[deskId] ?? desk?.primaryDocs ?? [];
-        return { ...prev, [deskId]: base.filter(item => paperKey(item) !== key) };
+        const cur = prev[deskId] ?? base;
+        return { ...prev, [deskId]: cur.filter(item => paperKey(item) !== key) };
       });
       setRightSheets(prev => (prev[deskId]?.afterPrimaryId === key ? { ...prev, [deskId]: undefined } : prev));
+      setActiveSlotByDesk(prev => (prev[deskId] === key ? { ...prev, [deskId]: fallbackSlot } : prev));
+      setActivePrimaryByDesk(prev => {
+        if (prev[deskId] !== key) return prev;
+        if (neighbor) return { ...prev, [deskId]: paperKey(neighbor) };
+        const next = { ...prev };
+        delete next[deskId];
+        return next;
+      });
       setExitingKeys(prev => {
         const next = new Set(prev);
         next.delete(exitId);
@@ -401,39 +455,31 @@ export function PaperDeskApp({
       });
       setCue(`已将《${paper.title ?? paper.id}》收离桌面（文件仍安全保存在知识库中，随时按 ⌘K 拿回）。`);
     }, ANIM_MS);
-  }, [desks]);
+  }, [desks, deskPapers]);
 
   const openRightSheet = useCallback((deskId: string, afterPrimaryId: string, payload: RightSheetPayload) => {
     setRightSheets(prev => ({ ...prev, [deskId]: payload }));
-    setActivePrimaryByDesk(prev => ({ ...prev, [deskId]: afterPrimaryId }));
-    // Smoothly align the source primary pane to the left so source + rightSheet sit cleanly side-by-side
-    const desk = desks.find(d => d.id === deskId);
-    if (!desk) return;
-    const docs = desk.primaryDocs;
-    const pIdx = docs.findIndex(d => paperKey(d) === afterPrimaryId);
-    const roles: PaneRole[] = ["summary"];
-    docs.forEach((d, i) => {
-      roles.push("primary");
-      if (i === pIdx || (pIdx < 0 && i === docs.length - 1)) roles.push("reference");
-    });
-    if (docs.length === 0) roles.push("reference");
-    const targetPaneIdx = (vw < 860 || pIdx < 0)
-      ? roles.indexOf("reference") : pIdx >= 0 ? pIdx + 1 : 0;
-    requestAnimationFrame(() => scrollDeskToIndex(deskId, roles, targetPaneIdx, true));
-  }, [desks, scrollDeskToIndex, vw]);
+    if (afterPrimaryId !== "summary") {
+      setActivePrimaryByDesk(prev => ({ ...prev, [deskId]: afterPrimaryId }));
+    }
+    setActiveSlotByDesk(prev => ({ ...prev, [deskId]: "reference" }));
+    pendingScroll.current = { deskId, slotId: "reference", smooth: true };
+  }, []);
 
   const closeRightSheet = useCallback((deskId: string) => {
     const exitId = `${deskId}:ref`;
+    const fallbackSlot = rightSheets[deskId]?.afterPrimaryId ?? "summary";
     setExitingKeys(prev => new Set(prev).add(exitId));
     setTimeout(() => {
       setRightSheets(prev => ({ ...prev, [deskId]: undefined }));
+      setActiveSlotByDesk(prev => (prev[deskId] === "reference" ? { ...prev, [deskId]: fallbackSlot } : prev));
       setExitingKeys(prev => {
         const next = new Set(prev);
         next.delete(exitId);
         return next;
       });
     }, ANIM_MS);
-  }, []);
+  }, [rightSheets]);
 
   const promoteRightSheet = useCallback((deskId: string) => {
     const sheet = rightSheets[deskId];
@@ -445,24 +491,29 @@ export function PaperDeskApp({
   // Keyboard shortcuts: ⌘K, Esc (Overview), Option+Up/Down (physical vertical desk slide)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setCmdOpen(v => !v);
+        setDeskMenuOpen(false);
         setTrayOpen(false);
         setSettingsOpen(false);
         return;
       }
+      const target = event.target as HTMLElement | null;
+      const inEditable = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable));
       if (event.key === "Escape") {
         if (cmdOpen) { setCmdOpen(false); return; }
+        if (deskMenuOpen) { setDeskMenuOpen(false); return; }
         if (trayOpen) { setTrayOpen(false); return; }
         if (inspectorOpen) { setInspectorOpen(false); return; }
         if (settingsOpen) { setSettingsOpen(false); return; }
-        if(chatOpen){closeDiscussion();return}
-        setOverviewOpen(v => !v);
+        if (chatOpen) { closeDiscussion(); return; }
+        if (overviewOpen) { setOverviewOpen(false); return; }
+        if (!inEditable) setOverviewOpen(true);
         return;
       }
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (inEditable) return;
       if (event.altKey && event.key === "ArrowDown") {
         event.preventDefault();
         const next = desks[(activeDeskIdx + 1) % desks.length];
@@ -495,16 +546,15 @@ export function PaperDeskApp({
           const nextPaper = docs[nextIdx];
           if (nextPaper) {
             const nextKey = paperKey(nextPaper);
-            setActivePrimaryByDesk(prev => ({ ...prev, [activeDesk.id]: nextKey }));
-            const roles: PaneRole[] = ["summary", ...docs.map(() => "primary" as const)];
-            scrollDeskToIndex(activeDesk.id, roles, nextIdx + 1, true);
+            const slotIdx = activeSlots.findIndex(s => s.id === nextKey);
+            if (slotIdx >= 0) focusSlot(activeDesk.id, nextKey, activeRoles, slotIdx, true, true);
           }
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [chatOpen, inspectorOpen, cmdOpen, trayOpen, settingsOpen, desks, activeDeskIdx, activeDesk, activePrimaryByDesk, rightSheets, closeRightSheet, putAwayPrimary, scrollDeskToIndex]);
+  }, [chatOpen, inspectorOpen, cmdOpen, deskMenuOpen, trayOpen, settingsOpen, overviewOpen, desks, activeDeskIdx, activeDesk, activeSlots, activeRoles, activePrimaryByDesk, rightSheets, closeRightSheet, putAwayPrimary, focusSlot]);
 
   // Real live decisions & unread notices for the Corner Tray
   const tasks = (snapshot && settled(snapshot.tasks)) || [];
@@ -570,23 +620,26 @@ export function PaperDeskApp({
   function selectDeskByClientY(clientY: number) {
     const nav = wsNavRef.current;
     if (!nav || desks.length === 0) return;
-    const rect = nav.getBoundingClientRect();
+    const rect = wsScrubRectRef.current ?? nav.getBoundingClientRect();
     if (rect.height <= 0) return;
+    const rootTop = nav.closest(".pd-root")?.getBoundingClientRect().top ?? 0;
     const clampedY = Math.max(rect.top, Math.min(rect.bottom, clientY));
-    setScrubY(clampedY);
+    setScrubY(Math.max(48, clampedY - rootTop));
     const ratio = Math.max(0, Math.min(0.9999, (clampedY - rect.top) / rect.height));
     const idx = Math.min(desks.length - 1, Math.max(0, Math.floor(ratio * desks.length)));
     const target = desks[idx];
     if (target) {
       setOverviewOpen(false);
+      setDeskMenuOpen(false);
       setActiveDeskId(target.id);
     }
   }
 
   return (
     <div
-      className="pd-root h-full w-full overflow-hidden"
+      className="pd-root pd-workbench h-full w-full overflow-hidden"
       data-discussion={chatOpen?(inset?"dock":"overlay"):undefined}
+      data-single-pane={singlePane?"true":undefined}
       style={{
         "--discussion-inset": inset + "px",
         "--discussion-width": rail.width + "px",
@@ -600,49 +653,55 @@ export function PaperDeskApp({
         if (!text) setSelection(undefined);
       }}
     >
-      {/* Left Floating Vertical Workspace Switcher (compact at rest with large touch halo, expands while pressed) */}
-      <nav
-        ref={wsNavRef}
-        className={`pd-float-ws ${scrubbingWs ? "scrubbing" : ""}`}
-        aria-label="纵向工作桌"
-        onPointerDown={e => {
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setScrubbingWs(true);
-          selectDeskByClientY(e.clientY);
-        }}
-        onPointerMove={e => {
-          if (!scrubbingWs) return;
-          selectDeskByClientY(e.clientY);
-        }}
-        onPointerUp={e => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          }
-          setScrubbingWs(false);
-          setScrubY(undefined);
-        }}
-        onPointerCancel={() => {
-          setScrubbingWs(false);
-          setScrubY(undefined);
-        }}
-      >
-        {desks.map((desk, idx) => (
-          <button
-            key={desk.id}
-            type="button"
-            data-label={`${String(idx + 1).padStart(2, "0")} · ${desk.name}`}
-            aria-label={desk.name}
-            aria-current={idx === activeDeskIdx ? "true" : undefined}
-            onClick={() => {
-              setOverviewOpen(false);
-              setActiveDeskId(desk.id);
-            }}
-            className={`pd-ws-hit ${idx === activeDeskIdx ? "active" : ""}`}
-          >
-            <span className="pd-ws-dot" />
-          </button>
-        ))}
-      </nav>
+      {/* Left Floating Vertical Workspace Switcher (wide desks with 2+ desks; touch/narrow uses HUD switcher) */}
+      {desks.length > 1 && (
+        <nav
+          ref={wsNavRef}
+          className={`pd-float-ws ${scrubbingWs ? "scrubbing" : ""}`}
+          aria-label="纵向工作桌"
+          onPointerDown={e => {
+            wsScrubRectRef.current = e.currentTarget.getBoundingClientRect();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setScrubbingWs(true);
+            selectDeskByClientY(e.clientY);
+          }}
+          onPointerMove={e => {
+            if (!scrubbingWs) return;
+            selectDeskByClientY(e.clientY);
+          }}
+          onPointerUp={e => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+            wsScrubRectRef.current = null;
+            setScrubbingWs(false);
+            setScrubY(undefined);
+          }}
+          onPointerCancel={() => {
+            wsScrubRectRef.current = null;
+            setScrubbingWs(false);
+            setScrubY(undefined);
+          }}
+        >
+          {desks.map((desk, idx) => (
+            <button
+              key={desk.id}
+              type="button"
+              data-label={`${String(idx + 1).padStart(2, "0")} · ${desk.name}`}
+              aria-label={desk.name}
+              aria-current={idx === activeDeskIdx ? "true" : undefined}
+              onClick={() => {
+                setOverviewOpen(false);
+                setDeskMenuOpen(false);
+                setActiveDeskId(desk.id);
+              }}
+              className={`pd-ws-hit ${idx === activeDeskIdx ? "active" : ""}`}
+            >
+              <span className="pd-ws-dot" />
+            </button>
+          ))}
+        </nav>
+      )}
       {scrubbingWs && scrubY !== undefined && (
         <div className="pd-ws-scrub-tag" style={{ top: `${scrubY}px` }}>
           {String(activeDeskIdx + 1).padStart(2, "0")} · {activeDesk.name}
@@ -653,12 +712,21 @@ export function PaperDeskApp({
       {topicDialog && <TopicDialog current={activePrimaryPaper} projects={projects} tasks={tasks} session={session}
         change={changeTopic} dismiss={() => setTopicDialog(false)} legacy={id => { setTopicDialog(false); setActiveDeskId(id); }} />}
       <div className="pd-top-center">
-        <CurrentDesk desk={activeDesk} />
+        <CurrentDesk
+          desk={activeDesk}
+          expanded={deskMenuOpen}
+          showMenuHint={desks.length > 1 || modern}
+          onClick={() => {
+            setDeskMenuOpen(v => !v);
+            setTrayOpen(false);
+            setSettingsOpen(false);
+          }}
+        />
         <div className="pd-hud-actions">
-          {modern && <button type="button" className="pd-hud-pill" onClick={() => setTopicDialog(true)}>＋ 主题</button>}
+          {modern && <button type="button" className="pd-hud-pill pd-hud-secondary" onClick={() => { setDeskMenuOpen(false); setTopicDialog(true); }}>＋ 主题</button>}
           <button
             type="button"
-            onClick={() => { setCmdOpen(true); setTrayOpen(false); setSettingsOpen(false); }}
+            onClick={() => { setCmdOpen(true); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
             className="pd-hud-pill"
           >
             <span className="pd-hud-key">⌘K</span>拿上桌
@@ -666,15 +734,15 @@ export function PaperDeskApp({
           <span className="pd-hud-sep" />
           <button
             type="button"
-            onClick={() => { setOverviewOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
-            className="pd-hud-pill"
+            onClick={() => { setOverviewOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
+            className={overviewOpen ? "pd-hud-pill" : "pd-hud-pill pd-hud-secondary"}
           >
             {overviewOpen ? "返回桌面" : "鸟瞰"}<span className="pd-hud-key">(Esc)</span>
           </button>
           <span className="pd-hud-sep" />
           <button
             type="button"
-            onClick={() => { setTrayOpen(v => !v); setSettingsOpen(false); }}
+            onClick={() => { setTrayOpen(v => !v); setDeskMenuOpen(false); setSettingsOpen(false); }}
             className="pd-hud-pill"
           >
             {(cornerCount > 0 || runningJobCount > 0) && (
@@ -696,27 +764,27 @@ export function PaperDeskApp({
                 }}
               />
             )}
-            <span>桌角{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span>
+            <span>桌角<span className="pd-hud-detail">{cornerCount > 0 ? ` · ${cornerCount}` : runningJobCount > 0 ? ` · ${runningJobCount} 运行` : ""}</span></span>
           </button>
           <span className="pd-hud-sep" />
           <button
             type="button"
-            onClick={() => { setInspectorOpen(v => !v); setTrayOpen(false); setSettingsOpen(false); }}
+            onClick={() => { setInspectorOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); setSettingsOpen(false); }}
             className="pd-hud-pill"
             title="查看每轮 AI 上下文来源、Token 构成与前缀缓存命中率"
           >
             上下文
           </button>
-          <span className="pd-hud-sep" />
-          <button
-            type="button"
-            aria-label={t("Settings")}
-            onClick={() => { setSettingsOpen(v => !v); setTrayOpen(false); }}
-            className="pd-hud-pill"
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
         </div>
+        <span className="pd-hud-sep" />
+        <button
+          type="button"
+          aria-label={t("Settings")}
+          onClick={() => { setSettingsOpen(v => !v); setDeskMenuOpen(false); setTrayOpen(false); }}
+          className="pd-hud-pill pd-hud-settings shrink-0"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {/* Physical Vertical Desk Stack */}
@@ -734,55 +802,105 @@ export function PaperDeskApp({
                 </section>
               );
             }
-            const rightSheet = rightSheets[desk.id];
-            type SlotEntry =
-              | { kind: "summary"; key: string }
-              | { kind: "primary"; key: string; paper: PaperRef; num: number }
-              | { kind: "reference"; key: string; payload: RightSheetPayload };
-
-            const slots: SlotEntry[] = [{ kind: "summary", key: `${desk.id}:summary` }];
-            let insertedRef = false;
-            desk.primaryDocs.forEach((paper, idx) => {
-              const pKey = paperKey(paper);
-              slots.push({ kind: "primary", key: `${desk.id}:${pKey}`, paper, num: idx + 1 });
-              if (rightSheet && rightSheet.afterPrimaryId === pKey) {
-                slots.push({ kind: "reference", key: `${desk.id}:ref`, payload: rightSheet });
-                insertedRef = true;
-              }
-            });
-            if (rightSheet && !insertedRef) {
-              slots.push({ kind: "reference", key: `${desk.id}:ref`, payload: rightSheet });
-            }
-
-            const roles: PaneRole[] = slots.map(s => s.kind);
+            const rightSheet = activeRightSheet;
+            const slots = activeSlots;
+            const roles = activeRoles;
             const widths = computePaneWidths(roles, vw);
             const total = slots.length;
+            const showSheetRail = singlePane && total > 1;
 
             return (
-              <section key={desk.id} className="pd-desk-row">
+              <section
+                key={desk.id}
+                className="pd-desk-row"
+                data-single-pane={singlePane ? "true" : undefined}
+                data-has-sheet-rail={showSheetRail ? "true" : undefined}
+              >
+                {showSheetRail && (
+                  <div className="pd-sheet-rail" role="group" aria-label="本桌纸张">
+                    {slots.map((slot, sIdx) => {
+                      const isCurrent = activeSlotId === slot.id;
+                      const tabNum =
+                        slot.kind === "summary"
+                          ? "00"
+                          : slot.kind === "primary"
+                            ? `0${slot.num}`
+                            : slot.payload.kind === "approval"
+                              ? "审"
+                              : slot.payload.kind === "job"
+                                ? "产"
+                                : "参";
+                      const tabLabel =
+                        slot.kind === "summary"
+                          ? "状态卡"
+                          : slot.kind === "primary"
+                            ? slot.paper.title ?? slot.paper.id
+                            : slot.payload.kind === "approval"
+                              ? "待拍板"
+                              : slot.payload.kind === "job"
+                                ? slot.payload.title ?? "执行产物"
+                                : slot.payload.paper.title ?? slot.payload.paper.id;
+                      const refKind =
+                        slot.kind === "reference"
+                          ? slot.payload.kind === "approval"
+                            ? "kind-approval"
+                            : slot.payload.kind === "job"
+                              ? "kind-job"
+                              : "kind-ref"
+                          : "";
+                      return (
+                        <button
+                          key={slot.key}
+                          ref={el => { sheetTabRefs.current[slot.id] = el; }}
+                          type="button"
+                          aria-pressed={isCurrent}
+                          aria-current={isCurrent ? "true" : undefined}
+                          onClick={() => focusSlot(desk.id, slot.id, roles, sIdx, slot.kind === "primary", true)}
+                          className={`pd-sheet-tab ${refKind} ${isCurrent ? "active" : ""}`}
+                        >
+                          <span className="pd-sheet-tab-num">{tabNum}</span>
+                          <span className="pd-sheet-tab-label">{tabLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <div
                   className="pd-strip"
                   ref={el => { stripRefs.current[desk.id] = el; }}
+                  onPointerDownCapture={takeOverScroll}
+                  onWheelCapture={takeOverScroll}
+                  onScroll={e => handleStripScroll(desk.id, e.currentTarget)}
                 >
                   {slots.map((slot, sIdx) => {
                     const w = widths[sIdx] ?? 540;
-                    const leftOffset = vw < 860 ? 0 : sIdx * SPINE_WIDTH;
-                    const rightSpines = vw < 860 ? 0 : (total - 1 - sIdx) * SPINE_WIDTH;
+                    const leftOffset = singlePane ? 0 : sIdx * SPINE_WIDTH;
+                    const rightSpines = singlePane ? 0 : (total - 1 - sIdx) * SPINE_WIDTH;
                     const isExiting = exitingKeys.has(slot.key);
                     const style = {
                       "--slot-w": `${w}px`,
                       "--sticky-left": `${leftOffset}px`,
-                      "--sticky-right": `${rightSpines - w + (vw < 860 ? 0 : SPINE_WIDTH)}px`,
+                      "--sticky-right": `${rightSpines - w + (singlePane ? 0 : SPINE_WIDTH)}px`,
                       "--z": String(sIdx + 1),
                     } as React.CSSProperties;
 
                     if (slot.kind === "summary") {
+                      const isSummaryActive = activeSlotId === "summary";
                       return (
-                        <article key={slot.key} className="pd-pane summary" style={style}>
+                        <article
+                          key={slot.key}
+                          onPointerDownCapture={() => {
+                            if (activeSlotByDesk[desk.id] !== "summary") {
+                              setActiveSlotByDesk(prev => ({ ...prev, [desk.id]: "summary" }));
+                            }
+                          }}
+                          className={`pd-pane summary ${isSummaryActive ? "active" : ""}`}
+                          style={style}
+                        >
                           <button
                             type="button"
                             className="pd-spine"
-                            onClick={() => scrollDeskToIndex(desk.id, roles, sIdx, true)}
+                            onClick={() => focusSlot(desk.id, "summary", roles, sIdx, false, true)}
                           >
                             <span className="pd-spine-num">00</span>
                             <span className="pd-spine-title">{desk.name} · 状态卡</span>
@@ -825,16 +943,18 @@ export function PaperDeskApp({
                                 jobs.map(job => [job.spec.id, job.status])])}
                               session={session}
                               onFocusPaper={paper => {
-                                const targetIdx = slots.findIndex(s => s.kind === "primary" && paperKey(s.paper) === paperKey(paper));
-                                if (targetIdx >= 0) scrollDeskToIndex(desk.id, roles, targetIdx, true);
+                                const key = paperKey(paper);
+                                const targetIdx = slots.findIndex(s => s.kind === "primary" && s.id === key);
+                                if (targetIdx >= 0) focusSlot(desk.id, key, roles, targetIdx, true, true);
                               }}
                               onOpenHome={
                                 desk.project
                                   ? () => {
                                       const homeRef: PaperRef = { kind: "home", id: desk.project!.id, title: `${desk.name} · 主页` };
-                                      const existingIdx = slots.findIndex(s => s.kind === "primary" && paperKey(s.paper) === paperKey(homeRef));
+                                      const homeKey = paperKey(homeRef);
+                                      const existingIdx = slots.findIndex(s => s.kind === "primary" && s.id === homeKey);
                                       if (existingIdx >= 0) {
-                                        scrollDeskToIndex(desk.id, roles, existingIdx, true);
+                                        focusSlot(desk.id, homeKey, roles, existingIdx, true, true);
                                       } else {
                                         addPrimary(desk.id, homeRef);
                                       }
@@ -874,16 +994,22 @@ export function PaperDeskApp({
                           : payload.kind === "job"
                               ? payload.title ?? "执行产物"
                               : payload.paper.title ?? payload.paper.id;
+                      const isRefActive = activeSlotId === "reference";
                       return (
                         <article
                           key={slot.key}
-                          className={`pd-pane reference ${kindCls} ${isExiting ? "collapsed" : ""}`}
+                          onPointerDownCapture={() => {
+                            if (activeSlotByDesk[desk.id] !== "reference") {
+                              setActiveSlotByDesk(prev => ({ ...prev, [desk.id]: "reference" }));
+                            }
+                          }}
+                          className={`pd-pane reference ${kindCls} ${isRefActive ? "active" : ""} ${isExiting ? "collapsed" : ""}`}
                           style={style}
                         >
                           <button
                             type="button"
                             className="pd-spine"
-                            onClick={() => scrollDeskToIndex(desk.id, roles, sIdx, true)}
+                            onClick={() => focusSlot(desk.id, "reference", roles, sIdx, false, true)}
                           >
                             <span className="pd-spine-num">{spineNum}</span>
                             <span className="pd-spine-title">{spineTitle}</span>
@@ -912,22 +1038,32 @@ export function PaperDeskApp({
 
                     const pKey = paperKey(slot.paper);
                     const isActive = activePrimaryKey === pKey;
+                    const isFocused = activeSlotId === pKey;
                     const isDragging = draggingSpineKey === `${desk.id}:${pKey}`;
                     return (
                       <article
                         key={slot.key}
                         onPointerDownCapture={() => {
                           if (!isActive) setActivePrimaryByDesk(prev => ({ ...prev, [desk.id]: pKey }));
+                          if (activeSlotByDesk[desk.id] !== pKey) setActiveSlotByDesk(prev => ({ ...prev, [desk.id]: pKey }));
                         }}
-                        className={`pd-pane ${isActive ? "active" : ""} ${isDragging ? "dragging-spine" : ""} ${isExiting ? "collapsed" : ""}`}
+                        className={`pd-pane ${isFocused ? "active" : ""} ${isDragging ? "dragging-spine" : ""} ${isExiting ? "collapsed" : ""}`}
                         style={style}
                       >
                         <button
                           type="button"
                           className="pd-spine"
                           title="点击聚焦 · 左右拖动页脊调整纸张顺序"
+                          onClick={() => {
+                            if (spineJustDraggedRef.current) {
+                              spineJustDraggedRef.current = false;
+                              return;
+                            }
+                            focusSlot(desk.id, pKey, roles, sIdx, true, true);
+                          }}
                           onPointerDown={e => {
                             if (e.button !== 0 && e.pointerType === "mouse") return;
+                            spineJustDraggedRef.current = false;
                             e.currentTarget.setPointerCapture(e.pointerId);
                             spineDragRef.current = { deskId: desk.id, paperKey: pKey, startX: e.clientX, moved: false };
                           }}
@@ -957,9 +1093,9 @@ export function PaperDeskApp({
                             }
                             spineDragRef.current = null;
                             setDraggingSpineKey(undefined);
-                            if (drag?.moved) return;
-                            setActivePrimaryByDesk(prev => ({ ...prev, [desk.id]: pKey }));
-                            scrollDeskToIndex(desk.id, roles, sIdx, true);
+                            if (drag?.moved) {
+                              spineJustDraggedRef.current = true;
+                            }
                           }}
                           onPointerCancel={() => {
                             spineDragRef.current = null;
@@ -1023,7 +1159,7 @@ export function PaperDeskApp({
                       </article>
                     );
                   })}
-                  {desk.primaryDocs.length === 0 && !rightSheet && (
+                  {!singlePane && desk.primaryDocs.length === 0 && !rightSheet && (
                     <div className="flex-1 min-w-0 h-full flex items-center justify-center p-8 bg-[var(--pd-paper)]">
                       <div className="max-w-[380px] text-center space-y-4">
                         <p className="pd-serif text-[20px] font-bold text-[var(--pd-ink)]">
@@ -1051,21 +1187,40 @@ export function PaperDeskApp({
         </div>
       </div>
 
-      {/* Overlays: Overview, ⌘K, Corner Tray, Quick Settings */}
+      {/* Overlays: Desk Switcher, Overview, ⌘K, Corner Tray, Quick Settings */}
+      <DeskSwitcherPopover
+        open={deskMenuOpen}
+        desks={desks}
+        activeDeskIdx={activeDeskIdx}
+        modern={modern}
+        onClose={() => setDeskMenuOpen(false)}
+        onSelectDesk={deskId => {
+          setOverviewOpen(false);
+          setActiveDeskId(deskId);
+        }}
+        onOpenOverview={() => setOverviewOpen(true)}
+        onOpenNewTopic={() => setTopicDialog(true)}
+      />
+
       <DeskOverview
         open={overviewOpen}
         desks={desks}
         activeDeskIdx={activeDeskIdx}
         onClose={() => setOverviewOpen(false)}
-        onSelectDesk={(deskIdx, paper) => {
+        onSelectDesk={(deskIdx, target) => {
           const targetDesk = desks[deskIdx];
           setOverviewOpen(false);
           if (!targetDesk) return;
+          const sameDesk = targetDesk.id === activeDesk.id;
           setActiveDeskId(targetDesk.id);
-          if (paper) {
-            const pIdx = targetDesk.primaryDocs.findIndex(d => paperKey(d) === paperKey(paper));
-            const roles: PaneRole[] = ["summary", ...targetDesk.primaryDocs.map(() => "primary" as const)];
-            setTimeout(() => scrollDeskToIndex(targetDesk.id, roles, pIdx >= 0 ? pIdx + 1 : 0, true), 120);
+          if (target === "summary") {
+            setActiveSlotByDesk(prev => ({ ...prev, [targetDesk.id]: "summary" }));
+            pendingScroll.current = { deskId: targetDesk.id, slotId: "summary", smooth: sameDesk };
+          } else if (target) {
+            const key = paperKey(target);
+            setActivePrimaryByDesk(prev => ({ ...prev, [targetDesk.id]: key }));
+            setActiveSlotByDesk(prev => ({ ...prev, [targetDesk.id]: key }));
+            pendingScroll.current = { deskId: targetDesk.id, slotId: key, smooth: sameDesk };
           }
         }}
       />
@@ -1135,7 +1290,7 @@ export function PaperDeskApp({
       {/* Bottom Floating Whisper Bar (unified input for fuzzy selection, viewport context & whole desk) */}
       {chatOpen&&<Discussion session={session} conversation={conversationId} version={chatVersion+research.revision} research={research.updates} live={liveChat}
         desk={activeDesk} desks={desks} reference={reference} jobs={jobs} decisions={decisions} view={view} setView={setView}
-        width={rail.width} docked={!!rail.inset} resize={value=>{
+        width={rail.width} maxWidth={discussionMaxWidth(screen)} docked={!!rail.inset} resize={value=>{
           const width=discussionWidth(screen,value).width;
           setPreferred(width);drafts().write("discussion.width",width);
         }} close={closeDiscussion} openAt={openAt} unread={unseen} read={read} readJob={dismissJob}
@@ -1189,8 +1344,11 @@ export function PaperDeskApp({
           if (dirty.size || blockArrival.current || session.signal.aborted) return false;
           openedProject.current = true;
           projectList.replace([...projects.filter(p => p.id !== project.id), project]);
+          const homeKey = paperKey({ kind: "home", id: project.id });
+          setActivePrimaryByDesk(prev => ({ ...prev, [project.id]: homeKey }));
+          setActiveSlotByDesk(prev => ({ ...prev, [project.id]: homeKey }));
+          pendingScroll.current = { deskId: project.id, slotId: homeKey, smooth: false };
           setActiveDeskId(project.id);
-          requestAnimationFrame(() => scrollDeskToIndex(project.id, ["summary", "primary"], 1, false));
           return true;
         }}
         onTopicUpdated={follow => {

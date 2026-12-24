@@ -162,12 +162,24 @@ export function WhisperBar({
     const bar = wrap.current;
     const root = bar?.closest<HTMLElement>(".pd-root");
     if (!chatOpen || !bar || !root) return;
-    const measure = () => root.style.setProperty("--pd-chat-foot", Math.ceil(window.innerHeight - bar.getBoundingClientRect().top + 8) + "px");
+    const measure = () => {
+      const rootBottom = root.getBoundingClientRect().bottom;
+      const barTop = bar.getBoundingClientRect().top;
+      root.style.setProperty("--pd-chat-foot", Math.max(0, Math.ceil(rootBottom - barTop + 8)) + "px");
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(bar);
+    observer.observe(root);
+    const vv = window.visualViewport;
+    window.addEventListener("resize", measure);
+    vv?.addEventListener("resize", measure);
+    vv?.addEventListener("scroll", measure);
     return () => {
       observer.disconnect();
+      window.removeEventListener("resize", measure);
+      vv?.removeEventListener("resize", measure);
+      vv?.removeEventListener("scroll", measure);
       root.style.removeProperty("--pd-chat-foot");
     };
   }, [chatOpen]);
@@ -490,7 +502,7 @@ export function WhisperBar({
           </div>
         </div>
       ) : viewport ? (
-        <div className="max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/78 backdrop-blur px-3 py-0.5 text-[11px] text-[var(--pd-ink-3)] truncate">
+        <div className="pd-whisper-viewport max-w-full rounded-full border border-[var(--pd-edge)] bg-[var(--pd-paper)]/78 backdrop-blur px-3 py-0.5 text-[11px] text-[var(--pd-ink-3)] truncate">
           视口感知 · 《{viewport.docTitle}》{viewport.excerpt.slice(0, 40)}{viewport.excerpt.length > 40 ? "…" : ""}
         </div>
       ) : null}
@@ -555,9 +567,9 @@ export function WhisperBar({
             void ensureMain().catch(() => {});
             onExpandChat();
           }}
-          className="shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] transition-colors"
+          className="pd-whisper-disc-btn shrink-0 rounded-full bg-[var(--pd-back)] px-2.5 py-1 text-[11.5px] text-[var(--pd-ink-2)] hover:text-[var(--pd-ink)] transition-colors"
         >
-          {researching ? <span>{t("Studying")} {researching} · </span> : null}
+          {researching ? <span className="pd-whisper-studying">{t("Studying")} {researching} · </span> : null}
           {t("Discussion")} {unread>0?<b className="pd-disc-count">{unread}</b>:"↗"}
         </button>
         {busy && (!!input.trim() || !!materials.files.length) && <button type="submit" className="text-xs shrink-0">排队</button>}

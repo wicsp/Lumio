@@ -95,7 +95,7 @@ function ApprovalSheetBody({
 
   return (
     <div className="pd-pane-content">
-      <div className="absolute top-3.5 right-4 z-10 flex items-center gap-1">
+      <div className="pd-paper-actions">
         <button
           type="button"
           onClick={() => setFlipped(v => !v)}
@@ -243,7 +243,7 @@ function JobSheetBody({
 
   return (
     <div className="pd-pane-content">
-      <div className="absolute top-3.5 right-4 z-10 flex items-center gap-1">
+      <div className="pd-paper-actions">
         {isLive && (
           <button
             type="button"
