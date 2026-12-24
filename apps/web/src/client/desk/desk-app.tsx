@@ -3,8 +3,8 @@ import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import {Discussion} from "./discussion.tsx";
 import {pendingReplies,pendingSpeech,speechKey,discussionWidth,type DiscussionView,type LiveAnswer,type ReplyChoice} from "./discussion-model.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { TopicCard, TopicDialog } from "./topic-panel.tsx";
-import type { DeskState, DeskTopic, TopicAction, Notice, ResourceRef } from "@lumio/schema";
+import { ArchivedTopics, TopicCard, TopicDialog } from "./topic-panel.tsx";
+import type { DeskState, DeskTopic, TopicCommand, Notice, ResourceRef } from "@lumio/schema";
 import { Settings } from "lucide-react";
 import type { Session } from "../api.ts";
 import { newRequestId } from "../commands.ts";
@@ -156,7 +156,7 @@ export function PaperDeskApp({
       skipNextHubSaveRef.current = true;
       setTopics(remote.topics ?? []);
       setDeskPapers(remote.desks);
-      const open = new Set(remote.topics?.map(t => t.id));
+      const open = new Set(remote.topics?.filter(topic => !topic.archived).map(t => t.id));
       setActiveDeskId(old => old.startsWith("desk_") && !open.has(old) ? "free" : old);
       setRightSheets(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !id.startsWith("desk_") || open.has(id))));
     }
@@ -221,7 +221,7 @@ export function PaperDeskApp({
 
   // Old projects remain accessible without populating the desk switcher.
   const desks: DeskModel[] = useMemo(() => {
-    const list: DeskModel[] = topics.map(topic => ({
+    const list: DeskModel[] = topics.filter(topic => !topic.archived).map(topic => ({
       id:topic.id, topic, name:topic.title, primaryDocs:deskPapers[topic.id] ?? [],
     }));
     for (const project of projects) {
@@ -283,8 +283,8 @@ export function PaperDeskApp({
     };
   }, [hubKey, activeDesk.id, deskPapers, session, receive]);
 
-  async function changeTopic(action: TopicAction) {
-    if (dirty.size && (action.op === "open" || action.op === "close" || action.op === "home"))
+  async function changeTopic(action: TopicCommand["action"]) {
+    if (dirty.size && (action.op === "open" || action.op === "close" || action.op === "archive" || action.op === "home"))
       throw Error("请先保存正在编辑的内容");
     await pendingLayout.current?.();
     await saving.current;
@@ -292,7 +292,7 @@ export function PaperDeskApp({
       const state = await session.client.topicCommand({
         request_id: newRequestId("topic"), expected_revision:hubRevisionRef.current, action,
       });
-      receive(state, action.op === "open" || action.op === "close");
+      receive(state, action.op === "open" || action.op === "close" || action.op === "archive");
       if (action.op === "home") {
         setActivePrimaryByDesk(prev => ({ ...prev, [action.id]: paperKey({kind:"note",id:action.home}) }));
         setRightSheets(prev => ({ ...prev, [action.id]: undefined }));
@@ -810,8 +810,9 @@ export function PaperDeskApp({
                                 <p className="my-3">直接阅读，或围绕一个问题打开主题。</p>
                                 <button className="pd-hud-pill" onClick={()=>setTopicDialog(true)}>＋ 新建主题</button>
                                 <button className="pd-hud-pill" onClick={()=>setCmdOpen(true)}>拿上桌</button>
-                                {topics.length>0 && <h2 className="mt-6 mb-2">打开的主题</h2>}
-                                {topics.map(t=><button key={t.id} className="pd-sum-item" onClick={()=>setActiveDeskId(t.id)}>{t.title}</button>)}
+                                {topics.some(t => !t.archived) && <h2 className="mt-6 mb-2">打开的主题</h2>}
+                                {topics.filter(t => !t.archived).map(t=><button key={t.id} className="pd-sum-item" onClick={()=>setActiveDeskId(t.id)}>{t.title}</button>)}
+                                <ArchivedTopics topics={topics} change={changeTopic} />
                               </div>
                             ) : <SummarySheet
                               desk={desk}

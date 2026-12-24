@@ -103,6 +103,7 @@ export interface AssistantContext {
   skillMode?: SkillMode;
   contextWindow?: number;
   workbench?: AssistantWorkbenchContext;
+  archivedTurns?(owner: string): ReadonlySet<string>;
   piToolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope): readonly AssistantTool[];
   toolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope, previousReply: (offset?:number) => Promise<string | undefined>): readonly AssistantTool[];
   glance?: {
@@ -484,11 +485,12 @@ export class AssistantService {
       const profile = target?.profile ?? request.profile ?? conversation.profile ?? this.context.defaultProfile?.(owner);
       selected = profile && !nativeSession ? this.context.resolveModel?.(profile, owner) : undefined;
       model = selected?.model ?? model;
-      const records = this.store.messages(state.conversation);
+      const archived = this.context.archivedTurns?.(owner);
+      const records = this.store.messages(state.conversation).filter(m => !m.turn || !archived?.has(m.turn));
       const scope: AssistantWorkbenchScope = { owner, conversation: conversation.id, turn: state.id };
       const agent = this.toolActor?.id;
       const resources = workbench && agent ? new WorkbenchResources(workbench, agent, signal, scope) : undefined;
-      const turns = resources ? this.store.turns(conversation.id) : [];
+      const turns = resources ? this.store.turns(conversation.id).filter(t => !archived?.has(t.id)) : [];
       const history = resources ? this.anchoredHistory(conversation.id, records, turns) : [];
       // Keep automatic continuity on the same desk. Explicit recall can still
       // search all authorized exchanges, including work from a closed desk.

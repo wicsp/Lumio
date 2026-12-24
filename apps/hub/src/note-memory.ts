@@ -113,12 +113,13 @@ export class NoteMemory {
   private async allowed(owner: string, identity: Identity, ids: string[]) {
     const conversation = this.modules.assistantMain.mainConversation(owner);
     if (!conversation) return false;
+    const archived = this.modules.deskStore.archivedTurns(owner);
     for (const id of new Set(ids)) {
       const ref = await this.modules.resources.resolve(id, identity, { conversation: { owner, conversation } });
       if (ref.status !== "visible") return false;
       if (id.startsWith("amsg_")) {
         const input = publicInput(this.modules, owner, id);
-        if (!input || input.message.conversation !== conversation) return false;
+        if (!input || input.message.conversation !== conversation || archived.has(input.turn.id)) return false;
         for (const subject of input.ids)
           if (
             (await this.modules.resources.resolve(subject, identity, { conversation: { owner, conversation } }))
@@ -218,7 +219,7 @@ export class NoteMemory {
     const input = publicInput(this.modules, owner, message);
     if (
       !input ||
-      input.draft ||
+      input.draft || this.modules.deskStore.archivedTurns(owner).has(input.turn.id) ||
       containsSensitiveText(input.message.content) ||
       (!job && input.turn.status !== "done") ||
       !this.modules.assistantMain.isMain(owner, input.message.conversation)
@@ -502,7 +503,11 @@ export class NoteMemory {
       "SELECT seq FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND event=message ORDER BY seq DESC LIMIT 1"
     ).get(this.root,owner,scope)?.seq ?? 0;
     const decision = head();
-    const currentDecision = () => head() === decision && !active();
+    // A later correction may belong to a different desk sharing this page.
+    // Discard an uncommitted plan if the archive changed during generation.
+    const archiveState = () => JSON.stringify(this.modules.deskStore.archivedDesks(owner));
+    const archives = archiveState();
+    const currentDecision = () => head() === decision && !active() && archives === archiveState();
     // A prepared group is recovered through its version journal. An unpublished
     // plan is disposable and must be rebuilt after another decision.
     const reset = () => this.db.transaction(()=>{
@@ -511,7 +516,7 @@ export class NoteMemory {
     })();
     const saved = job.plan ? JSON.parse(job.plan) : undefined;
     const partial = saved?.group && this.modules.revisions!.journal.maintenanceGroup(owner,saved.group).length;
-    if(saved && !partial && saved.decision!==decision){reset();return;}
+    if (saved && !partial && (saved.decision!==decision || archives !== (saved.archives ?? "[]"))) return reset();
     // Only already journalled work from the retired idle reviewer can resume.
     if (!partial && watermark.startsWith("review:")) return done("superseded");
     const ids: string[] = [];
@@ -710,7 +715,7 @@ export class NoteMemory {
           model: selected.settings.model,
         };
       }
-      if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify({...draft,decision}), ...key).changes)
+      if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify({...draft,decision,archives}), ...key).changes)
         return;
     }
     if(!partial && !currentDecision()){reset();return;}

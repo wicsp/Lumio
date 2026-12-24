@@ -29,6 +29,9 @@ export class DeskStore {
       CREATE TABLE IF NOT EXISTS open_topics (
         owner TEXT PRIMARY KEY REFERENCES actors(id), state TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS archived_desks (
+        owner TEXT NOT NULL REFERENCES actors(id), desk TEXT NOT NULL, PRIMARY KEY(owner,desk)
+      );
       CREATE TABLE IF NOT EXISTS topic_receipts (
         owner TEXT REFERENCES actors(id), request TEXT, digest TEXT, desk TEXT, PRIMARY KEY(owner,request)
       );
@@ -84,12 +87,37 @@ export class DeskStore {
     return { desks: {}, revision: 0 };
   }
 
+  archivedDesks(owner: string) {
+    return this.db.query<{ desk: string }, [string]>(
+      "SELECT desk FROM archived_desks WHERE owner=? ORDER BY desk"
+    ).all(owner).map(row => row.desk);
+  }
+
+  // Match the last successful topic opening in discussion(). Group calls
+  // once, avoiding a full scan per turn. Shared pages are never archive keys.
+  archivedTurns(owner: string) {
+    if (!this.archivedDesks(owner).length) return new Set<string>();
+    const rows = this.db.query<{ turn: string }, [string]>(`
+      WITH opened AS (
+        SELECT turn, max(rowid), json_extract(record,'$.result.id') AS desk
+        FROM assistant_calls WHERE status='succeeded' AND json_extract(record,'$.name')='topic__manage'
+          AND json_extract(record,'$.args.op')='open' GROUP BY turn
+      )
+      SELECT r.turn FROM assistant_requests r LEFT JOIN opened o ON o.turn=r.turn
+        JOIN archived_desks a ON a.owner=r.owner
+          AND a.desk=coalesce(o.desk, CASE WHEN json_valid(r.input) THEN json_extract(r.input,'$.focus.scene.desk') END)
+      WHERE r.owner=?`).all(owner);
+    return new Set(rows.map(row => row.turn));
+  }
+
   get(owner: string, topics = true): DeskState {
     const old = this.legacy(owner);
     if (!topics) return old;
     const row = this.db.query<{ state: string }, [string]>("SELECT state FROM open_topics WHERE owner=?").get(owner);
     if (!row) return old;
     const active = DeskState.parse(JSON.parse(row.state));
+    const archived = new Set(this.archivedDesks(owner));
+    for (const topic of active.topics ?? []) if (archived.has(topic.id)) topic.archived = true;
     return {
       ...old,
       topics: active.topics,
@@ -113,7 +141,7 @@ export class DeskStore {
     if (topics.length) {
       this.db
         .query("INSERT OR REPLACE INTO open_topics VALUES (?,?)")
-        .run(owner, JSON.stringify({ topics, desks: current, active_desk: onTopic ? active : undefined }));
+        .run(owner, JSON.stringify({ topics: topics.map(({ archived, ...topic }) => topic), desks: current, active_desk: onTopic ? active : undefined }));
     } else this.db.query("DELETE FROM open_topics WHERE owner=?").run(owner);
     return this.get(owner);
   }
@@ -133,12 +161,13 @@ export class DeskStore {
         if (
           (valid.expected_revision !== undefined && valid.expected_revision !== current.revision) ||
           (withTopics && valid.expected_revision === undefined) ||
-          invalid(valid.active_desk ?? "") ||
+          invalid(valid.active_desk ?? "") || current.topics?.some(t => t.archived && t.id === valid.active_desk) ||
           Object.keys(valid.desks).some(invalid)
         )
           return { state: this.get(owner, withTopics), conflict: true };
         const desks = { ...valid.desks };
         for (const id of ids) if (!desks[id]) desks[id] = current.desks[id] ?? [];
+        for (const t of current.topics ?? []) if (t.archived) desks[t.id] = current.desks[t.id] ?? [];
         const active_desk = !withTopics && ids.has(current.active_desk ?? "") ? current.active_desk : valid.active_desk;
         this.persist(owner, { ...current, desks, active_desk }, now);
         return { state: this.get(owner, withTopics) };
@@ -181,7 +210,16 @@ export class DeskStore {
         } else {
           const topic = topics.find((t) => t.id === id);
           if (!topic) throw conflict();
-          if (action.op === "close") {
+          if (topic.archived && action.op !== "archive") throw conflict();
+          if (action.op === "archive") {
+            if (action.archived) {
+              this.db.query("INSERT OR IGNORE INTO archived_desks VALUES(?,?)").run(owner, id);
+              if (state.active_desk === id) state.active_desk = "free";
+            } else {
+              this.db.query("DELETE FROM archived_desks WHERE owner=? AND desk=?").run(owner, id);
+              state.active_desk = id;
+            }
+          } else if (action.op === "close") {
             state.topics = topics.filter((t) => t.id !== id);
             delete state.desks[id];
             if (state.active_desk === id) state.active_desk = "free";
@@ -218,7 +256,7 @@ export class DeskStore {
   ): { state: DeskState; placed: boolean; full: boolean } {
     const current = this.get(owner);
     const targetDesk = deskId || current.active_desk || "free";
-    if (targetDesk.startsWith("desk_") && !current.topics?.some((t) => t.id === targetDesk)) throw conflict();
+    if (targetDesk.startsWith("desk_") && !current.topics?.some((t) => t.id === targetDesk && !t.archived)) throw conflict();
     const list = [...(current.desks[targetDesk] ?? [])];
     const key = `${paper.kind}:${paper.id}`;
     if (list.some((item) => `${item.kind}:${item.id}` === key)) {

@@ -18,6 +18,7 @@ import { manifestName } from "./typst-publications.ts";
 import { text } from "./messages.ts";
 
 type Services = {
+  deskStore: import("./desk-store.ts").DeskStore;
   publications: import("./typst-publications.ts").TypstPublications;
   signal: AbortSignal;
   assistantStore: import("@lumio/storage").SqliteAssistantStore;
@@ -223,6 +224,10 @@ export class AssistantDelivery {
       if (!this.m.signal.aborted) this.later(event, 60000);
       return;
     }
+    if (this.m.deskStore.archivedTurns(event.owner).has(event.turn)) {
+      content = reportedBy = undefined;
+      outcome = "archived";
+    }
     this.db.transaction(() => {
       const changed = this.db
         .query(
@@ -240,7 +245,7 @@ export class AssistantDelivery {
     const message = store.userMessage(event.conversation, turn);
     if (!message) return;
     const input = publicInput(this.m, event.owner, message.id);
-    if (!input || input.turn.status !== "done") return;
+    if (!input || input.turn.status !== "done" || this.m.deskStore.archivedTurns(event.owner).has(turn)) return;
     const identity = { actor: this.store.assistantActor(), label: "assistant-tools" };
     for (const id of input.ids) {
       if ((await this.m.resources.resolve(id, identity, { conversation: event })).status !== "visible") return;
@@ -325,6 +330,7 @@ export class AssistantDelivery {
     const work = event.kind === "work";
     const fallback = () => this.commit(event, work ? this.fallback(job) : undefined, "withheld");
     if (!m.assistantMain.isMain(owner, conversation)) return fallback();
+    if (m.deskStore.archivedTurns(owner).has(turn)) return this.commit(event, undefined, "archived");
     // Complete the verified handoff independently of model availability, even
     // when another question or a foreground model switch has overtaken this job.
     if (work && job.status === "done" && m.publications.state(owner,event.job)) {

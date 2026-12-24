@@ -2,7 +2,7 @@ import { TopicFilesPanel } from "./topic-files-panel.tsx";
 import { useResource } from "./resources.ts";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef } from "react";
-import type { DeskTopic, Job, TopicAction, WorkProject, WorkTask } from "@lumio/schema";
+import type { DeskTopic, Job, TopicCommand, WorkProject, WorkTask } from "@lumio/schema";
 import { errorText, type Session } from "../api.ts";
 import { taskCreateCommand } from "../commands.ts";
 import { ago } from "../format.ts";
@@ -10,9 +10,32 @@ import { runningTopicTasks } from "../execution-groups.ts";
 import { t } from "../i18n.ts";
 import type { PaperRef } from "./state.ts";
 
-type Change = (action: TopicAction) => Promise<void>;
+type Change = (action: TopicCommand["action"]) => Promise<void>;
 const link = "text-[12px] text-[var(--pd-accent)] hover:underline disabled:opacity-50";
 const field = "w-full rounded-lg bg-transparent border border-[var(--pd-edge-strong)] px-3 py-2 text-[13px]";
+
+export function ArchivedTopics({ topics, change }: { topics: DeskTopic[]; change: Change }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const archived = topics.filter(topic => topic.archived);
+  if (!archived.length) return null;
+  return (
+    <details className="mt-6">
+      <summary className="cursor-pointer">{t("Archived topics")} · {archived.length}</summary>
+      {archived.map(topic => (
+        <button key={topic.id} className="pd-sum-item" disabled={busy} onClick={() => {
+          setBusy(true);
+          setError("");
+          void change({ op: "archive", id: topic.id, archived: false })
+            .catch(err => setError(errorText(err))).finally(() => setBusy(false));
+        }}>
+          {t("Restore topic")} · {topic.title}
+        </button>
+      ))}
+      {error && <p role="alert">{error}</p>}
+    </details>
+  );
+}
 
 export function TopicDialog({
   session,
@@ -446,6 +469,13 @@ export function TopicCard({
         </form>
       </details>
       <TopicFilesPanel key={topic.id + "/" + topic.home + "/" + conversation} conversation={conversation} topic={topic} papers={papers} tasks={tasks} client={session.client} refresh={refresh} />
+      <details className="mt-6 text-[var(--pd-ink-3)]">
+        <summary className="cursor-pointer">{t("Archive this topic")}</summary>
+        <p>{t("Exclude this discussion from recall and automatic notes. Keep messages, shared notes and running tasks. Restore from the free desk.")}</p>
+        <button disabled={busy} className={link} onClick={() => void run(() => change({ op: "archive", id: topic.id, archived: true }))}>
+          {t("Confirm archive")}
+        </button>
+      </details>
       <details className="mt-6 text-[var(--pd-ink-3)]">
         <summary className="cursor-pointer">关闭主题</summary>
         <p>只移除本桌布局与临时关注。任务会继续运行。</p>
