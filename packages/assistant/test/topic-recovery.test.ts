@@ -492,3 +492,27 @@ test("a day index is only appended on demand", async () => {
   expect(data(inputs.at(-2)!).recall).toBeUndefined();
   expect(JSON.parse(inputs.at(-1)!.messages.at(-1)!.content).entries).toMatchObject([{question:"synthetic item"}]);
 });
+
+test("context trims unchanged focus and delivers a new job once, retaining explicit recall beyond the window", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = scenario({async complete(input) {
+    inputs.push(input);
+    if (input.messages.at(-1)?.content === "lookup") return call("history__recall", {query:"ORIGINAL_FIXTURE"});
+    return reply("ok");
+  }});
+  await f.chat("ORIGINAL_FIXTURE");
+  const created = new Date(f.context.now().getTime() + 500).toISOString();
+  const job = "job_00000000000000000000000001";
+  f.context.utterances = () => [{id:job, job, request_id:"synthetic-topic-1", created, content:"NEW_FIXTURE"}];
+  f.context.workReplies = () => [{job, task:task.id, request_id:"synthetic-topic-1", round:1,
+    title:"fixture", status:"done", finished:created, summary:"DUPLICATE_FIXTURE"}];
+  await f.chat("second");
+  expect(data(inputs.at(-1)!).focus_observation.previous).toBeUndefined();
+  expect(data(inputs.at(-1)!).recent_lumio_followups[0].content).toBe("NEW_FIXTURE");
+  expect(JSON.stringify(inputs.at(-1))).not.toContain("DUPLICATE_FIXTURE");
+  for (let i=0; i<34; i++) await f.chat("later " + i);
+  expect(JSON.stringify(inputs.at(-1))).not.toContain("NEW_FIXTURE");
+  expect(JSON.stringify(inputs.at(-1))).not.toContain("ORIGINAL_FIXTURE");
+  await f.chat("lookup");
+  expect(JSON.stringify(inputs.at(-1))).toContain("ORIGINAL_FIXTURE");
+});

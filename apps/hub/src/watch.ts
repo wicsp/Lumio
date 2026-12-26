@@ -141,7 +141,7 @@ export async function startVaultWatch(config: { vault: string; stateDir: string;
   }
   try {
     await syncVault(config.vault, { ...options.syncOptions, text: msg, onResult: result });
-    await updateIndex(config.vault, { stateDir: config.stateDir });
+    await updateIndex(config.vault, { stateDir: config.stateDir }, true);
     lastFullSync = new Date(clock.now()).toISOString();
     watcher = (options.watch ?? watch)(config.vault, { recursive: true }, (_event, name) => {
       if (name !== null && name !== undefined) notify(name.toString());

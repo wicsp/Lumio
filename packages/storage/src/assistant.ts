@@ -50,6 +50,7 @@ export class SqliteAssistantStore implements AssistantStore {
         tool TEXT NOT NULL REFERENCES assistant_calls(id) ON DELETE CASCADE, client TEXT NOT NULL, outcome TEXT NOT NULL,
         PRIMARY KEY(tool,client,outcome)
       );
+      CREATE INDEX IF NOT EXISTS assistant_calls_turn ON assistant_calls(turn);
       CREATE TABLE IF NOT EXISTS assistant_messages(id TEXT PRIMARY KEY,conversation TEXT NOT NULL REFERENCES assistant_conversations(id),
         turn TEXT REFERENCES assistant_turns(id),record TEXT NOT NULL CHECK(json_valid(record)));
       CREATE INDEX IF NOT EXISTS assistant_messages_conversation ON assistant_messages(conversation);
@@ -182,7 +183,27 @@ export class SqliteAssistantStore implements AssistantStore {
     const row = this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_messages WHERE id=?").get(id);
     return row ? AssistantMessage.parse(JSON.parse(row.record)) : undefined;
   }
-  messages(conversation: string): AssistantMessage[] {
+  hasRunningTurn(conversation: string): boolean {
+    return !!this.db.query("SELECT 1 FROM assistant_turns WHERE conversation=? AND status='running' LIMIT 1").get(conversation);
+  }
+  recentChat(conversation: string, before: string, archived: readonly string[], limit: number) {
+    // Read the small routing fields before loading any messages or tool bodies.
+    return this.db.query<{record:string; desk:string|null},[string,string,string,number]>(`
+      SELECT t.record,coalesce(
+        (SELECT json_extract(c.record,'$.result.id') FROM assistant_calls c
+         WHERE c.turn=t.id AND c.status='succeeded' AND json_extract(c.record,'$.name')='topic__manage'
+           AND json_extract(c.record,'$.args.op')='open' ORDER BY c.rowid DESC LIMIT 1),
+        (SELECT CASE WHEN json_valid(r.input) THEN json_extract(r.input,'$.focus.scene.desk') END
+         FROM assistant_requests r WHERE r.turn=t.id)
+      ) AS desk FROM assistant_turns t WHERE t.conversation=? AND t.rowid < (SELECT rowid FROM assistant_turns WHERE id=?)
+        AND t.id NOT IN (SELECT value FROM json_each(?)) ORDER BY t.rowid DESC LIMIT ?
+    `).all(conversation,before,JSON.stringify(archived),limit).reverse()
+      .map(row => ({turn: AssistantTurn.parse(JSON.parse(row.record)), desk: row.desk ?? undefined}));
+  }
+  messages(conversation: string, turns?: readonly string[]): AssistantMessage[] {
+    if (turns) return this.db.query<{record:string},[string,string]>(`
+      SELECT record FROM assistant_messages WHERE conversation=? AND turn IN (SELECT value FROM json_each(?)) ORDER BY rowid
+    `).all(conversation,JSON.stringify(turns)).map(row => AssistantMessage.parse(JSON.parse(row.record)));
     return this.db.query<{ record: string }, [string]>("SELECT record FROM assistant_messages WHERE conversation=? ORDER BY rowid").all(conversation).map((row) => AssistantMessage.parse(JSON.parse(row.record)));
   }
   /** Owner-authenticated timeline. Never project model requests, tool bodies or private selections. */
@@ -263,13 +284,14 @@ export class SqliteAssistantStore implements AssistantStore {
     ).get(conversation,turn);
     return row ? AssistantMessage.parse(JSON.parse(row.record)) : undefined;
   }
-  messageAnchors(conversation: string): ReadonlyMap<string, readonly ResourceRef[]> {
+  messageAnchors(conversation: string, turns?: readonly string[]): ReadonlyMap<string, readonly ResourceRef[]> {
     const result = new Map<string, ResourceRef[]>();
-    const rows = this.db.query<{ message: string; resource: string }, [string]>(`
+    const rows = this.db.query<{ message: string; resource: string }, [string, string|null]>(`
       SELECT anchor.message,anchor.resource FROM assistant_messages AS message
       JOIN assistant_message_anchors AS anchor ON anchor.message=message.id
-      WHERE message.conversation=? ORDER BY message.rowid,anchor.position
-    `).all(conversation);
+      WHERE message.conversation=?1 AND (?2 IS NULL OR message.turn IN (SELECT value FROM json_each(?2)))
+      ORDER BY message.rowid,anchor.position
+    `).all(conversation,turns ? JSON.stringify(turns) : null);
     for (const row of rows) {
       const refs = result.get(row.message) ?? [];
       refs.push(ResourceRef.parse(JSON.parse(row.resource)));

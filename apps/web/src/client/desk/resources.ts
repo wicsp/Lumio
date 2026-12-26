@@ -1,4 +1,11 @@
+import type { LiveSource } from "../live-data.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
+
+// Undefined means an explicit desk sync, including externally edited files.
+// Scoped background updates never reload the reading surface.
+export function refreshTargets(sources?: readonly LiveSource[]) {
+  return { notes: !sources, work: !sources || sources.some(s => s === "tasks" || s === "attention" || s === "execution" || s === "jobAttention") };
+}
 
 export interface Resource<T> {
   data?: T;

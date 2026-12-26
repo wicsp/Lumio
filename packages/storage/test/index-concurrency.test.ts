@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "@lumio/knowledge";
-import { readIndex, withIndex } from "../src/knowledge/index/store.ts";
-import { searchNotes } from "../src/index.ts";
+import { readIndex, withIndex, withIndexReads } from "../src/knowledge/index/store.ts";
+import { searchNotes, showNote, noteLinks } from "../src/index.ts";
 
 // Hub 与本地 CLI 是两个进程，可能同时更新同一个 index.sqlite（P1-2 review）。
 const fixture = fileURLToPath(new URL("../../../fixtures/query-vault", import.meta.url));
@@ -104,4 +104,22 @@ test("short reads reopen the derived index, preserve existing tables and never r
   await expect(withIndex(vault, { stateDir, parse() { parses++; throw short(); } }, () => 0))
     .rejects.toMatchObject({ code: "INDEX_FAILED" });
   expect(parses).toBe(3);
+});
+
+test("one preparation shares freshness, separates visibility and closes before writes", async () => {
+  const ref = "research/ideas/Main.md";
+  await withIndexReads(async finish => {
+    const [first, second] = await Promise.all([showNote(vault, ref, {stateDir}), noteLinks(vault, ref, {stateDir})]);
+    expect(second.note.id).toBe(first.note.id);
+    await expect(showNote(vault, "Private", { stateDir })).rejects.toMatchObject({code:"NOTE_NOT_FOUND"});
+    expect((await showNote(vault, "Private", {stateDir,includePrivate:true})).note.type).toBe("asset");
+    expect(finish()).toEqual({refreshes:1, reads:4});
+    await writeFile(join(vault, ref), "# after tool write");
+    expect((await showNote(vault, ref, {stateDir})).body).toContain("after tool write");
+  });
+  await writeFile(join(vault, ref), "# after external edit");
+  await withIndexReads(async finish => {
+    expect((await showNote(vault, ref, {stateDir})).body).toContain("external edit");
+    expect(finish().refreshes).toBe(1);
+  });
 });

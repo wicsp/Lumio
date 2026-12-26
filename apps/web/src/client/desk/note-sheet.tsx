@@ -88,7 +88,7 @@ export function NoteSheet({
     editable && !!client.sharedReading,
   );
   const doc = useResource(editable ? `pd:doc:${noteId}` : undefined, revision, () => client.knowledgeDocument(noteId!), editable);
-  const imageHosting = useResource(editable ? "pd:img-origins" : undefined, revision, () => client.imageHostingSettings(), editable);
+  const imageHosting = useResource(editable ? "pd:img-origins" : undefined, 0, () => client.imageHostingSettings(), editable);
   const annotationsRes = useResource(
     noteId && !warm && !isReference ? `pd:ann:${noteId}` : undefined,
     revision,

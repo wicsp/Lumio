@@ -106,7 +106,7 @@ export function WhisperBar({
   onClearCue(): void;
   onConversationReady(id: string): void;
   onLiveChange(live?: LiveAnswer): void;
-  onChatUpdated(): void;
+  onChatUpdated(notesChanged?: boolean): void;
   onExpandChat(at?: string): void;
   openDocument(id: string): void;
   onPullRef(paper: PaperRef, sourceTitle: string): void;
@@ -442,6 +442,7 @@ export function WhisperBar({
     onLiveChange({ input: record, text: "" });
     let acc = "";
     let terminal = false;
+    let notesChanged = false;
     let succeeded = false;
     let resumable = false;
     let topicChanged = false;
@@ -482,6 +483,7 @@ export function WhisperBar({
             preview(hint + last.content);
           } else if (!dismissed.current && !showing.current && origin.current === currentLocation.current) onClearCue();
         } else if (ev.type === "tool" && ev.tool.status === "succeeded" && !ev.tool.private_read) {
+          if (ev.tool.change?.capability.startsWith("knowledge.") || ev.tool.name === "writing__save") notesChanged = true;
           if (ev.tool.name === "web__search" || ev.tool.name === "knowledge__note__search") searched = true;
           if (ev.tool.name === "knowledge__original__show" && KnowledgeOriginal.safeParse(ev.tool.result).data?.body.trim())
             original = true;
@@ -579,7 +581,7 @@ export function WhisperBar({
       setBusy(false);
       streamRef.current = null;
       if (topicChanged) onTopicUpdated(currentLocation.current === sourceLocation && document.visibilityState === "visible");
-      onChatUpdated();
+      onChatUpdated(notesChanged);
     }
   }
 

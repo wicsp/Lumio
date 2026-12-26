@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pollingRead } from "../../src/client/desk/resources.ts";
+import { pollingRead, refreshTargets } from "../../src/client/desk/resources.ts";
 
 test("slow reads deliver before one coalesced refresh, even if several ticks elapsed", async () => {
   const values: number[] = [];
@@ -46,4 +46,10 @@ test("a failed read still services the queued revision", async () => {
   void poll.refresh();
   await first;
   expect(values).toEqual(["Error: offline", 2]);
+});
+
+test("only desk sync invalidates notes, independent from inbox and job refresh", () => {
+  expect(refreshTargets(["tasks","notices"])).toEqual({notes:false,work:true});
+  expect(refreshTargets(["notices"])).toEqual({notes:false,work:false});
+  expect(refreshTargets()).toEqual({notes:true,work:true});
 });

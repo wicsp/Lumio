@@ -262,3 +262,21 @@ test("context append chains preserve complete requests, isolate rewrites and rec
     expect([...contextSnapshots(db,turn)].find(s=>s.step===4)?.request).toBeUndefined();
   } finally { db.close(); }
 });
+
+test("recent chat bounds the chronological window after archive filtering and scopes messages and anchors", async () => {
+  const db = new Database(":memory:");
+  try {
+    const {service,store} = fixture(db, { async complete() {return { content:"ok", tool_calls:[] };} });
+    const chat = (conversation?:string) => service.chat({conversation, message:"synthetic",
+      request_id:crypto.randomUUID()}, owner);
+    const first = await chat(), id = first.conversation.id;
+    const second = await chat(id), third = await chat(id), fourth = await chat(id);
+    const ids = store.recentChat(id, fourth.turn.id, [third.turn.id], 1).map(r => r.turn.id);
+    expect(ids).toEqual([second.turn.id]);
+    for (const result of [first, second]) store.putMessageAnchors(result.messages[0]!.id,
+      [{module:"knowledge",id:"idea_00000000000000000000000001"}]);
+    expect(store.messages(id, ids)).toEqual(second.messages);
+    expect([...store.messageAnchors(id, ids).keys()]).toEqual([second.messages[0]!.id]);
+    expect(store.messages(id, [])).toHaveLength(0);
+  } finally { db.close(); }
+});

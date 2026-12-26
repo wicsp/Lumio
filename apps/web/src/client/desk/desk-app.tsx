@@ -1,6 +1,6 @@
 import { prefersReducedMotion, useDeskGlide } from "./desk-glide.ts";
 import { useInputHistory } from "./input-progress.tsx";
-import { useResource } from "./resources.ts";
+import { refreshTargets, useResource } from "./resources.ts";
 import { CurrentDesk, deskColor } from "./current-desk.tsx";
 import { Discussion } from "./discussion.tsx";
 import {
@@ -129,7 +129,7 @@ export function PaperDeskApp({
   const theme = useSyncExternalStore(cb => onTheme(() => cb()), resolvedTheme, () => "light" as const);
   const live = useMemo(() => new LiveData(session.client, session.hub), [session]);
   const [snapshot, setSnapshot] = useState<LiveSnapshot>();
-  const [recentNotes, setRecentNotes] = useState<PaperRef[]>([]);
+  const [noteRevision, setNoteRevision] = useState(0);
   const [revision, setRevision] = useState(0);
   const projectList = useResource("pd:projects", revision, async () => {
     const list = await session.client.workProjects();
@@ -277,10 +277,13 @@ export function PaperDeskApp({
     (sources?: readonly LiveSource[]) => {
       if (sources) live.invalidate(sources);
       const readSnap = live.read(sources ? 0 : 1500);
-      setRevision(v => v + 1);
+      const targets = refreshTargets(sources);
+      if (targets.work) setRevision(v => v + 1);
       void readSnap.snapshot.then(value => {
         if (!session.signal.aborted && live.isCurrent(readSnap)) setSnapshot(value);
       });
+      if (!targets.notes) return;
+      setNoteRevision(v => v + 1);
       void session.client
         .deskState()
         .then(remote => {
@@ -313,14 +316,6 @@ export function PaperDeskApp({
         .catch(() => {
           hubHydratedRef.current = true;
         });
-      void session.client
-        .search("", { limit: 4 })
-        .then(res => {
-          if (!session.signal.aborted) {
-            setRecentNotes(res.hits.map(h => ({ kind: "note", id: h.note.id ?? h.note.path, title: h.note.title })));
-          }
-        })
-        .catch(() => {});
     },
     [live, session, receive],
   );
@@ -346,6 +341,14 @@ export function PaperDeskApp({
   useEffect(() => {
     document.title = t("{0} · Lumio", t("Paper desk"));
   }, []);
+
+  // Only the unconfigured free desk needs a fallback list. Chat and task
+  // polls must not invalidate search, current documents or reference panes.
+  const fallback = useResource("pd:free-fallback", 0,
+    () => session.client.search("", { limit: 4 }),
+    !deskPapers.free && (!activeDeskId || activeDeskId === "free"));
+  const recentNotes = useMemo<PaperRef[]>(() => (fallback.data?.hits ?? []).map(h =>
+    ({kind:"note", id:h.note.id ?? h.note.path, title:h.note.title})), [fallback.data]);
 
   // Old projects remain accessible without populating the desk switcher when topics are enabled.
   const desks: DeskModel[] = useMemo(() => {
@@ -482,7 +485,7 @@ export function PaperDeskApp({
   );
   const briefRes = useResource(
     `pd:brief:${activeDesk.id}`,
-    `${revision}:${briefReload}:${briefDeps}`,
+    `${briefReload}:${briefDeps}`,
     () => session.client.deskBrief(activeDesk.id),
     true,
   );
@@ -1423,7 +1426,7 @@ export function PaperDeskApp({
             }
           }}
           session={session}
-          revision={revision}
+          revision={payload.kind === "ref" ? noteRevision : revision}
           onPullRef={(paper, src) =>
             openRightSheet(activeDesk.id, { kind: "ref", paper, sourceTitle: src }, { afterId: mat.afterId })
           }
@@ -1464,7 +1467,7 @@ export function PaperDeskApp({
           id={paper.id}
           warm={warm}
           session={session}
-          revision={revision}
+          revision={warm ? 0 : noteRevision}
           isFocused={isFocused}
           isVisible={isVisible}
           scrollKey={mat.key}
@@ -2115,7 +2118,8 @@ export function PaperDeskApp({
         onClearCue={() => setCue("")}
         onConversationReady={setConversationId}
         onLiveChange={setLiveChat}
-        onChatUpdated={() => {
+        onChatUpdated={notesChanged => {
+          if (notesChanged) setNoteRevision(v => v + 1);
           setChatVersion(v => v + 1);
           void feed.refresh();
           refresh(["tasks", "notices"]);

@@ -34,6 +34,7 @@ async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = f
   const ids = [id, id.slice(0, -1) + "7", id.slice(0, -2) + "78"];
   for (const note of ids.slice(1)) await writeFile(join(vault, "research/ideas", note + ".md"), raw.replace(id, note));
   const config = { ...readConfig({ HOME: root, LUMIO_VAULT: vault, LUMIO_STATE_DIR: join(root, "state") }), port: 0 };
+  const timings: string[] = [];
   const requests: AssistantModelRequest[] = [];
   let now = Date.parse("2026-12-15T12:00:00Z");
   let revoked = false;
@@ -47,7 +48,7 @@ async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = f
           : authorize(actor, args),
       now: () => new Date(now),
       assistantHome: join(root, "assistant"),
-      log() {},
+      log(line) { if (line.includes("context_prepared")) timings.push(line); },
       assistantModel: {
         async complete(request) {
           requests.push(request);
@@ -109,6 +110,7 @@ async function fixture(plan: (() => Promise<Calls>)[] = [], malformedSummary = f
     other,
     ids,
     requests,
+    timings,
     doc,
     edit,
     command,
@@ -793,6 +795,16 @@ test("a different desk sharing the same home does not inherit automatic recent m
     const later = await talk("thesis", "synthetic-second-9461");
     expect(later).toContain("synthetic-second-9461");
     expect(later).not.toContain("synthetic-first-6892");
+    expect(later).not.toContain("desk_brief");
+    expect(f.timings).toHaveLength(2);
+    expect(f.timings.join("")).not.toContain("synthetic-first");
+    for (const line of f.timings) {
+      const timing = JSON.parse(line);
+      expect(timing.index.refreshes).toBe(1);
+      expect(timing.index.reads).toBeGreaterThan(1);
+      expect(timing.stages_ms).toMatchObject({ history: expect.any(Number), focus: expect.any(Number),
+        desk: expect.any(Number), working_notes: expect.any(Number), snapshot: expect.any(Number) });
+    }
   } finally {
     await f.close();
   }

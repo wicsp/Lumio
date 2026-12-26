@@ -6,16 +6,19 @@ import type { Database } from "bun:sqlite";
 import { KnowledgeBodyCommand, AiNote, KnowledgeAiNoteUpdateArgs, KnowledgeAiNoteResult, RequestId, KnowledgeDocument, KnowledgeEditHistory, KnowledgeUpdateRequest, KnowledgeUpdateResult, KnowledgeRelatedRequest, KnowledgeRelatedResult, KnowledgeReferencesRequest, KnowledgeReferencesResult, type NoteDetail } from "@lumio/schema";
 import { CoreError } from "@lumio/foundation";
 import { editableMetadata, editKnowledgeDocument, parseFrontmatter, lexicalTerms, searchableText, rankRelated, referenceText, entityDirectory, aiNoteSources, type KnowledgeMetadataEdits } from "@lumio/knowledge";
-import { readIndex, withIndex, noteRef, type NoteRow, type IndexOptions } from "./index/store.ts";
+import { scopedRead, readIndex, withIndex, noteRef, type NoteRow, type IndexOptions } from "./index/store.ts";
 import { vaultFileAt } from "./vault.ts";
 import { writeFileAtomic } from "./write.ts";
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 function fail(code: string): never { throw new CoreError(code, { key: "write.file_changed_during_processing_run_again", args: [] }); }
 async function indexed(root: string, id: string, options: IndexOptions & {readOnly?:boolean}): Promise<NoteRow> {
-    return (options.readOnly ? readIndex : withIndex)(root, options, db => { const rows = db.query<NoteRow, [
-        string
-    ]>("SELECT * FROM notes WHERE id=?").all(id); if (rows.length !== 1)
-        fail("NOTE_NOT_EDITABLE"); return rows[0]!; });
+    const query = (db: import("bun:sqlite").Database) => {
+        const rows = db.query<NoteRow, [string]>("SELECT * FROM notes WHERE id=?").all(id);
+        if (rows.length !== 1) fail("NOTE_NOT_EDITABLE");
+        return rows[0]!;
+    };
+    if (options.readOnly) return readIndex(root, options, query);
+    return scopedRead(root, options, query) ?? withIndex(root, options, query);
 }
 async function bytesAt(root: string, path: string): Promise<Buffer> {
     const file = await vaultFileAt(root, path);

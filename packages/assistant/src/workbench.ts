@@ -55,7 +55,7 @@ export interface AssistantFragment extends AssistantFragmentSource {
 }
 
 export interface AssistantWorkbenchStore {
-  messageAnchors(conversation: string): ReadonlyMap<string, readonly ResourceRef[]>;
+  messageAnchors(conversation: string, turns?: readonly string[]): ReadonlyMap<string, readonly ResourceRef[]>;
   putMessageAnchors(message: string, anchors: readonly ResourceRef[]): void;
   replaceMessageAnchors?(message: string, anchors: readonly ResourceRef[]): void;
   enqueueFragment(source: AssistantFragmentSource, now: string): void;
@@ -332,7 +332,7 @@ export class WorkbenchResources {
     const prior = previous && (await this.resolve("", [], previous, true)).focus;
     return { source: "client_message_snapshot", live: false,
       change: !previousAt ? "first_observation" : sameWorkbenchFocus(prior, focus) && prior?.section === focus?.section ? "unchanged" : "changed",
-      previous: prior ? { focus: { section: prior.section, primary: prior.primary, right: prior.scene?.right } } : undefined };
+      previous: prior && (!sameWorkbenchFocus(prior, focus) || prior.section !== focus?.section) ? { focus: { section: prior.section, primary: prior.primary, right: prior.scene?.right } } : undefined };
   }
 
   async resolve(message: string, previous: readonly ResourceRef[], focus: FocusSnapshot | undefined, focusChanged: boolean): Promise<Resolution> {
@@ -444,7 +444,7 @@ export class WorkbenchResources {
         focus: resolution.focus && { ...resolution.focus,
           scene: resolution.focus.scene && { ...resolution.focus.scene, captured_at: undefined } },
         anchors: takeWithin(anchors, budgets.anchorBytes),
-        related: takeWithin([...new Map(related.map(value => [value.ref.id, value])).values()], budgets.relatedBytes),
+        related: takeWithin([...new Map(related.map(value => [value.ref.id, value])).values()].slice(0, 6), budgets.relatedBytes),
         summaries: summaries.map(({ firstMessage, lastMessage, summary }) => ({ firstMessage, lastMessage, summary })),
         notices: takeWithin(visibleNotices, budgets.noticeBytes),
       },
