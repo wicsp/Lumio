@@ -442,6 +442,33 @@ test("foreground coordinates independent research only on demand and can steer m
   } finally { await f.close(); }
 });
 
+test("foreground: a confirmed no-tool failure rebuilds on the next input without replay, an uncertain operation stays isolated", async () => {
+    const f = await fixture({ connectionAuth: true, codexVersion: "0.177.1" });
+    try {
+        const main = await f.client.assistantMain(crypto.randomUUID());
+        await f.client.nativeConnectionAction(f.connection.id, { request_id: crypto.randomUUID(), action: "login" });
+        await until(() => f.client.nativeConnection(f.connection.id), v => v.state === "ready");
+        const { revision } = await f.client.foreground();
+        const { session } = await f.client.setForeground({ request_id: crypto.randomUUID(), expected_revision: revision, profile: f.profile.id });
+        const chat = (message: string) => f.client.assistantChat({request_id:crypto.randomUUID(),conversation:main.conversation,message});
+        const before = await f.client.nativeSession(session!);
+        const result = await chat("MODEL_FAILURE");
+        expect(result.turn).toMatchObject({status:"failed",error:"native.model_failed"});
+        expect(await f.client.nativeSession(session!)).toMatchObject({quarantined:false,view:{state:"offline",stopped:true}});
+        expect(f.store.get(session!)?.thread).toBeUndefined();
+        expect((await chat("NEXT")).turn.status).toBe("done");
+        expect((await f.client.nativeSession(session!)).view.instance).not.toBe(before.view.instance);
+        const saved = JSON.parse(await readFile(join(f.local, "native", session!, "codex/fixture-state.json"), "utf8"));
+        expect(saved.calls).toBe(2);
+        expect((await chat("TOOL_MODEL_FAILURE")).turn.status).toBe("unknown");
+        expect((await f.client.nativeSession(session!)).quarantined).toBe(true);
+        const blocked = await chat("NEXT_WHILE_ISOLATED");
+        expect(blocked.turn.status).toBe("failed");
+        expect(blocked.turn.error).toMatch(/unknown|未知/);
+        expect(JSON.parse(await readFile(join(f.local,"native",session!,"codex/fixture-state.json"),"utf8")).calls).toBe(3);
+    } finally { await f.close(); }
+}, 25000);
+
 test("foreground: full Hub and Runtime channel delivers dynamic context twice and switches back without losing messages", async () => {
     const f = await fixture({ connectionAuth: true, codexVersion: "0.177.1" });
     try {
