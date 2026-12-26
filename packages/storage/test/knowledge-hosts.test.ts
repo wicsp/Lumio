@@ -1,3 +1,4 @@
+import { parseFrontmatter } from "@lumio/knowledge";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -78,4 +79,32 @@ test("only standalone links outside code and legacy AI blocks establish ownershi
   }
   expect(embeddedLinks("[[Digest|Card]]", paperPath)).toHaveLength(1);
   expect(embeddedLinks('[card](../../ai/notes/Digest.md "Card")', paperPath)).toHaveLength(1);
+});
+
+test("simultaneous context reads scan once, isolate visibility and errors, and see later changes", async () => {
+  let parsed = 0;
+  const read = { ...options, parse: (...args: Parameters<typeof parseFrontmatter>) => {
+    parsed++;
+    return parseFrontmatter(...args);
+  } };
+  const asset = "ast_00000000000000000000000001";
+  const [note, links, hidden, visible, missing] = await Promise.all([
+    showNote(vault, paper, read),
+    noteLinks(vault, paper, read),
+    noteById(vault, asset, read),
+    noteById(vault, asset, { ...read, includePrivate: true }),
+    showNote(vault, "absent.md", read).catch(e => e.code),
+  ]);
+  expect(note.note.id).toBe(paper);
+  expect(links.note.id).toBe(paper);
+  expect(hidden).toBeUndefined();
+  expect(visible?.id).toBe(asset);
+  expect(missing).toBe("NOTE_NOT_FOUND");
+  const count = parsed;
+  expect(count).toBeGreaterThan(0);
+  parsed = 0;
+  await showNote(vault, paper, { ...read, stateDir: join(root, "other-index") });
+  expect(parsed).toBe(count);
+  await writeFile(join(vault, paperPath), host + "\nAFTER_SNAPSHOT");
+  expect((await showNote(vault, paper, read)).body).toContain("AFTER_SNAPSHOT");
 });
