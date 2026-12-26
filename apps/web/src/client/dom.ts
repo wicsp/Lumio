@@ -1,4 +1,4 @@
-import { errorText } from "./api.ts";
+import { errorText, genericHubError } from "./api.ts";
 import { drafts } from "./drafts.ts";
 import { t } from "./i18n.ts";
 import { matchRanges } from "./note-matches.ts";
@@ -316,6 +316,7 @@ let toastHost: HTMLElement | undefined;
 /** 短暂提示：成功操作的确认。失败信息仍留在原处，便于对照处理。 */
 /** 底部提示；带 action 时多一个按钮（如「撤销」），停留更久，点过一次即关闭。 */
 export function toast(text: string, kind: "ok" | "error" = "ok", action?: { label: string; run: () => void }, options: { singleLine?: boolean } = {}): void {
+  if (!action && genericHubError(text)) return;
   if (!toastHost?.isConnected) { toastHost = h("div", { class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(toastHost); }
   const leave = () => { item.classList.add("leaving"); setTimeout(() => item.remove(), 200); };
   const item = h("div", { class: `toast toast-${kind}${action ? " toast-action" : ""}${options.singleLine ? " toast-single-line" : ""}` },

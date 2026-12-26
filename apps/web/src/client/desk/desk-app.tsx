@@ -855,7 +855,6 @@ export function PaperDeskApp({
       });
       scrollMemoryRef.current.delete(`${deskId}:${key}`);
       editMemoryRef.current.delete(`${deskId}:${key}`);
-      setCue(`已将《${paper.title ?? paper.id}》收离桌面（文件仍安全保存在知识库中，随时按 ⌘K 拿回）。`);
     },
     [desks, deskPapers, rightRefs],
   );
@@ -2031,6 +2030,7 @@ export function PaperDeskApp({
       {/* Discussion Rail (stays fixed outside vertical desk stack) */}
       {chatOpen && (
         <Discussion
+          openSettings={() => { closeDiscussion(); setSettingsOpen(true); }}
           session={session}
           conversation={conversationId}
           version={chatVersion + research.revision}
@@ -2110,6 +2110,7 @@ export function PaperDeskApp({
         draftPrefix={draftPrefix}
         clearPrefix={() => setDraftPrefix(undefined)}
         autoExpand={(!activeRightRef || activeRightRef.payload.kind === "ref") && !blockArrival.current && !dirty.size}
+        openSettings={() => { closeDiscussion(); setSettingsOpen(true); }}
         onCue={setCue}
         onClearCue={() => setCue("")}
         onConversationReady={setConversationId}

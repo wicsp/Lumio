@@ -1,3 +1,4 @@
+import { replyFailure } from "./reply-failure.ts";
 import { drafts } from "../drafts.ts";
 import { speechKey, type Utterance, workLabel, quickPreview, type LiveAnswer, type ReplyChoice } from "./discussion-model.ts";
 import { noteLinkTarget, renderMarkdown } from "../utils/markdown.ts";
@@ -59,6 +60,7 @@ export function WhisperBar({
   draftPrefix,
   clearPrefix,
   autoExpand,
+  openSettings,
   onCue,
   onClearCue,
   onConversationReady,
@@ -99,6 +101,7 @@ export function WhisperBar({
   draftPrefix?: string;
   clearPrefix(): void;
   autoExpand: boolean;
+  openSettings(): void;
   onCue(text: string): void;
   onClearCue(): void;
   onConversationReady(id: string): void;
@@ -189,6 +192,7 @@ export function WhisperBar({
 
   const queue = useMainQueue(session, ensureMain);
   const { pause } = queue;
+  const [reviewCue, setReviewCue] = useState<string>();
   const recovery = useRef<MainChatRecovery | undefined>(undefined);
   const current = { onChatUpdated, onCue, onLiveChange, onDeskPlace, desk: deskId, primary: focus?.id };
   const callbacks = useRef(current);
@@ -207,7 +211,8 @@ export function WhisperBar({
             callbacks.current.onChatUpdated();
             if (!recovered) return;
             const running = page.latest_turn?.status === "running";
-            if (!running && page.latest_turn?.status !== "done") pause(true);
+            const issue = replyFailure(page.latest_turn?.error, page.latest_turn?.status === "unknown");
+            if (!running) pause(page.latest_turn?.status !== "done" && !issue.resumable);
             setBusy(running);
             callbacks.current.onLiveChange(undefined);
             const last = page.messages.at(-1);
@@ -216,9 +221,12 @@ export function WhisperBar({
               dismissed.current = true;
               onArrival(page.latest_turn.request_id);
             }
-            if (!running && page.latest_turn?.error) callbacks.current.onCue(page.latest_turn.error);
+            if (!running && page.latest_turn?.error) {
+              setReviewCue(issue.review ? issue.text : undefined);
+              callbacks.current.onCue(issue.text);
+            }
           },
-          error => callbacks.current.onCue(errorText(error)),
+          () => callbacks.current.onCue(lang() === "zh" ? "停止请求未确认，请查看讨论中的进度。" : "Stop not confirmed. Check the discussion."),
         );
         recovery.current.resume();
       }).catch(() => { /* Retry on reconnect or next send. */ });
@@ -404,6 +412,9 @@ export function WhisperBar({
         sent: new Date().toISOString(),
         files: materials.files,
       });
+      // A previous terminal failure must not silently disable a fresh input.
+      // Leave any older paused batch under explicit user control.
+      if (!head && !queue.unsent.length) pause(false);
       setInput(current => (current === input ? "" : current));
       if (replyTarget) clearReply();
       setPin(undefined);
@@ -432,6 +443,7 @@ export function WhisperBar({
     let acc = "";
     let terminal = false;
     let succeeded = false;
+    let resumable = false;
     let topicChanged = false;
     let project: WorkProject | undefined;
     let placed: string | undefined;
@@ -483,7 +495,10 @@ export function WhisperBar({
           onRefresh();
         } else if (ev.type === "error") {
           terminal = true;
-          if (origin.current === currentLocation.current && !showing.current) onCue(ev.error);
+          const issue = replyFailure(ev.error);
+          resumable = issue.resumable;
+          setReviewCue(issue.review ? issue.text : undefined);
+          if (origin.current === currentLocation.current && !showing.current) onCue(issue.text);
           else onArrival(request_id);
         } else if (ev.type === "ui") {
           const action = ev.action;
@@ -554,10 +569,10 @@ export function WhisperBar({
       }
     } catch (cause) {
       if (!session.signal.aborted && !controller.signal.aborted) {
-        onCue(errorText(cause));
+        onCue(replyFailure(errorText(cause)).text);
       }
     } finally {
-      if (!succeeded && !controller.signal.aborted) pause(true);
+      if (!succeeded && !resumable && !controller.signal.aborted) pause(true);
       queue.finish(request_id);
       recovery.current?.finish(controller, terminal);
       onLiveChange(undefined);
@@ -661,6 +676,11 @@ export function WhisperBar({
               />
             ) : (
               <span className="min-w-0 flex-1 break-words text-[13px] text-[var(--pd-ink)]">{cue}</span>
+            )}
+            {!isReply && cue === reviewCue && (
+              <button type="button" className="pd-link-btn shrink-0" onClick={openSettings}>
+                {lang() === "zh" ? "主助手设置" : "Assistant settings"}
+              </button>
             )}
             {isReply && more && (
               <button type="button" className="pd-link-btn shrink-0 mt-0.5" onClick={() => onExpandChat()}>

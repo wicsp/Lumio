@@ -132,6 +132,11 @@ const CODE_TEXT: Record<string, string> = {
 };
 
 /** 给人看的错误说明；只用 Hub 返回的说明或通用提示，不显示内部异常。 */
+export function genericHubError(text: string) {
+  // Exact legacy server messages only, never a substring of user content.
+  return text === "Hub 无法处理请求" || text === "Hub could not process the request";
+}
+
 export function errorText(error: unknown): string {
   if (error instanceof ApiClientError) {
     if (error.code === "INTERNAL" || error.code === "INVALID") return error.message;

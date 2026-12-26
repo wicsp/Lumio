@@ -1,3 +1,4 @@
+import { replyFailure } from "../../src/client/desk/reply-failure.ts";
 import { expect, test } from "bun:test";
 import { AssistantMessagePage, AssistantTurn } from "@lumio/schema";
 import { MainChatRecovery } from "../../src/client/main-chat-recovery.ts";
@@ -70,4 +71,35 @@ test("a stale recovery response cannot overwrite a new stream; disconnect and no
     recovery.finish(next, true);
     expect(reads).toBe(2);
   } finally { recovery.close(); }
+});
+
+test("silent background refresh failures keep the pending receipt, explicit stop failures remain visible", async () => {
+  useDrafts(new DraftStore("silent-probe"));
+  const failures: unknown[] = [];
+  const recovery = new MainChatRecovery({
+    async conversationMessages() { throw Error("Hub could not process the request"); },
+    async stopAssistantChat() { throw Error("stop failed"); },
+  }, conversation, () => {}, cause => failures.push(cause));
+  try {
+    recovery.resume();
+    await Bun.sleep(0);
+    const controller = new AbortController();
+    recovery.begin(request_id, controller);
+    recovery.finish(controller, false);
+    await Bun.sleep(0);
+    expect(failures).toHaveLength(0);
+    expect(recovery.requestId).toBe(request_id);
+    await recovery.stop();
+    expect(failures).toHaveLength(1);
+  } finally { recovery.close(); useDrafts(); }
+});
+
+test("only a confirmed model failure releases the queue, unknown operations link to review", () => {
+  const clean = replyFailure("native.model_failed", false, true);
+  expect(clean.resumable).toBe(true);
+  expect(clean.text).toContain("自动重建");
+  expect(replyFailure("native.unknown")).toMatchObject({review:true,resumable:false});
+  expect(replyFailure("native.model_failed", true).resumable).toBe(false);
+  expect(replyFailure("Hub 无法处理请求", false, true).text).not.toContain("Hub");
+  expect(replyFailure("Invalid file").text).toBe("Invalid file");
 });
