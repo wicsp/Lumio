@@ -27,8 +27,8 @@ import {
 import { DeskActivityPopover, TopicDialog, TopicManageModal } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, Notice, TopicCommand } from "@lumio/schema";
 import {
-  Activity,
   AlertCircle,
+  Circle,
   FileText,
   Home,
   Inbox,
@@ -530,7 +530,6 @@ export function PaperDeskApp({
   const runsUnavailable = activeJobs.error !== undefined || snapshot?.tasks.status === "rejected";
   const runsLoading = activeJobs.loading || !snapshot;
   const deskHasIssue = useMemo(() => {
-    if (runsUnavailable || briefRes.error !== undefined) return true;
     if (activeDesk.project) {
       return tasks.some(
         item => item.project === activeDesk.project!.id && item.outcome === "open" && turnGroup(item) === "needs",
@@ -538,7 +537,7 @@ export function PaperDeskApp({
     }
     if (topicGroups) return topicGroups.needs.length > 0 || topicGroups.review.length > 0;
     return false;
-  }, [runsUnavailable, briefRes.error, activeDesk, tasks, topicGroups]);
+  }, [activeDesk, tasks, topicGroups]);
 
   // ── Horizontal Strip Scroll Geometry & Position Memory ──
   const measureStripVisibility = useCallback((): string[] => {
@@ -1713,7 +1712,7 @@ export function PaperDeskApp({
             ) : deskHasIssue ? (
               <AlertCircle size={14} strokeWidth={1.8} className="text-[var(--pd-crimson)]" />
             ) : (
-              <Activity size={14} strokeWidth={1.6} />
+              <Circle size={14} strokeWidth={1.6} />
             )}
           </button>
         </div>
@@ -1911,6 +1910,7 @@ export function PaperDeskApp({
         jobs={jobs}
         brief={brief}
         briefLoading={briefRes.loading}
+        briefError={briefRes.error}
         groups={topicGroups}
         runsUnavailable={runsUnavailable}
         runsLoading={runsLoading}
