@@ -1,3 +1,4 @@
+import { TopicActions, type TopicControls } from "./topic-actions.tsx";
 import { TopicFilesPanel } from "./topic-files-panel.tsx";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useState, useEffect, useRef, type FormEvent } from "react";
@@ -13,9 +14,11 @@ import type { DeskModel, PaperRef } from "./state.ts";
 
 type Change = (action: TopicCommand["action"]) => Promise<void>;
 
-export function ArchivedTopics({ topics, change }: { topics: DeskTopic[]; change: Change }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+export function ArchivedTopics({ topics, restore, disabled }: {
+  topics: DeskTopic[];
+  restore(id: string): void;
+  disabled?: boolean;
+}) {
   const archived = topics.filter(topic => topic.archived);
   if (!archived.length) return null;
   return (
@@ -30,20 +33,13 @@ export function ArchivedTopics({ topics, change }: { topics: DeskTopic[]; change
             key={topic.id}
             type="button"
             className="pd-sum-item"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              setError("");
-              void change({ op: "archive", id: topic.id, archived: false })
-                .catch(err => setError(errorText(err)))
-                .finally(() => setBusy(false));
-            }}
+            disabled={disabled}
+            onClick={() => restore(topic.id)}
           >
             <span className="truncate font-medium">{topic.title}</span>
             <span className="shrink-0 text-[11.5px] text-[var(--pd-accent)]">{t("Restore topic")}</span>
           </button>
         ))}
-        {error && <p role="alert" className="pd-alert">{error}</p>}
       </div>
     </details>
   );
@@ -835,6 +831,7 @@ export function DeskActivityPopover({
  */
 export function TopicManageModal({
   open,
+  actions,
   onClose,
   topic,
   conversation,
@@ -846,6 +843,7 @@ export function TopicManageModal({
   refresh,
 }: {
   open: boolean;
+  actions: TopicControls;
   onClose(): void;
   topic?: DeskTopic;
   conversation?: string;
@@ -908,7 +906,8 @@ export function TopicManageModal({
         </header>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5 text-[13px]">
-          {error && <p role="alert" className="pd-alert">{error}</p>}
+          <TopicActions topic={topic} papers={papers} actions={actions} disabled={busy} />
+          {(actions.error || error) && <p role="alert" className="pd-alert">{actions.error || error}</p>}
 
           {/* Home note */}
           <section className="space-y-1.5">
@@ -1024,56 +1023,6 @@ export function TopicManageModal({
             client={session.client}
             refresh={refresh}
           />
-
-          {/* Archive */}
-          <details className="pd-disclosure">
-            <summary>{t("Archive this topic")}</summary>
-            <div className="pd-disclosure-body">
-              <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
-                {t("Exclude this discussion from recall and automatic notes. Keep messages, shared notes and running tasks. Restore from the free desk.")}
-              </p>
-              <div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="pd-btn pd-btn-sm"
-                  onClick={() =>
-                    void run(async () => {
-                      await change({ op: "archive", id: topic.id, archived: true });
-                      onClose();
-                    })
-                  }
-                >
-                  {t("Confirm archive")}
-                </button>
-              </div>
-            </div>
-          </details>
-
-          {/* Close topic */}
-          <details className="pd-disclosure">
-            <summary>关闭主题</summary>
-            <div className="pd-disclosure-body">
-              <p className="text-[12px] text-[var(--pd-ink-3)] leading-relaxed">
-                只移除本桌布局与临时关注，任务和笔记都会保留。
-              </p>
-              <div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="pd-btn pd-btn-danger pd-btn-sm"
-                  onClick={() =>
-                    void run(async () => {
-                      await change({ op: "close", id: topic.id });
-                      onClose();
-                    })
-                  }
-                >
-                  确认关闭这张桌
-                </button>
-              </div>
-            </div>
-          </details>
         </div>
       </div>
     </div>

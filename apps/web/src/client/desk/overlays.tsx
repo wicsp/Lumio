@@ -2,7 +2,7 @@ import { InputReceipts, type useInputHistory } from "./input-progress.tsx";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useResource } from "./resources.ts";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import type { Capture, DeskTopic, InboxIntentResult, Job, Notice, TopicCommand, WorkTask } from "@lumio/schema";
+import type { Capture, DeskTopic, InboxIntentResult, Job, Notice, WorkTask } from "@lumio/schema";
 import {
   ArrowLeft,
   ArrowRight,
@@ -28,6 +28,7 @@ import {
 import { errorText, type Session } from "../api.ts";
 import { deskColor } from "./current-desk.tsx";
 import { ForegroundPicker } from "./foreground-picker.tsx";
+import { TopicActions, type TopicControls } from "./topic-actions.tsx";
 import { ArchivedTopics } from "./topic-panel.tsx";
 import { openUsageDialog } from "../ai-usage.ts";
 import { captureInput } from "../capture-input.ts";
@@ -313,7 +314,7 @@ export function DeskSwitcherPopover({
   onSelectDesk,
   onOpenHome,
   onOpenTopicManage,
-  onChangeTopic,
+  actions,
   onOpenOverview,
   onOpenNewTopic,
   onClose,
@@ -326,13 +327,14 @@ export function DeskSwitcherPopover({
   onSelectDesk(deskId: string): void;
   onOpenHome?(): void;
   onOpenTopicManage?(): void;
-  onChangeTopic(action: TopicCommand["action"]): Promise<void>;
+  actions: TopicControls;
   onOpenOverview(): void;
   onOpenNewTopic(): void;
   onClose(): void;
 }) {
   if (!open) return null;
   const activeDesk = desks[activeDeskIdx];
+  const archived = topics.find(item => item.archived && item.id === actions.undoId);
 
   return (
     <div
@@ -341,7 +343,7 @@ export function DeskSwitcherPopover({
     >
       <aside
         aria-label="切换与管理主题"
-        className="pd-popover-panel pd-popover-left pd-popover-narrow"
+        className="pd-popover-panel pd-popover-left pd-topic-list"
       >
         <div className="pd-popover-header">
           <span className="pd-popover-title">主题与书桌</span>
@@ -350,38 +352,45 @@ export function DeskSwitcherPopover({
           </button>
         </div>
 
+        {archived && (
+          <div className="flex items-center justify-between gap-2 px-4 py-1" role="status">
+            <span className="truncate">{t("Archived “{0}”", archived.title)}</span>
+            <button
+              type="button"
+              key={archived.id}
+              autoFocus
+              className="pd-btn pd-btn-ghost shrink-0 min-h-11"
+              disabled={!!actions.pending}
+              onClick={() => void actions.archive(archived.id, false)}
+            >
+              {t("Undo archive")}
+            </button>
+          </div>
+        )}
+        {actions.error && <p role="alert" className="pd-alert">{actions.error}</p>}
         <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
-          <div className="space-y-0.5">
-            {desks.map((desk, idx) => {
-              const active = idx === activeDeskIdx;
-              return (
+          <div className="space-y-1">
+            {desks.map((desk, idx) => (
+              <div className="pd-topic-row" key={desk.id}>
                 <button
-                  key={desk.id}
                   type="button"
-                  aria-current={active ? "true" : undefined}
+                  title={desk.name}
+                  aria-current={idx === activeDeskIdx ? "true" : undefined}
                   onClick={() => {
                     onClose();
                     onSelectDesk(desk.id);
                   }}
-                  className={`w-full flex items-center justify-between gap-2.5 rounded-[10px] px-3 py-2 text-left transition-colors ${
-                    active
-                      ? "bg-[var(--pd-accent-soft)] text-[var(--pd-ink)] font-semibold"
-                      : "text-[var(--pd-ink-2)] hover:bg-[var(--pd-hover)]"
-                  }`}
+                  className="pd-topic-select"
                 >
-                  <span className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span
-                      className="h-3.5 w-[3px] shrink-0 rounded-full"
-                      style={{ background: deskColor(desk.id) }}
-                    />
-                    <span className="truncate text-[13.5px] text-[var(--pd-ink)]">{desk.name}</span>
-                  </span>
-                  <span className="pd-mono shrink-0 text-[11px] text-[var(--pd-ink-4)]">
+                  <span className="h-4 w-1 shrink-0 rounded-full" style={{ background: deskColor(desk.id) }} />
+                  <span className="truncate flex-1">{desk.name}</span>
+                  <span className="pd-mono shrink-0 text-[12px] text-[var(--pd-ink-3)]">
                     {desk.primaryDocs.length}/{MAX_PRIMARY_DOCS}
                   </span>
                 </button>
-              );
-            })}
+                {desk.topic && <TopicActions topic={desk.topic} papers={desk.primaryDocs} actions={actions} />}
+              </div>
+            ))}
           </div>
 
           {activeDesk && (onOpenHome || (activeDesk.topic && onOpenTopicManage)) && (
@@ -417,7 +426,7 @@ export function DeskSwitcherPopover({
                 >
                   <span className="inline-flex items-center gap-2">
                     <SlidersHorizontal size={14} strokeWidth={1.6} className="text-[var(--pd-ink-3)]" />
-                    <span>管理当前主题（首页、关联、归档、关闭）</span>
+                    <span>管理当前主题</span>
                   </span>
                   <ChevronRight size={13} strokeWidth={1.6} className="text-[var(--pd-ink-4)]" />
                 </button>
@@ -429,10 +438,8 @@ export function DeskSwitcherPopover({
             <div className="px-2 pt-1">
               <ArchivedTopics
                 topics={topics}
-                change={async action => {
-                  await onChangeTopic(action);
-                  onClose();
-                }}
+                disabled={!!actions.pending}
+                restore={id => void actions.archive(id, false, onClose)}
               />
             </div>
           )}
