@@ -1158,6 +1158,13 @@ export function DeskQuickSettings({
           <div className="pt-2 border-t border-[var(--pd-edge)] space-y-0.5">
             <button
               type="button"
+              onClick={() => { onClose(); void import("../assistant-markdown.ts").then(m=>m.openAssistantMarkdown(session.client)); }}
+              className="pd-list-row text-[13px]"
+            >
+              <span>{t("System configuration")}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => { onClose(); openUsageDialog(session.client); }}
               className="pd-list-row text-[13px]"
             >

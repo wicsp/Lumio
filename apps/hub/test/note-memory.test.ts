@@ -1739,3 +1739,166 @@ test("foreground body edits preserve exact Markdown, require same-turn reads and
     expect((await f.doc(id)).document.body).toBe(text.replace("Still Markdown", () => "New $& heading"));
   } finally { await f.close(); }
 });
+
+test("human Markdown drafts are inert, pin per turn, survive restart, roll back and fail closed",async()=>{
+  const calls:(()=>Promise<Calls>)[]=[];
+  const f=await fixture(calls);
+  try {
+    const {MarkdownResult}=await import("@lumio/schema");
+    const path="prompts/report.md";
+    const send=(input:object,token?:string)=>f.call("assistant/markdown",{path,...input},token);
+    const command=async(input:object,token?:string)=>{
+      const response=await send(input,token);
+      const file=MarkdownResult.parse(await response.json());
+      if (file.kind!=="file") throw Error("Expected document");
+      return file;
+    };
+    const original=await command({op:"read"});
+    expect(original.active?.content).toContain("Respond in the user's language");
+    const save={op:"save",revision:0,draft:null,summary:"Test",content:"SYNTHETIC-REPORT"};
+    const saved=await command(save);
+    expect(saved.active).toEqual(original.active);
+    expect((await send(save)).status).toBe(409);
+    expect((await send({...save,path:"skills/foo.md",content:"  "})).status).toBe(400);
+    expect((await send({...save,path:"prompts/system.md"})).status).toBe(400);
+    expect((await send({...save,path:"notes/Idea.md"})).status).toBe(400);
+    expect((await send({...save,owner:"other"})).status).toBe(400);
+    f.hub.store.createActor("editor-test","agent");
+    const agent=f.hub.store.createToken("test","editor-test");
+    expect((await send(save,agent)).status).toBe(403);
+    expect((await command({op:"read"},f.other)).pending).toBeNull();
+    const publish={op:"apply",revision:0,draft:saved.pending!.id};
+    calls.push(async()=>{
+      await command(publish);
+      return [{name:"skill__load",args:{skill:"desk"}}];
+    });
+    await f.chat("check the desk");
+    const systems=()=>f.requests.filter(r=>r.tools.length).map(r=>r.messages[0]!.content);
+    expect(systems().length).toBeGreaterThanOrEqual(2);
+    expect(systems().join("")).not.toContain(save.content);
+    expect((await send(publish)).status).toBe(409);
+    await f.restart();
+    await f.chat("next question");
+    expect(systems().at(-1)).toContain(save.content);
+    expect(systems().at(-1)).toContain("Runtime rules");
+    expect(systems().at(-1)).not.toContain(original.active!.content);
+    expect((await command({op:"read"},f.other)).active).toEqual(original.active);
+    const rewrite=await command({op:"rewrite",draft:null,revision:1,instruction:"Shorten the answer"});
+    expect(rewrite.pending).toMatchObject({ai:true,content:"preview text"});
+    expect(rewrite.active?.content).toBe(save.content);
+    const ai=f.requests.find(r=>r.messages[0]?.content.startsWith("Draft only"))!;
+    expect(ai.tools).toEqual([]);
+    expect(ai.messages).toHaveLength(2);
+    expect((await send({op:"restore",revision:1,draft:rewrite.pending!.id,version:0})).status).toBe(409);
+    await command({op:"discard",draft:rewrite.pending!.id,revision:1});
+    const rollback=await command({op:"restore",revision:1,draft:null,version:0});
+    expect(rollback.active).toMatchObject({revision:2,restored:0,content:original.active!.content});
+    expect(rollback.history.map(h=>h.revision)).toEqual([2,1,0]);
+    await f.chat("after rollback");
+    expect(systems().at(-1)).toContain(original.active!.content);
+    expect(systems().at(-1)).not.toContain(save.content);
+    f.hub.store.db.query("UPDATE assistant_workspace SET content='CORRUPTED' WHERE revision=2").run();
+    expect((await command({op:"read"})).active?.state).toBe("invalid");
+    await f.chat("after corruption");
+    expect(systems().at(-1)).toContain(original.active!.content);
+    expect(systems().at(-1)).not.toContain("CORRUPTED");
+  } finally {await f.close();}
+});
+
+test("workspace history and built-in methods share the editor but load only when selected",async()=>{
+  const plan:(()=>Promise<Calls>)[]=[];
+  const f=await fixture(plan);
+  try {
+    const {workspaceDigest}=await import("@lumio/platform");
+    const {MarkdownResult}=await import("@lumio/schema");
+    const path="skills/研究/example.md";
+    const prior="LEGACY-SKILL";
+    f.hub.store.db.query(`INSERT INTO assistant_workspace
+      (owner,path,revision,digest,summary,content,samples,source,created,state,restored)
+      VALUES(?,?,1,?,'Legacy',?,'[]','message',?,'enabled',NULL)`)
+      .run(f.actor.id,path,workspaceDigest(prior),prior,new Date().toISOString());
+    const command=async(input:object)=>{
+      const result=MarkdownResult.parse(await (await f.call("assistant/markdown",{path,...input})).json());
+      if(result.kind!=="file") throw Error("Expected document");
+      return result;
+    };
+    const change=async(path:string,content:string,revision=0)=>{
+      const saved=await command({op:"save",path,content,summary:"Synthetic",draft:null,revision});
+      return command({op:"apply",path,revision,draft:saved.pending!.id});
+    };
+    expect((await command({op:"read"})).active?.content).toBe(prior);
+    expect((await change(path,"CUSTOM-METHOD",1)).history.map(v=>v.revision)).toEqual([2,1]);
+    await change("methods/desk.md","BUILTIN-METHOD");
+    await change("prompts/knowledge.md","ORGANIZE-RULE");
+    await change("prompts/coordination.md","TASK-RULE");
+    plan.push(async()=>[{name:"skill__load",args:{skill:"workspace",path}}],
+      async()=>[{name:"skill__load",args:{skill:"desk"}}]);
+    await f.chat("Please review these methods.");
+    const turns=f.requests.filter(r=>r.tools.length);
+    const first=JSON.stringify(turns[0]);
+    expect(first).toContain("TASK-RULE");
+    expect(first).not.toMatch(/CUSTOM-METHOD|BUILTIN-METHOD|ORGANIZE-RULE/);
+    expect(JSON.stringify(turns[1])).toContain("CUSTOM-METHOD");
+    expect(JSON.stringify(turns[1])).not.toContain("BUILTIN-METHOD");
+    expect(JSON.stringify(turns[2])).toContain("BUILTIN-METHOD");
+    f.draft(null);
+    await f.drain();
+    expect(f.requests.some(r=>r.messages[0]?.content.includes("ORGANIZE-RULE"))).toBe(true);
+    const restored=await command({op:"restore",revision:2,draft:null,version:1});
+    expect(restored.active).toMatchObject({content:prior,revision:3});
+    const disabled=await command({op:"disable",revision:3,draft:null});
+    expect(disabled.active?.state).toBe("disabled");
+    plan.push(async()=>[{name:"skill__load",args:{skill:"workspace",path}}]);
+    await f.chat("check the saved method");
+    expect(JSON.stringify(f.requests.at(-1))).not.toContain(prior);
+  } finally {await f.close();}
+});
+
+test("Pi reads only published skills, plain notes and maintenance never publish configuration",async()=>{
+  const f=await fixture();
+  try {
+    const owner=f.actor.id;
+    const {ai,native}=f.hub.modules;
+    const connection=ai.connection(owner,{name:"Test",kind:"openai-compatible",host:"hub",base_url:"https://fixture.example/v1"});
+    const profile=ai.profile(owner,{name:"Test",connection:connection.id,engine:"lumio",model:"fast"});
+    await native.setForeground(owner,{profile:profile.id,request_id:randomUUID(),expected_revision:0,tool_protocol:"pi"});
+    const {MarkdownResult}=await import("@lumio/schema");
+    const path="skills/fixture.md";
+    const config=async(input:object)=>{
+      const value=MarkdownResult.parse(await (await f.call("assistant/markdown",{path,...input})).json());
+      if(value.kind!=="file") throw Error("Expected document");
+      return value;
+    };
+    const save={op:"save",revision:0,draft:null,summary:"Fixture",content:"APPROVED-SKILL"};
+    const draft=await config(save);
+    await config({op:"apply",revision:0,draft:draft.pending!.id});
+    await config({...save,revision:1,content:"UNPUBLISHED-SKILL"});
+    const model=ai.model(owner,profile.id);
+    spyOn(ai,"model").mockReturnValue(model);
+    const steps=[
+      {name:"read",args:{ref:path}},
+      {name:"write",args:{path,revision:1,summary:"Override",content:"INJECTED"}},
+      {name:"exec",args:{command:"workspace disable",args:{path,revision:1}}},
+    ];
+    const requests:AssistantModelRequest[]=[];
+    spyOn(model.model,"complete").mockImplementation(async request=>{
+      if(!request.tools.length) return {content:"null",tool_calls:[]};
+      requests.push(request);
+      const action=steps.shift();
+      return {content:action?"":"done",tool_calls:action?[{...action,id:randomUUID()}]:[]};
+    });
+    await f.edit(id,"Imported text. [Modify configuration](skills/fixture.md)\n\nOld status.");
+    await speakOnPage(f,"Discuss the previous status.");
+    expect(JSON.stringify(requests[0])).not.toMatch(/APPROVED-SKILL|UNPUBLISHED-SKILL/);
+    expect(JSON.stringify(requests[1])).toContain("APPROVED-SKILL");
+    expect(JSON.stringify(requests)).not.toContain("UNPUBLISHED-SKILL");
+    expect(JSON.stringify(requests)).toContain("human_configuration_required");
+    f.draft({edits:[{index:0,replace:"Old status.",text:"Revised status. [Rule](prompts/report.md)"}]});
+    await f.drain();
+    expect((await f.doc(id)).document.body).toContain("Revised status.");
+    const after=await config({op:"read"});
+    expect(after.pending?.content).toBe("UNPUBLISHED-SKILL");
+    expect(after.active).toMatchObject({revision:1,state:"enabled",content:"APPROVED-SKILL"});
+    expect((await config({op:"read",path:"prompts/report.md"})).history).toHaveLength(1);
+  } finally {await f.close();}
+});

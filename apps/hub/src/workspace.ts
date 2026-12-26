@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { runWorkspaceScript, workspaceDigest } from "@lumio/platform";
-import { type WorkspaceArgs, type WorkspaceProgram, type WorkspaceResult, type WorkspaceSave } from "@lumio/schema";
+import { AssistantMarkdown, WorkspacePath, type WorkspaceArgs, type WorkspaceProgram, type WorkspaceResult, type WorkspaceSave } from "@lumio/schema";
 import { containsSensitiveText } from "./security-review.ts";
 
 type Row = {
@@ -9,6 +9,7 @@ type Row = {
   state:"enabled"|"disabled"|"cleared"; content:string; samples:string; restored:number|null;
 };
 type Scope = {
+  skillVersions?: ReadonlyMap<string,number>;
   owner:string; source:string; check:()=>Promise<void>;
   compute:(target:string,program:WorkspaceProgram)=>Promise<WorkspaceResult|undefined>;
 };
@@ -45,27 +46,38 @@ export class Workspace {
     if (containsSensitiveText(JSON.stringify(args))) return {error:"sensitive_input"};
     if (args.op === "list") {
       const offset = args.offset??0;
+      const pinned=scope.skillVersions ? JSON.stringify(Object.fromEntries(scope.skillVersions)) : null;
       const rows = this.db.query(`SELECT ${metadata} FROM assistant_workspace w
-        WHERE owner=? AND revision=(SELECT max(revision) FROM assistant_workspace WHERE owner=w.owner AND path=w.path)
+        WHERE owner=? AND revision=CASE WHEN ?2 IS NOT NULL AND path GLOB 'skills/*'
+          THEN (SELECT value FROM json_each(?2) WHERE key=w.path)
+          ELSE (SELECT max(revision) FROM assistant_workspace WHERE owner=w.owner AND path=w.path) END
+        AND (path GLOB 'skills/*' OR path GLOB 'scripts/*' OR path GLOB 'scratch/*')
         AND state!='cleared' AND (state='enabled' OR ?) AND instr(path,?)=1
         AND instr(lower(path || ' ' || summary),lower(?))>0 ORDER BY path LIMIT 21 OFFSET ?`)
-        .all(owner,Number(!!args.include_disabled),args.prefix??"",args.query??"",offset);
+        .all(owner,pinned,Number(!!args.include_disabled),args.prefix??"",args.query??"",offset);
       return {files:rows.slice(0,20),...(rows.length>20 && {next_offset:offset+20})};
     }
     const path = args.path;
-    const head = this.get(owner,path);
+    if (!WorkspacePath.safeParse(path).success) return {error:"not_found"};
+    const skill = path.startsWith("skills/");
+    if (skill && !["read","history"].includes(args.op)) return {error:"human_configuration_required"};
+    const pinned = skill && scope.skillVersions ? scope.skillVersions.get(path)??0 : undefined;
+    const head = this.get(owner,path,pinned);
     const current = head?.state === "cleared" ? null : head;
     const stale = {error:"revision_conflict", current_revision:current?.revision??null, hint:"Read the current path first."};
     if (args.op === "history") {
       const versions = this.db.query(`SELECT ${metadata} FROM assistant_workspace
         WHERE owner=? AND path=? AND state!='cleared' AND revision<? ORDER BY revision DESC LIMIT 20`)
-        .all(owner,path,args.before??Number.MAX_SAFE_INTEGER);
+        .all(owner,path,Math.min(args.before??Number.MAX_SAFE_INTEGER,(pinned??Number.MAX_SAFE_INTEGER)+1));
       return {versions};
     }
     if (args.op === "read") {
       if (!args.version && current?.state==="disabled") return {error:"disabled",revision:current.revision};
+      if (args.version && pinned!==undefined && args.version>pinned) return {error:"not_found"};
       const row = args.version ? this.get(owner,path,args.version) : current;
       if (!row || row.state === "cleared") return {error:"not_found"};
+      if (skill && (workspaceDigest(row.content)!==row.digest || !AssistantMarkdown.safeParse(row.content).success ||
+          containsSensitiveText(row.content))) return {error:"invalid_skill"};
       const {content, samples, ...info} = row;
       return { ...info, content, samples:JSON.parse(samples), untrusted:true };
     }

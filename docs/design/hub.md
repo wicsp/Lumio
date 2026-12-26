@@ -84,7 +84,7 @@ Hub 持久记录补充目标、状态与操作领取。只向原主对话的合�
 
 Hub 在 hub.sqlite 的 assistant_workspace 中按所有者、完整相对路径和修订号保存工作区，跟随业务库快照备份及恢复。模型、原生线程、桌面和设备切换不改变归属。每版保留说明、内容摘要、样例、原始消息引用、时间及恢复来源。路径只用于查表。skills/*.md 保存参考说明，scripts/*.js 保存受限函数体，scratch 可存 txt、md、json，清空单个临时文件会移除其历史并保留修订水位。
 
-公开主对话使用 Pi 五工具时，可用 read 读取完整路径或以斜杠结尾的目录，用 search 指定 workspace 范围，write 创建或提交完整新版。exec 的 workspace 命令包括 list、read、save、history、disable、restore、clear 和 run，参数按需查看。只提供当前用户的目录，默认隐藏禁用项。写入后续版本必须提供所见 revision，恢复时额外指定历史 version，重新验证后生成新版本。撤回或关闭工作区不会重放历史操作。
+公开主对话使用 Pi 五工具时，可用 read 读取完整路径或以斜杠结尾的目录，用 search 指定 workspace 范围，write 创建或提交脚本与临时文件。技能仅可从系统配置发布（ADR 0146）。exec 的 workspace 命令包括 list、read、save、history、disable、restore、clear 和 run，参数按需查看。只提供当前用户的目录，默认隐藏禁用项。写入后续版本必须提供所见 revision，恢复时额外指定历史 version，重新验证后生成新版本。撤回或关闭工作区不会重放历史操作。
 
 脚本同步接收字符串 input，返回 JSON。每次发布至少验证一个样例，校验失败不改变当前版本。每次调用单独创建 QuickJS WebAssembly 实例，限制内存、执行时间及输入输出，不提供宿主函数、外部模块或环境变量。Skill 和输出都按不可信资料处理。默认在 Hub 执行。明确选择设备时，仅执行所有者可以使用已协商工作区能力的原生 Runtime。经已认证的原生通道发送代码、摘要与本次输入，由双方独立核对摘要。无连接、撤销或摘要不符时报错，禁止静默换设备。脚本不能借此调用本地命令、获取其他文件或更改授权。
 

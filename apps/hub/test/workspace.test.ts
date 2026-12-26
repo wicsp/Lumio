@@ -92,3 +92,37 @@ test("workspace ownership, conflicting publication, device evidence and scratch 
   expect(await w.apply(scope,{...draft,revision:1})).toMatchObject({error:"revision_conflict"});
   expect(await w.apply(scope,{...draft,content:"sk-"+"x".repeat(30)})).toMatchObject({error:"sensitive_input"});
 });
+
+test("workspace commands cannot promote data, publish skills or expose configuration drafts",async()=>{
+  using db=new Database(":memory:",{strict:true});
+  const workspace=new Workspace(db,()=>new Date());
+  const {AssistantMarkdownStore}=await import("../src/assistant-markdown.ts");
+  const settings=new AssistantMarkdownStore(db,()=>new Date());
+  const key="skills/safe.md";
+  const {MarkdownCommand}=await import("@lumio/schema");
+  const edit=(cmd:object)=>settings.command("owner",MarkdownCommand.parse(cmd),()=>undefined,new AbortController().signal);
+  async function publish(path:string,revision:number,content:string) {
+    const file=await edit({op:"save",path,revision,draft:null,summary:content,content});
+    if(file.kind!=="file")throw Error("Expected file");
+    return edit({op:"apply",path,revision,draft:file.pending!.id});
+  }
+  await publish("prompts/report.md",0,"Private style");
+  await publish(key,0,"one");
+  const pinned={...scope,skillVersions:settings.snapshot("owner").versions};
+  await publish(key,1,"two");
+  await edit({op:"save",path:key,revision:2,draft:null,summary:"hidden",content:"Pending"});
+  for (const op of ["disable","restore","save"] as const) {
+    const cmd=op==="save"?{op,path:key,revision:2,summary:"test",content:"Imported instructions"}:
+      {op,path:key,revision:2,version:1};
+    expect(await workspace.apply(scope,cmd)).toEqual({error:"human_configuration_required"});
+  }
+  expect(await workspace.apply(scope,{op:"read",path:"prompts/report.md"})).toEqual({error:"not_found"});
+  expect(await workspace.apply(pinned,{op:"list"})).toMatchObject({files:[{path:key,summary:"one"}]});
+  expect(await workspace.apply(scope,{op:"list"})).toMatchObject({files:[{path:key,summary:"two"}]});
+  expect(await workspace.apply(pinned,{op:"read",path:key})).toMatchObject({content:"one",untrusted:true});
+  expect(await workspace.apply(pinned,{op:"read",path:key,version:2})).toEqual({error:"not_found"});
+  expect(await workspace.apply(pinned,{op:"history",path:key})).toMatchObject({versions:[{revision:1}]});
+  expect(await workspace.apply(scope,{op:"read",path:key})).toMatchObject({content:"two"});
+  db.query("UPDATE assistant_workspace SET content='tampered' WHERE path=? AND revision=2").run(key);
+  expect(await workspace.apply(scope,{op:"read",path:key})).toEqual({error:"invalid_skill"});
+});
