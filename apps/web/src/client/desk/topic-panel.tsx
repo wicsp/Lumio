@@ -300,6 +300,7 @@ export function DeskActivityPopover({
   jobs,
   brief,
   briefLoading,
+  briefError,
   groups,
   runsUnavailable,
   runsLoading,
@@ -324,6 +325,7 @@ export function DeskActivityPopover({
   jobs: readonly Job[];
   brief?: DeskBrief;
   briefLoading: boolean;
+  briefError?: unknown;
   groups?: ReturnType<typeof topicTaskGroups>;
   runsUnavailable: boolean;
   runsLoading: boolean;
@@ -458,6 +460,8 @@ export function DeskActivityPopover({
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-4 text-[13px]">
           {error && <p role="alert" className="pd-alert">{error}</p>}
+
+          {!error && briefError !== undefined && <p role="alert" className="pd-alert">{errorText(briefError)}</p>}
 
           {/* Scope / Goal */}
           {topic ? (

@@ -1,6 +1,6 @@
 /** Execution results are history; task attention follows the current human turn (ADR 0032). */
 import type { DeskTopic, Job, TopicSignal, WorkAttention, WorkTask } from "@lumio/schema";
-import { isBlocked, matchesDecision, needsYou } from "./turn.ts";
+import { isBlocked, matchesDecision, needsYou, turnGroup } from "./turn.ts";
 
 const LIVE = ["queued", "assigned", "running"];
 const PROBLEMS = ["waiting_for_human", "failed", "unknown"];
@@ -89,13 +89,14 @@ export function topicTaskGroups(topic: DeskTopic, tasks: ReadonlyMap<string, Wor
     if (active.has(id)) continue;
     const task = tasks.get(id)!;
     const turn = task.turn;
-    if (task.outcome !== "open") groups.history.push(task);
-    else if (turn.reason === "idle" || turn.reason === "review") groups.review.push(task);
+    // The current turn distinguishes ordinary deliveries from explicit plan reviews (ADR 0140).
+    const group = turnGroup(task);
+    if (group === "done" || group === "cancelled" || group === "idle") groups.history.push(task);
+    else if (group === "needs") groups[turn.reason === "review" ? "review" : "needs"].push(task);
     else if (turn.reason === "working" && (turn.parallel ?? [turn]).some(b => {
       const source = b.job && pending.get(b.job);
       return source && source.task === id && source.round === b.round;
     })) groups.queued.push(task);
-    else if (turn.holder === "human" && !isBlocked(task)) groups.needs.push(task);
     else groups.other.push(task);
   }
   return groups;

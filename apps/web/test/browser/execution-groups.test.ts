@@ -202,18 +202,40 @@ describe("topic status follows ownership and current execution", () => {
   test("old direct home links are compatible, explicit removal and material-only references stay out", () => {
     const old = {...task(2,human("todo",live)),references:[source]};
     const other = {...task(3,human("todo",live)),references:[source],topic_ids:[]};
-    expect(topicTaskGroups(topic,rows([old,other]),[]).needs).toEqual([old]);
-    expect(topicTaskGroups(topic,rows([{...old,topic_ids:[]}]),[]).needs).toEqual([]);
+    expect(topicTaskGroups(topic,rows([old,other]),[]).other).toEqual([old]);
+    expect(topicTaskGroups(topic,rows([{...old,topic_ids:[]}]),[]).other).toEqual([]);
   });
-  test("review, delivered, questions, failures and closed tasks have distinct groups", () => {
-    const owned = (t:WorkTask) => ({...t,topic_ids:[topic.id]});
-    const review = owned(task(1,human("review",live)));
-    const delivered = owned(task(2,{holder:"nobody",reason:"idle",since:at,job:worker.job,round:1}));
-    const failed = owned(task(3,human("failed",live))), question = owned(task(4,human("answer",live)));
-    const done = owned(task(5,{holder:"nobody",reason:"on_hold",since:at},"done"));
-    const cancelled = owned(task(6,{holder:"nobody",reason:"on_hold",since:at},"cancelled"));
-    expect(topicTaskGroups(topic,rows([review,delivered,failed,question,done,cancelled]),[live])).toEqual({
-      running:[],queued:[],needs:[failed,question],review:[review,delivered],history:[done,cancelled],other:[],
+  const owned = (task: WorkTask) => ({ ...task, topic_ids: [topic.id] });
+  test("three open deliveries (rounds 1, 1, 2) stay in history even with stale questions and running signals", () => {
+    const results = [run(1, "done", 1), run(2, "done", 2), run(3, "done", 3, 2)];
+    const delivered = results.map((job, i) => owned(task(i + 1, {
+      holder: "nobody", reason: "idle", since: at, job: job.spec.id, round: job.spec.source!.round,
+    })));
+    const old = run(4, "waiting_for_human", 3);
+    const before = structuredClone(delivered);
+    const stale = { task: delivered[2]!.id, reason: "owner" as const, runs: [{ id: old.spec.id, status: old.status }] };
+    for (const jobs of [[], [...results, old, run(5, "running", 3)]]) {
+      expect(topicTaskGroups(topic, rows(delivered), jobs, [stale])).toEqual({
+        running: [], queued: [], needs: [], review: [], other: [], history: before,
+      });
+    }
+    expect(executionGroups([...results, old], delivered, [attention(old, "question")]).needs).toEqual([]);
+    expect(delivered).toEqual(before);
+  });
+  test("only current actionable human turns alert alongside live work and history", () => {
+    const review = owned(task(2, { ...human("review", run(2, "done", 2)), stage: "confirm" }));
+    const failed = owned(task(3, human("failed", run(3, "failed", 3))));
+    const question = owned(task(4, human("answer", run(4, "waiting_for_human", 4))));
+    const done = owned(task(5, { holder: "nobody", reason: "on_hold", since: at }, "done"));
+    const cancelled = owned(task(6, { holder: "nobody", reason: "on_hold", since: at }, "cancelled"));
+    const delivered = owned(task(7, { holder: "nobody", reason: "idle", since: at, job: id("job", 7), round: 1 }));
+    const todo = owned(task(8, { holder: "human", reason: "todo", since: at }));
+    const blocked = { ...review, id: id("task", 9), blocked_by: [current.id] };
+    const list = [current, review, delivered, failed, question, done, cancelled, todo, blocked];
+    const { running, ...rest } = topicTaskGroups(topic, rows(list), [live]);
+    expect(running.map(row => row.task)).toEqual([current]);
+    expect(rest).toEqual({
+      queued: [], needs: [failed, question], review: [review], history: [delivered, done, cancelled], other: [todo, blocked],
     });
   });
 });
