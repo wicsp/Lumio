@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Database } from "bun:sqlite";
 import { mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
@@ -103,7 +104,7 @@ async function connect(path: string): Promise<Database> {
   } catch (cause) { db.close(); throw cause; }
 }
 
-async function openStore(path: string, root: string): Promise<Database> {
+async function openStore(path: string, root: string, verify: boolean): Promise<Database> {
   let db: Database | undefined;
   try {
     db = await connect(path);
@@ -111,9 +112,10 @@ async function openStore(path: string, root: string): Promise<Database> {
     if (!tables.length) { initializeOnce(db, root); return db; }
     const metadata = tables.some((t) => t.name === "metadata")
       ? db.query<{ version: number; vault: string }, []>("SELECT * FROM metadata").get() : null;
-    const healthy = Object.values(db.query("PRAGMA quick_check").get() ?? {})[0] === "ok";
+    const healthy = !verify || Object.values(db.query("PRAGMA quick_check").get() ?? {})[0] === "ok";
     if (healthy && metadata?.version === VERSION && metadata.vault === root
       && ["files", "notes", "fulltext", "links", "derived_from", "resource_links", "ai_links", "embedded_links", "original_files", "originals_fts"].every((name) => tables.some((t) => t.name === name))) {
+      if (!verify) return db;
       db.exec("INSERT INTO fulltext(fulltext) VALUES ('integrity-check')");
       db.exec("INSERT INTO originals_fts(originals_fts) VALUES ('integrity-check')");
       return db;
@@ -189,7 +191,7 @@ export function withIndex<T>(root: string, options: IndexOptions, query: (db: Da
   return indexSnapshot<T>(run => refreshSnapshot(root, options, run), query);
 }
 
-async function refreshSnapshot<T>(vault: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+async function refreshSnapshot<T>(vault: string, options: IndexOptions, query: (db: Database) => T, verify = false): Promise<T> {
   let db: Database | undefined;
   try {
     const state = options.stateDir ?? process.env.LUMIO_STATE_DIR ?? join(homedir(), ".local", "share", "lumio");
@@ -199,7 +201,7 @@ async function refreshSnapshot<T>(vault: string, options: IndexOptions, query: (
       throw new CoreError("VAULT_READ_FAILED", { key: "vault.could_not_scan_vault", args: [vault] }, { cause });
     });
     await mkdir(state, { recursive: true });
-    db = await openStore(join(state, "index.sqlite"), root);
+    db = await openStore(join(state, "index.sqlite"), root, verify);
     const [files, originals] = await Promise.all([scanVault(root), scanOriginals(root)]);
     const previous = new Map(db.query<{ path: string; mtime: number; size: number }, []>("SELECT * FROM files").all().map((f) => [f.path, f]));
     const current = new Set(files.map((f) => f.relativePath));
@@ -339,8 +341,44 @@ export function snippet(text: string, query: string): string {
 }
 
 /** Refresh the derived index without issuing a user query. */
-export async function updateIndex(root: string, options: IndexOptions = {}): Promise<void> {
-  await withIndex(root, options, () => {});
+export async function updateIndex(root: string, options: IndexOptions = {}, verify = false): Promise<void> {
+  await indexSnapshot<void>(run => refreshSnapshot(root, options, run, verify), () => {});
+}
+
+interface ReadScope {
+  refreshes: number;
+  reads: number;
+  pending: Map<string, Promise<void>>;
+  closed: boolean;
+}
+const scope = new AsyncLocalStorage<ReadScope>();
+
+/** Only for a bounded read phase. Close before handing off to a model or invoking tools.
+ * Share freshness work, never a permission decision, connection or query result. */
+export function withIndexReads<T>(run: (finish: () => {refreshes: number; reads: number}) => Promise<T>): Promise<T> {
+  const state: ReadScope = { refreshes: 0, reads: 0, pending: new Map(), closed: false };
+  const finish = () => {
+    state.closed = true;
+    state.pending.clear();
+    return { refreshes: state.refreshes, reads: state.reads };
+  };
+  return scope.run(state, async () => {
+    try { return await run(finish); } finally { finish(); }
+  });
+}
+
+export function scopedRead<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> | undefined {
+  const state = scope.getStore();
+  if (!state || state.closed || options.parse) return;
+  const key = JSON.stringify([root, options.stateDir ?? process.env.LUMIO_STATE_DIR]);
+  let ready = state.pending.get(key);
+  if (!ready) {
+    state.refreshes++;
+    ready = updateIndex(root, options);
+    state.pending.set(key, ready);
+  }
+  state.reads++;
+  return ready.then(() => readIndex(root, options, query));
 }
 
 /** Read the current index snapshot without scanning, parsing or modifying vault files. */

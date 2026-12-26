@@ -6,7 +6,7 @@ import { CoreError } from "@lumio/foundation";
 import { extractCitations, parseFrontmatter, resolveMarkdownPath } from "@lumio/knowledge";
 import { readOriginalFile } from "../originals.ts";
 import { unsupportedWorkNotes, vaultFileAt } from "../vault.ts";
-import { indexFailure, noteRef, snippet, withIndex, readIndex, type IndexOptions, type NoteRow } from "./store.ts";
+import { scopedRead, indexFailure, noteRef, snippet, withIndex, readIndex, type IndexOptions, type NoteRow } from "./store.ts";
 
 export interface QueryOptions extends IndexOptions { includePrivate?: boolean }
 export interface SearchOptions extends QueryOptions { type?: NoteRef["type"]; limit?: number }
@@ -89,6 +89,8 @@ interface Lookup {
 const pendingReads = new Map<string, { parse: IndexOptions["parse"]; group: Lookup[] }>();
 
 function lookupIndex<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+  const current = scopedRead(root, options, query);
+  if (current) return current;
   const key = JSON.stringify([root, options.stateDir]);
   const pending = pendingReads.get(key);
   if (pending && pending.parse !== options.parse) return withIndex(root, options, query);
