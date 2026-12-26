@@ -24,6 +24,7 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { useTopicActions } from "./topic-actions.tsx";
 import { DeskActivityPopover, TopicDialog, TopicManageModal } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, Notice, TopicCommand } from "@lumio/schema";
 import {
@@ -738,7 +739,7 @@ export function PaperDeskApp({
   // ── Topic & Paper Actions ──
   async function changeTopic(action: TopicCommand["action"]) {
     if (dirty.size && (action.op === "open" || action.op === "close" || action.op === "archive" || action.op === "home")) {
-      throw Error("请先保存正在编辑的内容");
+      throw Error(t("Save your edits first."));
     }
     await pendingLayout.current?.();
     await saving.current;
@@ -760,6 +761,21 @@ export function PaperDeskApp({
       throw error;
     }
   }
+
+  const topicActions = useTopicActions({
+    client: session.client,
+    conversation: conversationId,
+    tasks,
+    dirty,
+    open: deskMenuOpen || topicManageOpen,
+    change: async action => {
+      await changeTopic(action);
+      if (topicManageOpen) {
+        setTopicManageOpen(false);
+        if (action.op === "archive") setDeskMenuOpen(true);
+      }
+    },
+  });
 
   const updatePaperTitle = useCallback((deskId: string, paper: PaperRef, nextTitle: string) => {
     setDeskPapers(prev => {
@@ -1896,7 +1912,7 @@ export function PaperDeskApp({
         }}
         onOpenHome={openHomeForDesk}
         onOpenTopicManage={activeDesk.topic ? () => setTopicManageOpen(true) : undefined}
-        onChangeTopic={changeTopic}
+        actions={topicActions}
         onOpenOverview={() => setOverviewOpen(true)}
         onOpenNewTopic={() => setTopicDialog(true)}
       />
@@ -1936,6 +1952,7 @@ export function PaperDeskApp({
 
       <TopicManageModal
         open={topicManageOpen}
+        actions={topicActions}
         onClose={() => setTopicManageOpen(false)}
         topic={activeDesk.topic}
         conversation={conversationId}
