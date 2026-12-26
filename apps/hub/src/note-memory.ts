@@ -78,16 +78,6 @@ export class NoteMemory {
       .query("INSERT OR REPLACE INTO note_memory_rules VALUES(?,?,?,?)")
       .run(this.root, owner, rule.note, JSON.stringify(rule));
   }
-  private suspended(owner: string, rule: Rule) {
-    if (!this.organizing || rule.writer !== "ai") return false;
-    const pending = this.db
-      .query<{ pending: number }, [string, string, string]>(
-        `SELECT 1 AS pending FROM note_memory_jobs WHERE root=? AND owner=? AND scope=? AND completed IS NOT watermark AND attempts<3
-        UNION ALL SELECT 1 FROM note_maintenance_events WHERE root=?1 AND owner=?2 AND scope=?3 AND batch IS NULL LIMIT 1`,
-      )
-      .get(this.root, owner, rule.resources[0] ?? "free");
-    return !!pending;
-  }
   private async doc(note: string) {
     assertNoteVisible(this.db, note);
     return readKnowledgeDocument(this.config.vault, note, { stateDir: this.config.stateDir });
@@ -178,7 +168,6 @@ export class NoteMemory {
       .sort((a, b) => Number(b.writer === "human") - Number(a.writer === "human") || b.priority - a.priority);
     for (const rule of candidates) {
       if (results.length >= 8) break;
-      if (this.suspended(owner, rule)) continue;
       const resource = rule.resources.some((id) => ids.includes(id));
       if (!resource && (rule.resources.length || rule.mode !== "always")) continue;
       try {
