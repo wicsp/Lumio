@@ -1,4 +1,4 @@
-import { TypstPublished, TypstPublishRequest } from "@lumio/schema";
+import { MarkdownCommand, MarkdownResult, TypstPublished, TypstPublishRequest } from "@lumio/schema";
 import { ReadingFeed, ReadingCommand, ReadingUpdate, ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
 import {DeviceFileRequest,DeviceFileResult,DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "@lumio/schema";
@@ -347,6 +347,9 @@ export function createClient(options: { url: string; token?: string; language?: 
         if (cause instanceof ApiClientError) throw cause;
         throw transportError("无法读取 Hub 归档文件", status);
       }
+    },
+    assistantMarkdown(command:MarkdownCommand) {
+      return request("/v2/assistant/markdown",{},MarkdownResult,validate(MarkdownCommand,command));
     },
     memories() { return request("/v2/assistant/memories", {}, AssistantMemory.array()); },
     memoryCommand(input: AssistantMemoryCommandRequest) { return request("/v2/assistant/memory-commands", {}, AssistantMemoryCommandResult, validate(AssistantMemoryCommandRequest, input)); },

@@ -7,6 +7,8 @@ import { ParallelResearch } from "./parallel-research.ts";
 import { Readings } from "./readings.ts";
 import { topicTools } from "./topics.ts";
 import {SharedInput} from "./shared-input.ts";
+import { AssistantMarkdownStore } from "./assistant-markdown.ts";
+import type { SelectModel } from "./revisions.ts";
 import { Workspace } from "./workspace.ts";
 import { TaskTopics } from "./task-topics.ts";
 import { delegateTools } from "./foreground-delegate.ts";
@@ -124,6 +126,8 @@ export class BusinessModules {
   readonly projectDeliverySetup: ProjectDeliverySetup;
   readonly assistant: WorkbenchAssistant;
   readonly shared:SharedInput;
+  readonly markdown:AssistantMarkdownStore;
+  markdownModel:SelectModel = () => undefined;
   readonly assistantMain: AssistantMainConversations;
   readonly deskStore: DeskStore;
   readonly workbench: WorkbenchTools;
@@ -313,11 +317,23 @@ export class BusinessModules {
     },now);
     this.shared=new SharedInput(config,store,this,options.authorize??authorize,now);
     const workspace = new Workspace(store.db,now);
+    this.markdown = new AssistantMarkdownStore(store.db,now);
     const assistantContext: AssistantContext = {
-      piToolsForTurn:(input,scope)=>[
-        ...workspaceTools(workspace,store,this,options.authorize??authorize,input,scope),
-        ...delegateTools(store,this,options.authorize??authorize,config.assistantWorkOwner,input,scope),
-      ],
+      behaviorForTurn:(input,scope,pi)=>{
+        const {read,versions}=this.markdown.snapshot(scope.owner);
+        if (!pi && ![...versions.keys()].some(path=>path.startsWith("skills/"))) return {read};
+        const decide=options.authorize??authorize;
+        const tools=workspaceTools(workspace,store,this,decide,input,scope,versions);
+        if (pi) return {read,piTools:[...tools,...delegateTools(store,this,decide,config.assistantWorkOwner,input,scope)]};
+        const list=tools.find(tool=>tool.spec.name==="workspace__list");
+        const load=tools.find(tool=>tool.spec.name==="workspace__read");
+        if (!list || !load) return {read};
+        return {read,workspace:async({path,offset},ctx)=>{
+          if (path===undefined) return list.execute({prefix:"skills/",offset},ctx);
+          if (typeof path!=="string" || !path.startsWith("skills/")) return {error:"not_found"};
+          return load.execute({path},ctx);
+        }};
+      },
       text: msg, now, id, toolActor: store.assistantActor(),
       glance: {
         claim: (owner, glance, message) => { this.glances.claim(glance, owner, "message", message); },

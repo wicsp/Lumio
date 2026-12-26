@@ -7,7 +7,8 @@ const file = (root: string, suffix: string) => z.string().max(240)
   .regex(new RegExp(`^${root}/(?:${segment}/){0,5}${segment}\\.${suffix}$`, "u"));
 const script = file("scripts", "js");
 const scratch = file("scratch", "(?:txt|json|md)");
-export const WorkspacePath = z.union([script, file("skills","md"), scratch]);
+export const SkillPath = file("skills","md");
+export const WorkspacePath = z.union([script, SkillPath, scratch]);
 const content = z.string().min(1).max(12000);
 const input = z.string().max(8192);
 const sample = z.strictObject({ input, expected: z.unknown() });

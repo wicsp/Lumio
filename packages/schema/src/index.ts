@@ -358,6 +358,7 @@ export const CONTRACTS = {
   "exploration-command": ExplorationCommand,
   "decision-gate-binding": DecisionGateBinding,
   "decision-gate-binding-update": DecisionGateBindingUpdate,
+  "assistant-markdown-command": MarkdownCommand, "assistant-markdown-result": MarkdownResult,
   "workspace-list": WorkspaceCommands.list, "workspace-save": WorkspaceCommands.save,
   "workspace-read": WorkspaceCommands.read, "workspace-history": WorkspaceCommands.history,
   "workspace-run": WorkspaceCommands.run, "workspace-disable": WorkspaceCommands.disable,
@@ -403,3 +404,5 @@ export * from "./pi.ts";
 
 export * from "./device-files.ts";
 export * from "./typst.ts";
+export * from "./assistant-markdown.ts";
+import { MarkdownCommand, MarkdownResult } from "./assistant-markdown.ts";

@@ -2154,3 +2154,25 @@ dialog.pdf-preview { width: min(1120px, 96vw); max-width: 96vw; }
 .pdf-preview canvas { display: block; width: 100%; height: auto; }
 .pdf-preview .pdf-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .pdf-preview .pdf-tools input { width: min(220px,100%); margin-inline-start: auto; }
+
+.dialog.config-dialog { width:min(880px,calc(100vw - 24px)); }
+.config-body, .config-sheet { display:grid; gap:16px; grid-template-columns:minmax(0,1fr); }
+.config-row,.config-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.config-row input,.config-row select { flex:1; min-width:120px; max-width:100%; }
+.config-state { font-size:14px; color:var(--ink-3); margin-right:8px; }
+.config-status { color:var(--ink-2); overflow-wrap:anywhere; }
+.config-status:empty { display:none; }
+.config-surface { height:clamp(180px,40vh,440px); overflow:auto; padding:8px 16px; background:var(--hover); border-radius:12px; }
+.config-surface .cm-content { min-height:160px; font:16px/1.75 var(--sans); }
+.config-diff { font:14px/1.8 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.config-diff [data-op="+"] { color:var(--green); background:var(--green-wash); }
+.config-diff [data-op="-"] { color:var(--red); background:var(--red-wash); }
+.config-actions { justify-content:flex-end; }
+.config-dialog .dialog-foot { justify-content:space-between; }
+@media(max-width:640px) {
+  .config-dialog .dialog-body,.config-dialog .dialog-foot,.config-dialog .dialog-head { padding-inline:16px; }
+  .config-dialog .dialog-foot > button { display:none; }
+  .config-actions { width:100%; }
+  .config-dialog .btn { padding-inline:8px; }
+  .config-state { width:100%; }
+}

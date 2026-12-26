@@ -14,6 +14,7 @@ import {
 } from "@lumio/schema";
 import { readKnowledgeDocument, revisionHash } from "@lumio/storage";
 interface MemoryModules extends RevisionModules {
+  markdown: import("./assistant-markdown.ts").AssistantMarkdownStore;
   deskStore: import("./desk-store.ts").DeskStore;
   capabilities: import("./capabilities.ts").Capabilities;
   semantic: import("./semantic-search.ts").SemanticSearch;
@@ -622,7 +623,7 @@ export class NoteMemory {
             ...selected.settings,
             tools: [],
             messages: [
-              { role: "system", content: documentsOnly ? organize : organize + memoryOption },
+              { role: "system", content: organize(this.modules.markdown.snapshot(owner).read("prompts/knowledge.md")) + (documentsOnly ? "" : memoryOption) },
               {
                 role: "user",
                 content: JSON.stringify({

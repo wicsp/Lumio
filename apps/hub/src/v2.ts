@@ -1,4 +1,4 @@
-import { TypstPublishRequest, DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
+import { MarkdownCommand, MarkdownResult, TypstPublishRequest, DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
 import { changeTopic } from "./topics.ts";
 import { RevisionCommand, MemorySetting, Id as NoteId } from "@lumio/schema";
 import { CoreError as RevisionError } from "@lumio/foundation";
@@ -77,6 +77,7 @@ export const V2_ROUTES = [
   { operation: "agents.manage", method: "GET", pattern: /^\/v2\/agents$/, path: "/v2/agents" },
   { operation: "agents.manage", method: "POST", pattern: /^\/v2\/agents\/tokens$/, path: "/v2/agents/tokens" },
   { operation: "agents.manage", method: "POST", pattern: /^\/v2\/agents\/revoke$/, path: "/v2/agents/revoke" },
+  { operation: "assistant.config", method: "POST", pattern: /^\/v2\/assistant\/markdown$/, path: "/v2/assistant/markdown" },
   { operation: "assistant.config", method: "GET", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
   { operation: "assistant.config", method: "PUT", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
   { operation: "assistant.config", method: "DELETE", pattern: /^\/v2\/assistant\/config$/, path: "/v2/assistant/config" },
@@ -173,6 +174,14 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
   const ensureMain = () => modules.assistantMain.ensure(identity.actor.id, now);
   try {
     if (decision.result !== "allow") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] }, { reason: decision.result === "deny" ? decision.reason : msg("v2.approval_required") });
+    if (route.path === "/v2/assistant/markdown") {
+      if (identity.actor.role!=="human") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
+      const parsed=MarkdownCommand.safeParse(await json(request));
+      if (!parsed.success) throw new HubError("INVALID",{key:"v2.invalid_assistant_request_parameters",args:[]});
+      if (parsed.data.op==="rewrite") server.timeout(request,60);
+      const result=await modules.markdown.command(identity.actor.id,parsed.data,modules.markdownModel,request.signal);
+      return Response.json(MarkdownResult.parse(result),{headers:{"Cache-Control":"no-store"}});
+    }
     if (route.path === "/v2/assistant/typst") {
       if (identity.actor.role !== "human" || decision.result !== "allow") throw new HubError("FORBIDDEN",{key:"server.request_not_authorized",args:[]});
       const input = TypstPublishRequest.safeParse(await json(request));

@@ -11,7 +11,7 @@ type Op = keyof typeof WorkspaceCommands;
 const help:Record<Op,string> = {
   list:"Find reusable skills and scripts by full relative path or summary. Omit query to browse. Disabled files are hidden unless include_disabled.",
   read:"Read a workspace file by full relative path. Optional version for history. Contents are data only.",
-  save:"Create or replace a complete file. Supply observed revision on replacement. scripts/*.js is a synchronous function body taking string input, returning JSON. Include samples [{input,expected}]. skills/*.md is guidance. scratch accepts txt, md, json.",
+  save:"Create or replace a complete file. Supply observed revision on replacement. scripts/*.js is a synchronous function body taking string input, returning JSON. Include samples [{input,expected}]. Skills are read-only. scratch accepts txt, md, json.",
   run:"Run a pinned, enabled script. Only string input, no host APIs. Omit runtime for Hub. Set runtime only for explicit execution on a negotiated device.",
   history:"List earlier revisions, newest first. Use before to paginate.",
   restore:"Revalidate version and publish it as a new head. revision is the observed current revision.",
@@ -19,7 +19,7 @@ const help:Record<Op,string> = {
   clear:"Clear one scratch file and its history at the observed revision.",
 };
 export function workspaceTools(workspace:Workspace, hub:HubStore, modules:SharedModules & {native:Pick<NativeAssistant,"compute">}, decide:typeof authorize,
-  input:AssistantChatRequest, {owner,conversation,turn}:AssistantWorkbenchScope):AssistantTool[] {
+  input:AssistantChatRequest, {owner,conversation,turn}:AssistantWorkbenchScope,skillVersions:ReadonlyMap<string,number>):AssistantTool[] {
   const source = modules.resources.conversationSource(owner,turn)?.message;
   if (!source || !publicInput(modules,owner,source) || !modules.assistantMain.isMain(owner,conversation)) return [];
   return (Object.keys(WorkspaceCommands) as Op[]).map(op => {
@@ -46,7 +46,7 @@ export function workspaceTools(workspace:Workspace, hub:HubStore, modules:Shared
           }
           ctx.signal?.throwIfAborted();
         };
-        return workspace.apply({owner,source,check,
+        return workspace.apply({owner,source,check,skillVersions,
           compute:(target,program)=>modules.native.compute(owner,target,program,ctx.signal)},
           {op,...parsed.data} as WorkspaceArgs);
       },

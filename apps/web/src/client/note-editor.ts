@@ -22,6 +22,8 @@ import type { RailEntry } from "./side-rail.ts";
 type Hit = KnowledgeReferencesResult["hits"][number];
 type ReferenceCompletion = Completion & { hit: Hit; terms: string[] };
 interface Options {
+    /** Configuration source never renders embeds, remote images or link previews. */
+    sourceOnly?: boolean;
     value: string;
     imageOrigins?: ReadonlySet<string>;
     imageUpload?: NoteImageUpload;
@@ -113,7 +115,7 @@ export class NoteEditor {
                     this.lock.of(EditorState.readOnly.of(false)), EditorView.contentAttributes.of({ "aria-label": t("Note body"), spellcheck: "true" }),
                     EditorView.cspNonce.of(document.querySelector<HTMLMetaElement>('meta[name="lumio-style-nonce"]')?.content ?? ""),
                     ...(this.images ? [this.images.extension] : []),
-                    history(), markdown(), chineseQuoteInput, EditorView.lineWrapping, field,
+                    history(), markdown(), chineseQuoteInput, EditorView.lineWrapping, ...(options.sourceOnly ? [] : [field]),
                     Prec.highest(keymap.of([{ key: "Mod-s", run: () => { if (this.view.composing)
                                 return false; options.save?.(); return true; } }, { key: "Shift-Enter", run: () => this.applySelectedFootnote() }, ...completionKeymap.map(binding => ({ ...binding, run: binding.run ? ((view: EditorView) => view.composing ? false : binding.run!(view)) : undefined }))])),
                     keymap.of([...defaultKeymap, ...historyKeymap]),

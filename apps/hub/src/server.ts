@@ -155,6 +155,7 @@ async function startHubInstance(config: HubConfig, options: {
       if (profile) return modules!.ai.model(owner, profile);
       if (model) return { model: configuredModel(model), settings: { model: model.model } };
     };
+    modules.markdownModel = collectionModel;
     modules.topicCards = new TopicCards(modules,store,collectionModel,decide);
     const inbox = modules.inbox = new Inbox(config, store, modules.ai, () => modules!.trash,
       action => watch.exclusive(action), now, (path, message) => watch.issue(path, message), inboxProxy, { ...options.inbox, titleModel: collectionModel },
