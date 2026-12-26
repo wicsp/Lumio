@@ -534,3 +534,37 @@ test("global discussion follows stable origins, paging, replies and a return to 
     expect((await get({desk:a})).items[0]?.request_id).toBe(first);
   } finally {await f.close()}
 });
+
+test("deployment drains the admitted stream, rejects new generation and preserves exactly one saved exchange", async () => {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let calls = 0;
+  const f = await fixture({ async complete(_input, options) {
+    calls++;
+    options.token("partial");
+    started.resolve();
+    await release.promise;
+    return reply;
+  } });
+  try {
+    const { conversation } = AssistantMain.parse(await (await f.ensure()).json());
+    const request_id = randomUUID();
+    const stream = f.chat({request_id, conversation, message:"fixture", keep_running:true}, "application/x-ndjson").then(events);
+    await started.promise;
+    const stopping = f.hub.stop(3000);
+    const refused = await f.chat({conversation, message:"second"});
+    expect(refused.status).toBe(503);
+    expect(ApiError.parse(await refused.json()).error.reason).toBe("chat-not-admitted");
+    const alreadySaved = await f.chat({request_id, conversation, message:"fixture", keep_running:true});
+    expect(alreadySaved.status).toBe(503);
+    expect(await alreadySaved.text()).toBe("");
+    release.resolve();
+    expect((await stream).at(-1)?.type).toBe("result");
+    await stopping;
+    await f.restart();
+    const saved = AssistantConversationDetail.parse(await (await f.api(`/v2/assistant/conversations/${conversation}`, "GET")).json());
+    expect(saved.turns).toHaveLength(1);
+    expect(saved.turns[0]).toMatchObject({request_id, status:"done"});
+    expect(saved.messages.map(m => m.role)).toEqual(["user", "assistant"]);
+    expect(calls).toBe(1);
+  } finally { release.resolve(); await f.close(); }
+});

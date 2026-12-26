@@ -128,3 +128,22 @@ test("Mio rotation verifies the newest two, preserves pins and daily recovery po
     expect(run("apply","never").success).toBe(true);
   } finally { rmSync(temp,{recursive:true,force:true}); }
 });
+
+test("Mio waits for consecutive idle samples, fails closed on read errors and bounds the drain", () => {
+  const text = readFileSync(join(import.meta.dir,"deploy-mio.sh"),"utf8");
+  const body = text.slice(text.indexOf("wait_idle()"), text.indexOf("verify_web()"));
+  const run = (result: string) => Bun.spawnSync(["bash","-c",`
+    set -eu
+    n=0
+    sleep() { :; }
+    check_idle() { n=$((n+1)); ${result}; }
+    ${body}
+    wait_idle
+    echo "$n"
+  `]);
+  expect(run("if (( n == 2 )); then return 75; fi").stdout.toString().trim()).toBe("4");
+  expect(run("return 42").exitCode).toBe(42);
+  expect(run("return 75").exitCode).toBe(1);
+  expect(text.lastIndexOf("\nwait_idle\n")).toBeGreaterThan(text.indexOf("cp -a"));
+  expect(text).not.toContain('restart "$hub" "$runtime" "$proxy"');
+});

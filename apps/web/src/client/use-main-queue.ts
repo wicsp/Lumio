@@ -3,7 +3,7 @@ import type { Session } from "./api.ts";
 import { errorText } from "./api.ts";
 import { lang } from "./i18n.ts";
 import { drafts } from "./drafts.ts";
-import { deliverInputs, Outbox, pendingInputs, type DraftInput, type PendingInput } from "./main-outbox.ts";
+import { deliverInputs, MissingReceipt, Outbox, pendingInputs, type DraftInput, type PendingInput } from "./main-outbox.ts";
 
 export function useMainQueue(session: Session, ensure: () => Promise<string>) {
   const [store] = useState(() => drafts());
@@ -12,6 +12,8 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
   const [legacy, setLegacy] = useState(() => store.read<DraftInput[]>("main-input-queue") ?? []);
   const [pending, setPending] = useState<PendingInput[]>([]);
   const [issue, setIssue] = useState("");
+  const [missing, setMissing] = useState<string>();
+  const manualRequest = useRef<string | undefined>(undefined);
   const [paused, pause] = useState(false);
   const [active, setActive] = useState<string>();
   const wake = useRef(() => {});
@@ -30,6 +32,8 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
         return;
       }
       working = true;
+      const manual = manualRequest.current;
+      manualRequest.current = undefined;
       clearTimeout(timer);
       let sending = false;
       let retry = false,
@@ -50,17 +54,24 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
           watch = rows.length > 0;
         };
         try {
-          if (saved.length) await deliverInputs(session.client, box, id, signal, refresh);
+          if (saved.length) await deliverInputs(session.client, box, id, signal, refresh, undefined, manual);
+          setMissing(undefined);
           sending = false;
           setIssue("");
         } finally {
           await refresh();
         }
-      } catch {
+      } catch (cause) {
         if (!signal.aborted) {
           // A failed list poll is not a failed send. Retain the last known
           // queue and only surface actionable outbox problems.
-          if (sending) setIssue(lang() === "zh" ? "消息保存在本机，等待确认送达。" : "Saved locally. Waiting for delivery confirmation.");
+          if (cause instanceof MissingReceipt) {
+            setMissing(cause.request);
+            setIssue(lang() === "zh" ? "未查到送达回执，草稿已保存在本机。" : "No delivery receipt. Draft saved on this device.");
+          } else if (sending) {
+            setMissing(undefined);
+            setIssue(lang() === "zh" ? "消息保存在本机，等待确认送达。" : "Saved locally. Waiting for delivery confirmation.");
+          }
           retry = true;
         }
       } finally {
@@ -137,8 +148,10 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
     withdraw,
     start: setActive,
     finish,
+    missing,
     retry: () => {
-      pause(false);
+      if (missing) manualRequest.current = missing;
+      if (!issue) pause(false);
       wake.current();
     },
   };

@@ -22,7 +22,7 @@ export async function run(args: string[], options: Parameters<typeof startHub>[1
     else {
       const hub = await withLanguage("en", () => startHub(readConfig(), options));
       console.log(`Lumio Hub ${version}: http://${(hub.server.hostname ?? "127.0.0.1").includes(":") ? `[${hub.server.hostname}]` : hub.server.hostname}:${hub.server.port}`);
-      const shutdown = () => { void hub.stop(); };
+      const shutdown = () => { void hub.stop(15_000); };
       process.once("SIGTERM", shutdown);
       process.once("SIGINT", shutdown);
     }

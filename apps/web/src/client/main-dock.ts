@@ -3,7 +3,7 @@
  * 随消息发送焦点快照；执行助手的展示动作（面板、跳转、高亮）；显示话题分隔与提醒。
  * 跳转与高亮由工作台执行（views/workbench.ts）；人正在操作时跳转降级为「带我过去」。
  */
-import { MainChatRecovery } from "./main-chat-recovery.ts";
+import { MainChatRecovery, streamInterrupted, refusedBeforeStart } from "./main-chat-recovery.ts";
 import { WORKBENCH_TOOLS, toolName } from "@lumio/schema";
 import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction, WorkbenchPresentation } from "@lumio/schema";
 import { errorText, type Client, type HubExtras } from "./api.ts";
@@ -191,17 +191,22 @@ export class MainDock {
         const main = await this.client.assistantMain(newRequestId("main"));
         const page = await this.client.conversationMessages(main.conversation, { include_latest_turn: true });
         if (this.disposed) return;
-        this.recovery = new MainChatRecovery(this.client, main.conversation, (saved, recovered) => {
+        this.recovery = new MainChatRecovery(this.client, main.conversation, (saved, recovered, target) => {
           this.renderHistory(saved.messages, saved.next_before ? this.olderMessages(main.conversation, saved.next_before) : undefined);
           if (recovered || this.recovering) {
-            this.recovering = saved.latest_turn?.status === "running";
+            this.recovering = target?.status === "running";
             this.setBusy(this.recovering);
             clear(this.notice, this.recovering ? h("p", { class: "muted dock-recovering" }, t("Still working"))
-              : saved.latest_turn?.error ? failure(saved.latest_turn.error) : null);
+              : target?.status === "unknown" ? this.review()
+              : target?.error ? failure(target.error) : null);
             void this.refreshPersonal();
           }
-        }, cause => clear(this.notice, failure(errorText(cause), () => this.recovery?.resume())));
+        }, cause => clear(this.notice, failure(errorText(cause), () => this.recovery?.resume())), state => {
+          if (state === "unconfirmed") clear(this.notice, this.review());
+          if (state === "waiting") clear(this.notice, h("p", { class: "muted" }, t("Saved, awaiting reply")));
+        });
         this.recovery.accept(page);
+        if (this.recovery.requestId && this.recovery.requestId !== page.latest_turn?.request_id) this.recovery.resume();
         this.conversation = main.conversation;
         this.personalApprovals.open(main.conversation);
         // 工作台的首份快照可能先于历史到达；若还在读取，applyCounts 会把它送来。
@@ -359,7 +364,7 @@ export class MainDock {
     try {
       for await (const event of this.client.assistantEvents(request, controller.signal)) {
         if (this.disposed || controller.signal.aborted) return;
-        terminal = event.type === "error" || event.type === "result";
+        terminal = event.type === "result";
         const nearBottom = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 160;
         started = true;
         if (event.type === "token") { streamed += event.delta; content.innerHTML = renderMarkdown(streamed); }
@@ -406,15 +411,18 @@ export class MainDock {
           if (final && final !== streamed) { streamed = final; content.innerHTML = renderMarkdown(final); }
           reply = replies.at(-1)?.content ?? "";
         }
-        else if (event.type === "error") clear(this.notice, failure(event.error));
+        else if (event.type === "error") break;
         if (nearBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
       }
     } catch (cause) {
       if (this.disposed || controller.signal.aborted) return;
-      // A lost first response does not tell us whether the Hub accepted the request.
-      if (!started && !this.text.value) {
-        this.text.value = message;
-        this.text.dispatchEvent(new Event("input"));
+      if (streamInterrupted(cause)) return;
+      if (!started && refusedBeforeStart(cause)) {
+        terminal = true;
+        if (!this.text.value) {
+          this.text.value = message;
+          this.text.dispatchEvent(new Event("input"));
+        }
         block.remove();
         this.messages.lastElementChild?.remove();
       }
@@ -429,6 +437,11 @@ export class MainDock {
       if (started && !this.disposed) void this.refreshPersonal();
       if (noticesChanged && !this.disposed) this.host.refreshNotices();
     }
+  }
+
+  private review() {
+    return h("div", { class:"notice" }, t("Check the operation before repeating it."),
+      h("button", { type:"button", class:"btn btn-small", onclick:() => this.host.navigate("assistant", this.conversation) }, t("View record")));
   }
 
   private setBusy(busy: boolean): void {

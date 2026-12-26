@@ -1,4 +1,4 @@
-import { MainChatRecovery } from "../main-chat-recovery.ts";
+import { MainChatRecovery, streamInterrupted, refusedBeforeStart } from "../main-chat-recovery.ts";
 import { NativeSessionPanel } from "../native-session.ts";
 import { personalReceiptLabel } from "./personal.ts";
 import { PersonalTodoApprovals } from "../personal-todo-approvals.ts";
@@ -80,9 +80,12 @@ export class AssistantPane {
 
   private watchMain(id: string) {
     this.recovery?.close();
-    this.recovery = new MainChatRecovery(this.client, id, (page, recovered) => {
+    this.recovery = new MainChatRecovery(this.client, id, (_page, recovered, target) => {
       if (!this.active || this.sending || this.current !== id || this.mode !== "chat") return;
-      if (recovered && page.latest_turn?.status !== "running") void this.openConversation(id);
+      if (recovered && target?.status !== "running") {
+        if (target && this.uncertain?.request_id === target.request_id) this.uncertain = undefined;
+        void this.openConversation(id);
+      }
     }, cause => { if (this.active) clear(this.notice, failure(errorText(cause))); });
   }
 
@@ -193,7 +196,6 @@ export class AssistantPane {
   private restoreDraft(): void {
     const draft = this.store.read<{text:string;uncertain?:AssistantChatRequest;nativeCreate?:NativeCreate}>(`chat:${this.current ?? "new"}`);
     this.text.value = draft?.text ?? ""; this.uncertain = draft?.uncertain; this.nativeCreate = draft?.nativeCreate;
-    if (!this.text.value && this.uncertain) this.text.value = this.uncertain.message;
   }
 
   private loadProfiles(): Promise<void> {
@@ -312,6 +314,7 @@ export class AssistantPane {
     this.renderProfiles();
     this.setBusy(false);
     clear(this.notice); this.showWelcome(); this.markCurrent();
+    if (this.uncertain && !this.text.value) this.checkNotice(this.uncertain);
     this.layout.classList.remove("show-side");
     this.text.focus();
   }
@@ -494,7 +497,23 @@ export class AssistantPane {
       }).catch(() => { /* The refresh button still reads the saved conversation. */ });
     }
     this.setBusy(this.sending);
-    if (turn && turn.status !== "done") clear(this.notice, h("div", { class: "notice" }, icon("alert"), h("span", {}, `${TURN_LABEL[turn.status]}${turn.error ? `：${turn.error}` : ""}`)));
+    const unresolved = this.uncertain;
+    const saved = unresolved && detail.turns.find(t => t.request_id === unresolved.request_id);
+    if (saved && saved.status !== "running") {
+      this.uncertain = undefined;
+      this.captureDraft();
+    }
+    if (unresolved && !saved && !this.text.value) this.checkNotice(unresolved);
+    else if (saved?.status === "unknown" || turn?.status === "unknown") {
+      const uncertain = saved?.status === "unknown" ? saved : turn;
+      const message = detail.messages.find(m => m.turn === uncertain?.id && m.role === "user");
+      clear(this.notice, h("div", {class:"notice"}, t("Check the operation before repeating it."),
+        h("button", {type:"button", class:"btn btn-small", onclick:() => {
+          if (message) this.messages.querySelector<HTMLElement>(`[data-message="${message.id}"]`)?.scrollIntoView({block:"center"});
+          else void this.openConversation(detail.conversation.id);
+        }}, t("View record"))));
+    }
+    else if (turn && turn.status !== "done") clear(this.notice, h("div", { class: "notice" }, icon("alert"), h("span", {}, `${TURN_LABEL[turn.status]}${turn.error ? `：${turn.error}` : ""}`)));
     else clear(this.notice);
     this.markCurrent();
     const wanted = this.targetMessage;
@@ -606,7 +625,7 @@ export class AssistantPane {
     // Progress sits in the reply's own row, so waiting and thinking line up with the answer that follows.
     this.messages.append(this.userBubble(request.message), this.assistantBlock(h("div", {}, progress.element, content, tools)));
     this.scroller.scrollTop = this.scroller.scrollHeight;
-    let complete = false, streamedText = "";
+    let complete = false, rejected = false, streamedText = "";
     let renderTimer: ReturnType<typeof setTimeout> | undefined;
     const renderStream = () => {
       renderTimer = undefined;
@@ -650,12 +669,14 @@ export class AssistantPane {
           }
         }
         else if (event.type === "result") { complete = true; this.current = event.messages[0]?.conversation ?? this.current; }
-        else if(event.type==="error")clear(this.notice, failure(event.error));
+        else if (event.type === "error") break;
         const nearBottom = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 120;
         if (nearBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
       }
     } catch (cause) {
-      if (this.active) clear(this.notice, h("div", { class: "notice" }, icon("alert"), h("span", {}, this.controller.signal.aborted ? t("Stopped receiving. Checking what was saved…") : t("{0} Checking what was saved…", errorText(cause)))));
+      rejected = !streamTurn && refusedBeforeStart(cause);
+      if (this.active && !streamInterrupted(cause) && !this.controller.signal.aborted)
+        clear(this.notice, failure(errorText(cause)));
     } finally {
       progress.finish();
       this.nativeTurn = undefined;
@@ -663,8 +684,8 @@ export class AssistantPane {
       if (this.active) hydrateResourceCards(content, this.client, this.navigate);
       content.classList.remove("streaming");
       if (this.active) {
-        this.recovery?.finish(this.controller, complete);
-        await this.inspect(request, complete);
+        this.recovery?.finish(this.controller, complete || rejected);
+        await this.inspect(request, complete, rejected);
         this.controller = undefined; this.setBusy(false);
         void this.loadConversations();
         if (this.active && !this.root.hidden) this.text.focus();
@@ -672,8 +693,21 @@ export class AssistantPane {
     }
   }
 
-  /** 以服务端记录为准：找到这次 request_id 的轮次才算已保存，否则保留草稿，不自动重发。 */
-  private async inspect(request: AssistantChatRequest, complete: boolean): Promise<void> {
+  private checkNotice(request: AssistantChatRequest) {
+    clear(this.notice, h("div", {class:"notice"}, t("Delivery unconfirmed. Check the record before sending again."),
+      h("button", {type:"button", class:"btn btn-small", onclick:() => void this.inspect(request, false)}, t("View record"))));
+  }
+
+  private async inspect(request: AssistantChatRequest, complete: boolean, rejected = false): Promise<void> {
+    const generation = this.generation;
+    const stale = () => !this.active || generation !== this.generation || this.uncertain?.request_id !== request.request_id;
+    if (rejected) {
+      if (!this.text.value) {
+        this.text.value = request.message;
+        this.text.dispatchEvent(new Event("input"));
+      }
+      return;
+    }
     try {
       let detail: AssistantConversationDetail | undefined;
       if (this.current) detail = await this.client.conversation(this.current);
@@ -682,27 +716,21 @@ export class AssistantPane {
         for (const conversation of conversations.slice().sort((a, b) => b.updated.localeCompare(a.updated))) {
           const candidate = await this.client.conversation(conversation.id);
           if (candidate.turns.some(turn => turn.request_id === request.request_id)) { detail = candidate; break; }
-          if (!this.active) return;
+          if (stale()) return;
         }
       }
-      if (!this.active) return;
+      if (stale()) return;
       if (detail && detail.turns.some(turn => turn.request_id === request.request_id)) {
         const tools = await this.hub.assistantTools(detail.conversation.id).catch(() => []);
-        if (!this.active) return;
+        if (stale()) return;
         this.selectedProfile = request.profile ?? DEFAULT;
         this.renderDetail(detail, tools);
         const turn = detail.turns.find(value => value.request_id === request.request_id)!;
         if (turn.status === "running") clear(this.notice, h("div", { class: "notice" }, icon("alert"), h("span", {}, t("The Hub is still working on it. Refresh later to see the result. The request was not sent again."))));
         else { this.uncertain = undefined; this.store.remove(`chat:${request.conversation ?? "new"}`); this.captureDraft(); }
-      } else if (!complete) {
-        this.text.value = request.message; this.text.dispatchEvent(new Event("input"));
-        clear(this.notice, failure(t("This message wasn't found in the saved history. Your draft is back in the box — check the conversation list before sending again.")));
-      }
+      } else if (!complete) this.checkNotice(request);
     } catch {
-      if (this.active) {
-        this.text.value = request.message; this.text.dispatchEvent(new Event("input"));
-        clear(this.notice, failure(t("Couldn't check the saved history. Your draft is back in the box; once you're reconnected, check the history first. Nothing is resent automatically.")));
-      }
+      if (!stale() && !complete) this.checkNotice(request);
     }
   }
 

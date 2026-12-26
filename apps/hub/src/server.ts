@@ -386,7 +386,7 @@ async function startHubInstance(config: HubConfig, options: {
     modules.collections.start();
     modules.glances.start(() => modules!.voiceIdeas.recoverPending());
   } catch (cause) { modules?.stop(); await modules?.recovery.stop(); await modules?.delivery.stop(); await modules?.noteMemory?.stop(); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox?.stop(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await vaultWatch?.stop(); store.close(); throw cause; }
-  return { server, store, modules: modules!, async stop() { modules?.stop(); await modules?.recovery.stop(); await modules?.delivery.stop(); await modules?.noteMemory?.stop(); await modules?.native.stop(); await server.stop(true); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox.stop(); await modules?.speech.drain(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await modules?.artifacts.drain(); await vaultWatch?.stop(); store.close(); } };
+  return { server, store, modules: modules!, async stop(graceMs: number) { await modules?.drainChats(graceMs); modules?.stop(); await modules?.recovery.stop(); await modules?.delivery.stop(); await modules?.noteMemory?.stop(); await modules?.native.stop(); await server.stop(true); await modules?.personal?.drain(); await modules?.imageHosting?.stop(); await modules?.glances?.stop(); await modules?.collections?.stop(); await modules?.inbox.stop(); await modules?.speech.drain(); await modules?.trash?.stop(); await modules?.notices.stop(); await modules?.explorations.stop(); await modules?.notifications.stop(); await modules?.artifacts.drain(); await vaultWatch?.stop(); store.close(); } };
 }
 
 /** One Hub or offline migration owns a state directory. OS locks disappear on crashes, without deleting lock files. */
@@ -394,6 +394,6 @@ export async function startHub(config: HubConfig, options: Parameters<typeof sta
   const lease = await acquireStateLease(config.stateDir);
   try {
     const hub = await withLanguage("en", () => startHubInstance(config, options)); let stopped: Promise<void> | undefined;
-    return { ...hub, stop() { stopped ??= hub.stop().finally(() => lease.close()); return stopped; } };
+    return { ...hub, stop(graceMs = 0) { stopped ??= hub.stop(graceMs).finally(() => lease.close()); return stopped; } };
   } catch (cause) { lease.close(); throw cause; }
 }
