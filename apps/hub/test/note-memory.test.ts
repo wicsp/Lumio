@@ -323,6 +323,35 @@ test("shared history differentiates human, agent, human and survives a business 
   }
 });
 
+test("foreground keeps the saved memory while queued and drafting, then sees the committed revision", async () => {
+  const f = await fixture();
+  try {
+    const policy = { mode: "always", topics: ["quartz"], title: "Quartz" };
+    f.draft({ ...policy, body: "saved conclusion" });
+    await f.chat("quartz decision");
+    await f.drain();
+    const note = (await f.catalog()).rules[0]!.note;
+    const first = await f.doc(note);
+    const agent = { actor: f.hub.store.assistantActor(), label: "assistant-tools" };
+    const loaded = () => f.hub.modules.noteMemory!.load(f.actor.id, agent, []);
+    const sent = () => JSON.parse(f.requests.at(-1)!.messages[0]!.content.split("\n").at(-1)!).working_notes;
+    f.draft({ ...policy, note, body: "new conclusion" });
+    await f.chat("revise quartz");
+    await f.chat("one more constraint");
+    expect(sent()).toMatchObject([{ note, revision: first.revision, body: "saved conclusion" }]);
+    let during: Awaited<ReturnType<typeof loaded>> | undefined;
+    f.beforeDraft(async () => { during = await loaded(); });
+    await f.drain();
+    expect(during).toMatchObject([{ note, revision: first.revision, body: "saved conclusion" }]);
+    const second = await f.doc(note);
+    expect(second.revision).not.toBe(first.revision);
+    await f.chat("next question");
+    expect(sent()).toMatchObject([{ note, revision: second.revision, body: "new conclusion" }]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("organizer off still allows reading and correcting existing memory", async () => {
   const f = await fixture(), before=process.env.LUMIO_NOTE_ORGANIZE;
   try {
@@ -392,15 +421,20 @@ test("assistant pin quota, private exclusions and no automatic expansion of an a
 test("a stale organizer cannot overwrite a human correction and revoked reads disappear", async () => {
   const f = await fixture();
   try {
+    f.draft({ title: "Quartz", mode: "always", topics: ["quartz"], body: "first judgment" });
     await f.chat("quartz decision");
     await f.drain();
     const note = (await f.catalog()).rules[0]!.note;
     await f.chat("quartz decisions continued");
+    let duringEdit: string | undefined;
     f.draft({ note, title: "Obsolete", mode: "always", topics: ["quartz"], body: "stale output" });
     f.beforeDraft(async () => {
       expect((await f.edit(note, "new judgment")).ok).toBe(true);
+      const agent = { actor: f.hub.store.assistantActor(), label: "assistant-tools" };
+      duringEdit = (await f.hub.modules.noteMemory!.load(f.actor.id, agent, []))[0]?.body;
     });
     await f.drain().catch((error) => expect(error.code).toBe("CONFLICT"));
+    expect(duringEdit).toBe("new judgment");
     expect((await f.doc(note)).document.body).toBe("new judgment");
     f.revoke();
     await f.chat("quartz continuation");
