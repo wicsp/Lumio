@@ -24,6 +24,7 @@ import {
 } from "@lumio/storage";
 import type { AssistantModel } from "@lumio/assistant";
 export interface RevisionModules {
+  noteMemory?: { canPublish(owner: string, group: string, note: string): boolean };
   assistantStore: import("@lumio/storage").SqliteAssistantStore;
   resources: import("./resources.ts").Resources;
   inbox: import("./inbox.ts").Inbox;
@@ -76,6 +77,8 @@ export function publicInput(
     turn,
     ids: [...new Set(ids)],
     desk: input.focus?.scene?.desk,
+    right: input.focus?.scene?.right?.id,
+    reply: input.reply_to,
     draft: input.focus?.scene?.draft,
     page: input.focus?.primary?.id,
     excerpt: input.focus?.selection_text ?? input.focus?.scene?.viewport,
@@ -283,7 +286,13 @@ export class Revisions {
           "version:" + row.seq,
         );
       },
-      guard,
+      async () => {
+        await guard();
+        if (origin.maintenance && !this.modules.noteMemory?.canPublish(identity.actor.id, origin.maintenance.group, row.note)) {
+          this.journal.state(row.seq, "conflict");
+          conflict();
+        }
+      },
     );
   }
   private async rewriteBasis(seq: number, identity: Identity) {

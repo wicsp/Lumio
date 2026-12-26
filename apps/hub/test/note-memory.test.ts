@@ -927,6 +927,268 @@ async function speakOnPage(f: Awaited<ReturnType<typeof fixture>>, message: stri
   expect(r.ok).toBe(true);
 }
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function openTopic(f: Fixture, title: string, home?: string) {
+  const expected_revision = f.hub.modules.deskStore.get(f.actor.id).revision;
+  const response = await f.call("desk?topics=command", {
+    request_id: randomUUID(), expected_revision, action: { op: "open", title, home },
+  }, undefined, "PUT");
+  const state = DeskState.parse(await response.json());
+  return state.topics!.find(t => t.id === state.active_desk)!;
+}
+
+async function discuss(f: Fixture, topic: Awaited<ReturnType<typeof openTopic>>, message: string, reply?: string) {
+  const response = await f.call("assistant/chat", {
+    conversation: f.main, request_id: randomUUID(), message,
+    reply_to: reply ? { request_id: reply, role: "assistant" } : undefined,
+    focus: { section: "knowledge", primary: { module: "knowledge", id: topic.home },
+      scene: { desk: topic.id, revision: f.hub.modules.deskStore.get(f.actor.id).revision,
+        displayed: [], timezone: "UTC", captured_at: new Date().toISOString() } },
+  });
+  return AssistantChatResult.parse(await response.json()).turn;
+}
+
+function organizePacket(f: Fixture) {
+  const request = f.requests.findLast(r => r.messages[0]?.content.startsWith("Organize"))!;
+  return JSON.parse(request.messages[1]!.content);
+}
+
+test("a deployment follow-up cannot append a summary or link to the displayed unrelated topic", async () => {
+  const f = await fixture([], false, "测试通过后合并并部署到 Mio。");
+  try {
+    const desk = await openTopic(f, "自媒体运营");
+    const before = await f.doc(desk.home);
+    const history = await f.page(desk.home);
+    await f.chat("这两项修改测试后怎么发布？");
+    const prior = f.hub.modules.assistantStore.latestTurn(f.main)!;
+    f.draft(null);
+    await f.drain();
+    await discuss(f, desk, "那还需要我确认部署到 Mio 吗？", prior.request_id);
+    f.draft({ create: { title: "Mio 发布约定", body: "先测试再部署。" },
+      edits: [{ index: 0, text: "部署约定 {{new}}" }] });
+    await f.drain();
+    expect(await f.doc(desk.home)).toEqual(before);
+    expect(await f.page(desk.home)).toEqual(history);
+    expect(organizePacket(f).ordinary[0].home).toBe(false);
+    await discuss(f, desk, "继续按刚才说的发布。");
+    f.draft({ edits: [{ index: 0, subject: "自媒体运营", text: "错误归属" }] });
+    await f.drain();
+    expect(await f.doc(desk.home)).toEqual(before);
+  } finally { await f.close(); }
+});
+
+test("a task's explicit owner wins over the sending desk, reference, restart and subsequent switch", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const dev = await openTopic(f, "Lumio 开发");
+    const desk = await openTopic(f, "自媒体运营");
+    const before = await f.doc(desk.home);
+    plan.push(async () => [{ name: "work__task__create", args: {
+      title: "在知识库编辑提示词", topic_ids: [dev.id], references: [{ module: "knowledge", id: desk.home }],
+    } }]);
+    const turn = await discuss(f, desk, "好的，让 Codex 改掉吧");
+    const receipt = WorkCommandResult.parse(f.hub.modules.assistantStore.calls(turn.id).at(-1)?.result);
+    if (receipt.kind !== "task") throw Error("task");
+    expect(receipt.task.topic_ids).toEqual([dev.id]);
+    const next = await openTopic(f, "旅行");
+    const untouched = await f.doc(next.home);
+    await f.restart();
+    f.beforeDraft(async () => {
+      await openTopic(f, "Another unrelated desk");
+      const edits = organizePacket(f).ordinary.map(({ index }: { index: number }) => ({ index, text: "提示词 {{new}}" }));
+      f.draft({ create: { title: "提示词编辑", body: "下一轮生效" }, edits });
+    });
+    await f.drain();
+    expect(await f.doc(desk.home)).toEqual(before);
+    expect(await f.doc(next.home)).toEqual(untouched);
+    expect((await f.doc(dev.home)).document.body).toContain("[提示词编辑]");
+    expect(organizePacket(f).ordinary.map((n: {home:boolean}) => n.home)).toEqual([true, false]);
+  } finally { await f.close(); }
+});
+
+test("Pi delegation uses the created task's topic even before dispatch approval", async () => {
+  const f = await fixture();
+  try {
+    const dev = await openTopic(f, "Lumio 开发");
+    const desk = await openTopic(f, "自媒体运营");
+    const before = await f.doc(desk.home);
+    const owner = f.actor.id;
+    const runtime = f.hub.store.createActor("device", "runtime").id;
+    f.hub.store.createToken("device", "device");
+    f.hub.store.registerRuntime(runtime, { protocol_version: 2, name: "server",
+      engines: [{ name: "codex", version: "synthetic", sandbox: "os" }],
+      features: ["stage_permissions"], tags: [], max_concurrent: 1 }, new Date("2026-12-15T12:00:00Z"));
+    const { ai, native } = f.hub.modules;
+    const connection = ai.connection(owner, {
+      name: "Fixture", kind: "openai-compatible", host: "hub", base_url: "https://fixture.example/v1",
+    });
+    const profile = ai.profile(owner, { name: "Fast", connection: connection.id, engine: "lumio", model: "fast" });
+    await native.setForeground(owner, { profile: profile.id, request_id: randomUUID(), expected_revision: 0, tool_protocol: "pi" });
+    const selected = ai.model(owner, profile.id);
+    spyOn(ai, "model").mockReturnValue(selected);
+    spyOn(selected.model, "complete").mockResolvedValue({ content: "", tool_calls: [
+      { id: randomUUID(), name: "exec", args: { command: "delegate", args: {
+        title: "编辑提示词", to: "codex@server", topic_ids: [dev.id],
+      } } },
+    ] });
+    const turn = await discuss(f, desk, "好的，让 Codex 改掉吧");
+    const call = f.hub.modules.assistantStore.calls(turn.id).at(-1);
+    expect(call).toMatchObject({ name: "work__delegate", status: "succeeded", result: { kind: "proposal" } });
+    f.draft({ edits: [{ index: 0, text: "动态加载提示词。" }] });
+    await f.drain();
+    expect((await f.doc(dev.home)).document.body.trim()).toBe("动态加载提示词。");
+    expect(await f.doc(desk.home)).toEqual(before);
+  } finally { await f.close(); }
+});
+
+test("same-topic discussion can ground an automatic home link in the user's own subject", async () => {
+  const f = await fixture();
+  try {
+    const desk = await openTopic(f, "自媒体运营");
+    await discuss(f, desk, "自媒体运营每周五复盘选题。");
+    f.draft({ create: { title: "选题复盘", body: "每周五复盘。" },
+      edits: [{ index: 0, subject: "自媒体运营", text: "每周五 {{new}}" }] });
+    await f.drain();
+    expect((await f.doc(desk.home)).document.body).toContain("[选题复盘]");
+  } finally { await f.close(); }
+});
+
+test("two tasks from one input abstain together, late results retain only their own topic and evidence", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const a = await openTopic(f, "Search");
+    const b = await openTopic(f, "Reading");
+    const desk = await openTopic(f, "Publishing");
+    const before = await f.doc(desk.home);
+    plan.push(async () => [a, b].map(t => ({
+      name: "work__task__create", args: { title: t.title, topic_ids: [t.id] },
+    })));
+    const turn = await discuss(f, desk, "Investigate these two changes separately.");
+    const tasks = f.hub.modules.assistantStore.calls(turn.id).flatMap(call => {
+      const result = WorkCommandResult.safeParse(call.result).data;
+      return result?.kind === "task" ? [result.task] : [];
+    });
+    expect(tasks.map(t => t.topic_ids)).toEqual([[a.id], [b.id]]);
+    const source = f.hub.modules.assistantStore.userMessage(f.main, turn.id)!.id;
+    f.draft({ edits: [{ index: 0, text: "Combined." }] });
+    await f.drain();
+    expect(f.requests.filter(r => r.messages[0]!.content.startsWith("Organize"))).toHaveLength(0);
+    const { Jobs } = await import("../src/jobs.ts");
+    const runtime = f.hub.store.createActor("worker", "runtime").id;
+    const jobs = new Jobs(f.hub.store);
+    const now = new Date("2026-12-15T12:00:00Z");
+    const switched = await openTopic(f, "Travel");
+    const other = await f.doc(switched.home);
+    for (const task of tasks) {
+      const job = jobs.create({ runtime, run: { kind: "command", argv: ["/bin/true"] },
+        workdir: "~", timeout_seconds: 30, source: { task: task.id, round: 1 } }, now);
+      f.hub.store.executionStore.save({ ...job, status: "done", result: {
+        job: job.spec.id, lease: job.spec.lease, status: "done", finished: now.toISOString(),
+      } });
+      f.hub.modules.noteMemory!.enqueueFinding(f.actor.id, source, job.spec.id, task.title + " result.");
+    }
+    await f.restart();
+    f.beforeDraft(async () => {
+      const { findings } = organizePacket(f);
+      expect(findings).toHaveLength(1);
+      f.draft({ edits: [{ index: 0, text: findings[0].summary }] });
+    });
+    await f.drain();
+    await f.drain();
+    for (const [i, topic] of [a, b].entries()) {
+      expect((await f.doc(topic.home)).document.body.trim()).toBe(topic.title + " result.");
+      const evidence = (await f.page(topic.home)).versions[0]!.evidence.map(e => e.id);
+      expect(evidence).toContain(tasks[i]!.id);
+      expect(evidence).not.toContain(tasks[1 - i]!.id);
+    }
+    expect(await f.doc(desk.home)).toEqual(before);
+    expect(await f.doc(switched.home)).toEqual(other);
+  } finally { await f.close(); }
+});
+
+test("inherited focus alone gives no home edit, but an explicit foreground body edit still works", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const desk = await openTopic(f, "Publishing");
+    const before = await f.doc(desk.home);
+    plan.push(async () => [{ name: "work__task__create", args: { title: "Investigate deployment" } }]);
+    await discuss(f, desk, "Please do it.");
+    f.draft({ edits: [{ index: 0, text: "Wrong decision." }] });
+    await f.drain();
+    expect(await f.doc(desk.home)).toEqual(before);
+    plan.push(async () => [{ name: "writing__read", args: { note: desk.home } }],
+      async () => [{ name: "writing__save", args: { op: "edit", changes: [
+        { note: desk.home, revision: before.revision, kind: "body", text: "Chosen wording." },
+      ] } }]);
+    await discuss(f, desk, "Replace the current page with Chosen wording.");
+    await f.drain();
+    expect((await f.doc(desk.home)).document.body.trim()).toBe("Chosen wording.");
+  } finally { await f.close(); }
+});
+
+test("ownership changes during inference invalidate a pending home edit before any phase writes", async () => {
+  const plan: (() => Promise<Calls>)[] = [];
+  const f = await fixture(plan);
+  try {
+    const a = await openTopic(f, "Research");
+    const b = await openTopic(f, "Engineering");
+    plan.push(async () => [{ name: "work__task__create", args: { title: "Testing", topic_ids: [a.id] } }]);
+    const turn = await discuss(f, b, "Implement that.");
+    const receipt = WorkCommandResult.parse(f.hub.modules.assistantStore.calls(turn.id).at(-1)?.result);
+    if (receipt.kind !== "task") throw Error("task");
+    const before = await Promise.all([f.doc(a.home), f.doc(b.home)]);
+    f.draft({ edits: [{ index: 0, text: "Stale." }] });
+    f.beforeDraft(async () => {
+      expect((await f.call("work/commands", { request_id: randomUUID(), operation: {
+        op: "work.task.update", args: { task: receipt.task.id, expected_revision: receipt.task.revision,
+          patch: { topic_ids: [b.id] } },
+      } })).status).toBe(200);
+    });
+    await f.drain();
+    await f.restart();
+    await f.drain();
+    expect(await Promise.all([f.doc(a.home), f.doc(b.home)])).toEqual(before);
+  } finally { await f.close(); }
+});
+
+for (const moved of [false, true]) {
+  test("pending maintenance after restart " + (moved ? "rejects a reassigned task" : "resumes the same assignment"), async () => {
+    const plan: (() => Promise<Calls>)[] = [];
+    const f = await fixture(plan);
+    try {
+      const a = await openTopic(f, "Research");
+      const b = await openTopic(f, "Engineering");
+      plan.push(async () => [{ name: "work__task__create", args: { title: "Measure latency", topic_ids: [a.id] } }]);
+      const turn = await discuss(f, b, "Implement it.");
+      const receipt = WorkCommandResult.parse(f.hub.modules.assistantStore.calls(turn.id).at(-1)?.result);
+      if (receipt.kind !== "task") throw Error("task");
+      const before = await f.doc(a.home);
+      const other = await f.doc(b.home);
+      const journal = f.hub.modules.revisions!.journal;
+      journal.publish = async () => { throw Error("synthetic interruption"); };
+      f.draft({ edits: [{ index: 0, text: "Latency budget." }] });
+      await expect(f.drain()).rejects.toThrow("synthetic interruption");
+      expect(journal.pending()).toHaveLength(1);
+      if (moved) {
+        expect((await f.call("work/commands", { request_id: randomUUID(), operation: {
+          op: "work.task.update", args: { task: receipt.task.id, expected_revision: receipt.task.revision,
+            patch: { topic_ids: [b.id] } },
+        } })).status).toBe(200);
+      }
+      await f.restart();
+      await f.drain();
+      expect(f.hub.modules.revisions!.journal.pending()).toHaveLength(0);
+      expect(await f.doc(b.home)).toEqual(other);
+      if (moved) expect(await f.doc(a.home)).toEqual(before);
+      else expect((await f.doc(a.home)).document.body.trim()).toBe("Latency budget.");
+    } finally { await f.close(); }
+  });
+}
+
 test("maintenance splits a handwritten home, records all statements, preserves unrelated content and undoes together", async () => {
   const f = await fixture();
   try {

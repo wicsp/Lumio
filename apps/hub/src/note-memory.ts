@@ -1,3 +1,4 @@
+import { attribution, attributedPlan, type Destination } from "./maintenance-attribution.ts";
 import { deviceFiles } from "./device-files.ts";
 import { bindPlanFiles } from "./file-citations.ts";
 import { applyMaintenance, organize, memoryOption, validatePlan, type MaintenanceDraft } from "./maintenance.ts";
@@ -14,6 +15,7 @@ import {
 } from "@lumio/schema";
 import { readKnowledgeDocument, revisionHash } from "@lumio/storage";
 interface MemoryModules extends RevisionModules {
+  workStore: import("@lumio/storage").SqliteWorkStore;
   deskStore: import("./desk-store.ts").DeskStore;
   capabilities: import("./capabilities.ts").Capabilities;
   semantic: import("./semantic-search.ts").SemanticSearch;
@@ -219,10 +221,13 @@ export class NoteMemory {
       return;
     // The foreground model signals a discussion-only input through a persisted
     // tool receipt. Apply it also when a late job returns after restart.
-    if (this.modules.assistantStore.calls(input.turn.id)
-      .some(call => call.status === "succeeded" && (call.name === "writing__hold" ||
+    const calls = this.modules.assistantStore.calls(input.turn.id);
+    if (calls.some(call => call.status === "succeeded" && (call.name === "writing__hold" ||
         (!job && call.name === "work__delegate" && call.args.method === "typst")))) return;
-    const desk = focus?.scene?.desk ?? input.desk;
+    const desk = input.desk ?? focus?.scene?.desk;
+    const topics = this.modules.deskStore.get(owner).topics ?? [];
+    const route = attribution(calls, topics,
+      this.modules.workStore, desk, job ? this.hub.executionStore.get(job)?.spec.source?.task : undefined);
     // Keep the stable home ID even if the temporary desk closes while a job runs.
     const original = this.db
       .query<
@@ -231,10 +236,11 @@ export class NoteMemory {
       >("SELECT scope FROM note_maintenance_events WHERE root=? AND owner=? AND event=?")
       .get(this.root, owner, message);
     const scope =
+      (route.blocked ? "unassigned:" + message : route.home) ??
       original?.scope ??
-      (desk && this.modules.deskStore.get(owner).topics?.find((t) => t.id === desk)?.home) ??
-      focus?.primary?.id ??
+      (desk && topics.find(t => t.id === desk)?.home) ??
       input.page ??
+      focus?.primary?.id ??
       "free";
     if (
       this.db
@@ -388,8 +394,14 @@ export class NoteMemory {
   private async exchanges(ids: string[], owner: string, conversation: string, identity: Identity) {
     return await Promise.all(
       ids.map(async (id) => {
-        const { message, turn } = publicInput(this.modules, owner, id) ?? denied();
-        const answer = this.modules.assistantStore.answerForTurn(conversation, turn.id)?.content;
+        const { message, turn, page, right, reply, ids: refs } = publicInput(this.modules, owner, id) ?? denied();
+        const store = this.modules.assistantStore;
+        const answer = store.answerForTurn(conversation, turn.id)?.content;
+        // A reply identifies an earlier statement, never a destination. Do
+        // not pull historical text or previously excluded turns into a batch.
+        const quoted = reply && ids.find(source =>
+          publicInput(this.modules, owner, source)?.turn.request_id === reply.request_id);
+        const mentioned = refs.filter(ref => message.content.includes(ref));
         const supplements = [];
         for (const d of this.modules.assistantStore.inputs.deliveries.list(turn.id)) {
           if (d.state !== "delivered" || containsSensitiveText(d.text)) continue;
@@ -412,6 +424,11 @@ export class NoteMemory {
         return {
           id,
           created: message.created,
+          displayed: page,
+          right,
+          references: refs.filter(ref => ref !== page && ref !== right && !mentioned.includes(ref)),
+          mentioned,
+          replyTo: reply && { role: reply.role, message: quoted },
           user: message.content.slice(0, 3200),
           answer: answer && !containsSensitiveText(answer) ? answer.slice(0, 1800) : undefined,
           supplements,
@@ -419,6 +436,43 @@ export class NoteMemory {
       }),
     );
   }
+  private routing(owner: string, rows: EventRow[]) {
+    const topics = this.modules.deskStore.get(owner).topics ?? [];
+    const routes = rows.map(row => {
+      const input = publicInput(this.modules, owner, row.message);
+      if (!input) return;
+      const task = row.job ? this.hub.executionStore.get(row.job)?.spec.source?.task : undefined;
+      return attribution(this.modules.assistantStore.calls(input.turn.id), topics,
+        this.modules.workStore, input.desk, task);
+    });
+    const stamp = (notes: Set<string>) => revisionHash(JSON.stringify([
+      routes,
+      topics.filter(t => notes.has(t.home)).map(t => [t.id, t.home, t.title, t.scope, t.archived]),
+    ]));
+    return { topics, routes, stamp };
+  }
+
+  // Recovery can reach the version journal without going through process().
+  // Only the still-current, validated draft may publish a pending replacement.
+  canPublish(owner: string, group: string, note: string) {
+    const job = this.db.query<Job, [string, string, string]>(
+      "SELECT * FROM note_memory_jobs WHERE root=? AND owner=? AND json_extract(plan,'$.group')=?",
+    ).get(this.root, owner, group);
+    if (!job?.plan) return false;
+    const draft: MaintenanceDraft & { ownership?: string; archives?: string } = JSON.parse(job.plan);
+    if (!draft.plan.edits.some(edit => draft.candidates[edit.index]?.note === note) ||
+        draft.archives !== JSON.stringify(this.modules.deskStore.archivedDesks(owner))) return false;
+    const rows = this.events(owner, job.scope, job.watermark);
+    const relevant = new Set([job.scope, ...draft.candidates.map(c => c.note)]);
+    return draft.ownership === this.routing(owner, rows).stamp(relevant);
+  }
+
+  private events(owner: string, scope: string, watermark: string) {
+    return this.db.query<EventRow, [string, string, string, string]>(
+      "SELECT * FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND batch=? ORDER BY seq",
+    ).all(this.root, owner, scope, watermark);
+  }
+
   private async process() {
     const now = this.now().getTime();
     this.db.transaction(() => this.collect(now)).immediate();
@@ -450,12 +504,7 @@ export class NoteMemory {
     }
     const identity = { actor: this.hub.assistantActor(), label: "assistant-tools" };
     const where = " WHERE root=? AND owner=? AND scope=? AND watermark=?";
-    const rows = this.db
-      .query<
-        EventRow,
-        [string, string, string, string]
-      >("SELECT * FROM note_maintenance_events WHERE root=? AND owner=? AND scope=? AND batch=? ORDER BY seq")
-      .all(...key);
+    const rows = this.events(owner, scope, watermark);
     const done = (state = "done") =>
       this.db.transaction(() => {
         this.db.query("UPDATE note_memory_jobs SET completed=watermark,messages='[]',plan=NULL" + where).run(...key);
@@ -499,15 +548,25 @@ export class NoteMemory {
     // Discard an uncommitted plan if the archive changed during generation.
     const archiveState = () => JSON.stringify(this.modules.deskStore.archivedDesks(owner));
     const archives = archiveState();
-    const currentDecision = () => head() === decision && !active() && archives === archiveState();
+    // Re-read ownership, including on replay. Changing the active desk is
+    // immaterial. Moving the task or replacing its home invalidates the draft.
+    const saved = job.plan ? JSON.parse(job.plan) : undefined;
+    const routingState = this.routing(owner, rows);
+    const relevant = new Set<string>([scope]);
+    for (const ref of saved?.candidates ?? []) relevant.add(ref.note);
+    const currentDecision = () => head() === decision && !active() && archives === archiveState() &&
+      routingState.stamp(relevant) === this.routing(owner, rows).stamp(relevant);
     // A prepared group is recovered through its version journal. An unpublished
     // plan is disposable and must be rebuilt after another decision.
     const reset = () => this.db.transaction(()=>{
       this.db.query("UPDATE note_maintenance_events SET batch=NULL,state='pending' WHERE root=? AND owner=? AND scope=? AND batch=? AND state!='foreground'").run(...key);
       this.db.query("DELETE FROM note_memory_jobs"+where).run(...key);
     })();
-    const saved = job.plan ? JSON.parse(job.plan) : undefined;
     const partial = saved?.group && this.modules.revisions!.journal.maintenanceGroup(owner,saved.group).length;
+    if (saved?.type === "maintenance" && saved.ownership !== routingState.stamp(relevant)) {
+      if (partial) return done("superseded");
+      return reset();
+    }
     if (saved && !partial && (saved.decision!==decision || archives !== (saved.archives ?? "[]"))) return reset();
     // Only already journalled work from the retired idle reviewer can resume.
     if (!partial && watermark.startsWith("review:")) return done("superseded");
@@ -527,12 +586,24 @@ export class NoteMemory {
         if (!job || !FinalJobStatus.safeParse(job.status).success || job.status === "cancelled") continue;
         const task = job.spec.source?.task;
         if (task && !(await this.allowed(owner, identity, [task]))) continue;
-        findings.push({ job: row.job, status: job.status, task, summary: row.summary });
+        findings.push({ message: row.message, job: row.job, status: job.status, task, summary: row.summary });
       }
     if (rows.length && rows.every((r) => r.job) && !findings.length) {
       done("unavailable");
       return;
     }
+    const verifiedJobs = new Set(findings.map(f => f.job));
+    const routes = routingState.routes.flatMap((route, i) => {
+      const { message, job } = rows[i]!;
+      if (!route || !ids.includes(message) || (job && !verifiedJobs.has(job))) return [];
+      return [{ ...route, message }];
+    });
+    const tasks = [...new Set(routes.flatMap(route => route.tasks))];
+    const human = this.hub.recoveryIdentity(owner);
+    if (routes.some(route => route.blocked || (route.home && route.home !== scope)) ||
+        new Set(routes.map(route => route.topic).filter(Boolean)).size > 1 ||
+        !(await this.allowed(owner, identity, tasks)) ||
+        !(await this.allowed(owner, human, tasks))) return done("unassigned");
     if (
       !this.db
         .query("UPDATE note_memory_jobs SET attempts=attempts+1,due=?" + where + " AND due<=?")
@@ -546,7 +617,6 @@ export class NoteMemory {
     };
     stage("evidence");
     const exchanges = await this.exchanges(ids, owner, conversation, identity);
-    const human = this.hub.recoveryIdentity(owner);
     const shared = () =>
       process.env.LUMIO_SHARED_WRITING !== "0" &&
       process.env.LUMIO_VERSION_WRITES !== "0" &&
@@ -586,13 +656,35 @@ export class NoteMemory {
             exchanges.map((e) => e.user).join("\n"),
           )
         : [];
-    const ordinary = available.map(({ document }, index) => ({
-      index,
-      title: document.note.title,
-      body: document.body.slice(0, 10000),
-      partial: document.body.length > 10000,
-      home: document.note.id === scope,
-    }));
+    for (const doc of available) relevant.add(doc.document.note.id!);
+    const owned = routes.length > 0 && routes.every(route => route.confirmed && route.home === scope);
+    const inputsByMessage = ids.map(id => publicInput(this.modules, owner, id) ?? denied());
+    const desks = new Set(inputsByMessage.map(input => input.desk).filter(id => id?.startsWith("desk_")));
+    const homeTopic = routes.find(route => route.topic)?.topic;
+    const ordinary = available.map(({ document }, index) => {
+      const note = document.note.id!;
+      const topic = routingState.topics.find(t => t.home === note && !t.archived &&
+        (homeTopic ? t.id === homeTopic : desks.has(t.id)));
+      const displayed = inputsByMessage.some(input => input.page === note);
+      const right = inputsByMessage.some(input => input.right === note);
+      const home = owned && note === scope;
+      let destination: Destination = "ordinary";
+      if (home) destination = "owned";
+      else if (note === scope && desks.size)
+        destination = topic && desks.size === 1 && desks.has(topic.id) ? "subject" : "reference";
+      else if (routingState.topics.some(t => t.home === note) ||
+               right || (displayed && (tasks.length || inputsByMessage.some(input => input.desk || input.reply))))
+        destination = "reference";
+      return {
+        index, home, destination,
+        displayed, right,
+        scope: topic && !containsSensitiveText(topic.scope) ? topic.scope : undefined,
+        topic: topic && !containsSensitiveText(topic.title) ? topic.title : undefined,
+        title: document.note.title,
+        body: document.body.slice(0, 10000),
+        partial: document.body.length > 10000,
+      };
+    });
     let draft: Draft | MaintenanceDraft;
     if (job.plan) draft = JSON.parse(job.plan);
     else {
@@ -602,7 +694,7 @@ export class NoteMemory {
         `SELECT message FROM note_maintenance_events
           WHERE root=?1 AND owner=?2 AND scope=?3 AND event=message
           AND seq > (SELECT min(seq) FROM note_maintenance_events WHERE root=?1 AND owner=?2
-            AND scope=?3 AND event IN (SELECT value FROM json_each(?4)))
+            AND event IN (SELECT value FROM json_each(?4)))
           AND message NOT IN (SELECT value FROM json_each(?4)) ORDER BY seq DESC LIMIT 6`
       ).all(this.root, owner, scope, JSON.stringify(ids));
       const laterCorrections = [];
@@ -627,6 +719,13 @@ export class NoteMemory {
                 role: "user",
                 content: JSON.stringify({
                   exchanges,
+                  ...(tasks.length && { tasks: tasks.map(id => {
+                    const title = this.modules.workStore.task(id)?.title;
+                    return {
+                      id, title: title && !containsSensitiveText(title) ? title : undefined,
+                      messages: [...new Set(routes.filter(r => r.tasks.includes(id)).map(r => r.message))],
+                    };
+                  }) }),
                   ...(files.length && { fileSources: files.map(({ source, name, read }, index) => ({ index, source, name, read })) }),
                   findings,
                   ordinary,
@@ -659,7 +758,9 @@ export class NoteMemory {
       if ("edits" in result || "create" in result) {
         let plan;
         try {
-          plan = validatePlan(result, available);
+          const attributed = attributedPlan(result, ordinary, exchanges.map(e => e.user));
+          if (!attributed) return done("unassigned");
+          plan = validatePlan(attributed, available);
           bindPlanFiles(plan, files);
         } catch (error) {
           // No effect has been attempted. Re-read candidates before trying a smaller edit.
@@ -667,7 +768,7 @@ export class NoteMemory {
           this.db.query("UPDATE note_memory_jobs SET due=?" + where).run(this.now().getTime() + 5000, ...key);
           throw error;
         }
-        const sources = [...ids, ...new Set(findings.flatMap((f) => (f.task ? [f.job, f.task] : [f.job])))];
+        const sources = [...ids, ...new Set([...findings.map(f => f.job), ...tasks])];
         const refs = available.map((d) => ({ note: d.document.note.id!, revision: d.revision }));
         draft = {
           type: "maintenance",
@@ -707,7 +808,7 @@ export class NoteMemory {
           model: selected.settings.model,
         };
       }
-      if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify({...draft,decision,archives}), ...key).changes)
+      if (!this.db.query("UPDATE note_memory_jobs SET plan=?" + where).run(JSON.stringify({...draft,decision,archives,ownership:routingState.stamp(relevant)}), ...key).changes)
         return;
     }
     if(!partial && !currentDecision()){reset();return;}
