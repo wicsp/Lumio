@@ -110,25 +110,35 @@ export class NoteMemory {
     });
     return this.catalog(identity);
   }
-  private async allowed(owner: string, identity: Identity, ids: string[]) {
+  // A check belongs to one identity and one load. Each message still needs
+  // its own archival and provenance checks even when its page is shared.
+  private visibility(owner: string, identity: Identity) {
     const conversation = this.modules.assistantMain.mainConversation(owner);
-    if (!conversation) return false;
     const archived = this.modules.deskStore.archivedTurns(owner);
-    for (const id of new Set(ids)) {
+    const visible = new Set<string>(), verified = new Set<string>();
+    const check = async (id: string) => {
+      if (!conversation) return false;
+      if (visible.has(id)) return true;
       const ref = await this.modules.resources.resolve(id, identity, { conversation: { owner, conversation } });
-      if (ref.status !== "visible") return false;
-      if (id.startsWith("amsg_")) {
-        const input = publicInput(this.modules, owner, id);
-        if (!input || input.message.conversation !== conversation || archived.has(input.turn.id)) return false;
-        for (const subject of input.ids)
-          if (
-            (await this.modules.resources.resolve(subject, identity, { conversation: { owner, conversation } }))
-              .status !== "visible"
-          )
-            return false;
+      if (ref.status === "visible") visible.add(id);
+      return visible.has(id);
+    };
+    return async (ids: string[]) => {
+      for (const id of ids) {
+        if (verified.has(id)) continue;
+        if (!await check(id)) return false;
+        if (id.startsWith("amsg_")) {
+          const input = publicInput(this.modules, owner, id);
+          if (!input || input.message.conversation !== conversation || archived.has(input.turn.id)) return false;
+          for (const subject of input.ids) if (!await check(subject)) return false;
+        }
+        verified.add(id);
       }
-    }
-    return true;
+      return true;
+    };
+  }
+  private allowed(owner: string, identity: Identity, ids: string[]) {
+    return this.visibility(owner, identity)(ids);
   }
   async catalog(identity: Identity) {
     const rules: MemoryCatalog["rules"] = [];
@@ -148,19 +158,11 @@ export class NoteMemory {
     }
     return MemoryCatalog.parse({ enabled: this.enabled, rules });
   }
-  private async accessible(owner: string, identity: Identity, rule: Rule) {
-    if (!(await this.allowed(owner, identity, [rule.note, ...rule.resources, ...rule.sources]))) return;
+  private async accessible(rule: Rule, allowed: (ids: string[]) => Promise<boolean>) {
+    if (!(await allowed([rule.note, ...rule.resources, ...rule.sources]))) return;
     const doc = await this.doc(rule.note);
     const derived = doc.document.frontmatter.derived_from;
-    if (
-      Array.isArray(derived) &&
-      !(await this.allowed(
-        owner,
-        identity,
-        derived.filter((id) => Id.safeParse(id).success),
-      ))
-    )
-      return;
+    if (Array.isArray(derived) && !(await allowed(derived.filter(id => Id.safeParse(id).success)))) return;
     return doc;
   }
   async load(owner: string, identity: Identity, ids: string[]) {
@@ -170,6 +172,7 @@ export class NoteMemory {
     const results: { note: string; title: string; revision: string; reason: string; body?: string }[] = [];
     let remaining = 1800,
       pinned = 0;
+    const allowed = this.visibility(owner, identity);
     const candidates = this.rules(owner)
       .filter((r) => r.mode !== "off" && (!r.until || Date.parse(r.until) > this.now().getTime()))
       .sort((a, b) => Number(b.writer === "human") - Number(a.writer === "human") || b.priority - a.priority);
@@ -179,7 +182,7 @@ export class NoteMemory {
       const resource = rule.resources.some((id) => ids.includes(id));
       if (!resource && (rule.resources.length || rule.mode !== "always")) continue;
       try {
-        const doc = await this.accessible(owner, identity, rule);
+        const doc = await this.accessible(rule, allowed);
         if (!doc) continue;
         const overflow = rule.writer === "ai" && rule.mode === "always" && ++pinned > 2;
         const body =
@@ -573,7 +576,7 @@ export class NoteMemory {
         (r.resources.length ? !r.resources.includes(scope) : scope !== "free")
       )
         continue;
-      const doc = await this.accessible(owner, identity, r).catch(() => undefined);
+      const doc = await this.accessible(r, this.visibility(owner, identity)).catch(() => undefined);
       if (r.sources.length + ids.length <= 100 && doc?.revision === r.revision && doc.document.body.length <= 2000 &&
           !containsSensitiveText(doc.document.note.title) && !containsSensitiveText(doc.document.body))
         candidates.push({

@@ -1,3 +1,4 @@
+import { withIndexReads } from "@lumio/storage";
 import { AssistantWork } from "./assistant-work.ts";
 import {ResearchActions} from "./research-actions.ts";
 import {webSearchTool} from "./assistant-web-search.ts";
@@ -157,6 +158,7 @@ export class BusinessModules {
   }
 
   constructor(private readonly config: HubConfig, private readonly store: HubStore, options: {
+    log?: (line: string) => void;
     authorize?: typeof authorize; now?: () => Date; assistantModel?: AssistantModel; assistantTools?: AssistantTool[]; pushFetch?: typeof fetch; quotaFetch?: typeof fetch; jevFetch?: JevFetch; funAsr?: FunAsrOptions;
     githubProjectApp?: GitHubProjectApp;
   githubDeliveryProvider?: typeof import("@lumio/platform").githubDelivery;
@@ -327,6 +329,27 @@ export class BusinessModules {
       resolveModel: (profile, owner) => this.ai.model(owner, profile),
       // 注入的模型只用于测试，与个人对话一致，优先于账号默认。
       ...(options.assistantModel ? {} : { defaultProfile: (owner: string) => this.ai.defaultAssistantProfile(owner) }),
+      // First request only. End the scope before invoking tools or the model.
+      prepare: run => withIndexReads(async finish => {
+        const start = performance.now();
+        let last = start, turn: string | undefined, closed = false;
+        const stages: Record<string, number> = {};
+        return run((phase, id) => {
+          if (closed) return;
+          const now = performance.now();
+          turn ??= id;
+          stages[phase] = Math.round((now - last) * 10) / 10;
+          last = now;
+          if (phase !== "snapshot") return;
+          closed = true;
+          const index = finish();
+          // No message text, paths, identities or resource identifiers.
+          try {
+            (options.log ?? console.log)(JSON.stringify({event:"context_prepared", turn,
+              elapsed_ms:Math.round(now - start), stages_ms:stages, index}));
+          } catch { /* Diagnostics cannot change delivery. */ }
+        });
+      }),
       contextWindow: config.contextWindow,
       skillMode: process.env.LUMIO_ASSISTANT_SKILLS === "legacy" ? "legacy"
         : process.env.LUMIO_ASSISTANT_SKILLS === "examples" ? "examples"
