@@ -6,7 +6,7 @@ import { CoreError } from "@lumio/foundation";
 import { extractCitations, parseFrontmatter, resolveMarkdownPath } from "@lumio/knowledge";
 import { readOriginalFile } from "../originals.ts";
 import { unsupportedWorkNotes, vaultFileAt } from "../vault.ts";
-import { noteRef, snippet, withIndex, readIndex, type IndexOptions, type NoteRow } from "./store.ts";
+import { indexFailure, noteRef, snippet, withIndex, readIndex, type IndexOptions, type NoteRow } from "./store.ts";
 
 export interface QueryOptions extends IndexOptions { includePrivate?: boolean }
 export interface SearchOptions extends QueryOptions { type?: NoteRef["type"]; limit?: number }
@@ -79,8 +79,47 @@ export async function showOriginal(root: string, reference: string, options: Ind
   return KnowledgeOriginal.parse({ note, path, ...original });
 }
 
+// Context assembly resolves linked notes concurrently. Group only reads
+// submitted synchronously, before any I/O starts. No snapshot or result is
+// cached across awaits. Each query retains its own visibility predicate.
+interface Lookup {
+  read(db: Database): () => void;
+  reject(error: unknown): void;
+}
+const pendingReads = new Map<string, { parse: IndexOptions["parse"]; group: Lookup[] }>();
+
+function lookupIndex<T>(root: string, options: IndexOptions, query: (db: Database) => T): Promise<T> {
+  const key = JSON.stringify([root, options.stateDir]);
+  const pending = pendingReads.get(key);
+  if (pending && pending.parse !== options.parse) return withIndex(root, options, query);
+  const group = pending?.group ?? [];
+  if (!pending) {
+    pendingReads.set(key, { parse: options.parse, group });
+    queueMicrotask(() => {
+      pendingReads.delete(key);
+      // Publish only after the read transaction succeeds. A missing reference
+      // fails its own lookup, a failed index refresh fails the whole batch.
+      void withIndex(root, options, db => group.map(item => item.read(db))).then(
+        results => { for (const finish of results) finish(); },
+        error => { for (const item of group) item.reject(error); },
+      );
+    });
+  }
+  return new Promise<T>((resolve, reject) => group.push({
+    read(db) {
+      try {
+        const value = query(db);
+        return () => resolve(value);
+      } catch (error) {
+        return () => reject(indexFailure(error));
+      }
+    },
+    reject,
+  }));
+}
+
 export async function noteById(root: string, id: string, options: QueryOptions & {readOnly?:boolean} = {}): Promise<NoteRef | undefined> {
-  return (options.readOnly ? readIndex : withIndex)(root, options, db => {
+  return (options.readOnly ? readIndex : lookupIndex)(root, options, db => {
     const rows = db.query<NoteRow, [string, number]>("SELECT * FROM notes WHERE id=? AND (private=0 OR ?=1) LIMIT 2")
       .all(id, Number(options.includePrivate ?? false));
     return rows.length === 1 ? noteRef(rows[0]!) : undefined;
@@ -88,7 +127,7 @@ export async function noteById(root: string, id: string, options: QueryOptions &
 }
 
 export async function showNote(root: string, reference: string, options: QueryOptions = {}): Promise<NoteDetail> {
-  return withIndex(root, options, (db) => {
+  return lookupIndex(root, options, (db) => {
     const row = resolveReference(db, reference, options.includePrivate);
     return NoteDetail.parse({ note: noteRef(row), frontmatter: JSON.parse(row.frontmatter), body: row.body });
   });
@@ -112,7 +151,7 @@ export async function readNoteForReview(root: string, id: string, options: Query
 }
 
 export async function noteLinks(root: string, reference: string, options: QueryOptions = {}): Promise<LinksResult> {
-  return withIndex(root, options, (db) => {
+  return lookupIndex(root, options, (db) => {
     const row = resolveReference(db, reference, options.includePrivate);
     type Edge = { from_path: string; source: Link["source"]; target: string; resolved_path: string | null };
     const out = (table: "links" | "ai_links") => db.query<Edge, [string]>(`SELECT * FROM ${table} WHERE from_path=? ORDER BY rowid`).all(row.path).map((edge): Link => {

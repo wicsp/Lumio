@@ -163,6 +163,10 @@ function strings(value: unknown): string {
   return typeof value === "string" ? value : Array.isArray(value) ? value.filter((v) => typeof v === "string").join(" ") : "";
 }
 
+export function indexFailure(cause: unknown): CoreError {
+  return cause instanceof CoreError ? cause : new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });
+}
+
 // A short read does not establish corruption. Close the failed connection and
 // reopen the derived index, with a bounded delay. Never replay caller code.
 async function indexSnapshot<T>(
@@ -175,7 +179,7 @@ async function indexSnapshot<T>(
     catch (cause) {
       if (cause instanceof CoreError) throw cause;
       if (started || n >= 2 || (cause as {code?: string} | null)?.code !== "SQLITE_IOERR_SHORT_READ")
-        throw new CoreError("INDEX_FAILED", { key: "store.could_not_update_or_query_local_index", args: [] }, { cause });
+        throw indexFailure(cause);
       await sleep(40 * (n + 1));
     }
   }
