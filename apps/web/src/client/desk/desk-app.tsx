@@ -27,8 +27,8 @@ import {
 import { DeskActivityPopover, TopicDialog, TopicManageModal } from "./topic-panel.tsx";
 import type { DeskState, DeskTopic, Notice, TopicCommand } from "@lumio/schema";
 import {
-  Activity,
   AlertCircle,
+  Circle,
   FileText,
   Home,
   Inbox,
@@ -1710,7 +1710,7 @@ export function PaperDeskApp({
             ) : deskHasIssue ? (
               <AlertCircle size={14} strokeWidth={1.8} className="text-[var(--pd-crimson)]" />
             ) : (
-              <Activity size={14} strokeWidth={1.6} />
+              <Circle size={14} strokeWidth={1.6} />
             )}
           </button>
         </div>

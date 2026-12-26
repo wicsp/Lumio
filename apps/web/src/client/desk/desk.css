@@ -638,7 +638,7 @@
   min-width: 28px;
   padding: 0 7px;
   border-radius: 999px;
-  color: var(--pd-ink-4);
+  color: var(--pd-ink-3);
   flex-shrink: 0;
   transition: background-color 0.14s var(--pd-ease), color 0.14s var(--pd-ease);
 }
