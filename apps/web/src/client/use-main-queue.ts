@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Session } from "./api.ts";
 import { errorText } from "./api.ts";
+import { lang } from "./i18n.ts";
 import { drafts } from "./drafts.ts";
 import { deliverInputs, Outbox, pendingInputs, type DraftInput, type PendingInput } from "./main-outbox.ts";
 
@@ -30,12 +31,14 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
       }
       working = true;
       clearTimeout(timer);
+      let sending = false;
       let retry = false,
         watch = false;
       try {
         const saved = await box.list();
         if (signal.aborted) return;
         setLocal(saved);
+        sending = saved.length > 0;
         const id = (conversation.current = await ensure());
         const refresh = async () => {
           if (signal.aborted) return;
@@ -48,13 +51,16 @@ export function useMainQueue(session: Session, ensure: () => Promise<string>) {
         };
         try {
           if (saved.length) await deliverInputs(session.client, box, id, signal, refresh);
+          sending = false;
           setIssue("");
         } finally {
           await refresh();
         }
-      } catch (e) {
+      } catch {
         if (!signal.aborted) {
-          setIssue(errorText(e));
+          // A failed list poll is not a failed send. Retain the last known
+          // queue and only surface actionable outbox problems.
+          if (sending) setIssue(lang() === "zh" ? "消息保存在本机，等待确认送达。" : "Saved locally. Waiting for delivery confirmation.");
           retry = true;
         }
       } finally {

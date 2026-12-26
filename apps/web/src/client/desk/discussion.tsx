@@ -1,3 +1,4 @@
+import { replyFailure } from "./reply-failure.ts";
 import { CurrentDesk } from "./current-desk.tsx";
 import { ResearchLine, studying } from "./research.tsx";
 import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
@@ -23,6 +24,7 @@ import {
 } from "./discussion-model.ts";
 
 interface Props {
+  openSettings(): void;
   session: Session;
   conversation?: string;
   live?: LiveAnswer;
@@ -305,7 +307,7 @@ function Timeline({
       memory.before = merged.before;
       show(merged);
     } catch (e) {
-      if (n === generation.current) fail(e);
+      if (n === generation.current && (older || !page.items.length)) fail(e);
     } finally {
       if (n === generation.current) setLoading(false);
     }
@@ -550,6 +552,7 @@ function Timeline({
         ))}
       </>
     );
+    const issue = replyFailure(row.error, row.status === "unknown");
     const parent = reply_to && page.items.find(m => m.request_id === reply_to.request_id);
     return (
       <article key={request_id} data-request={request_id} ref={request_id === request ? latest : undefined}>
@@ -593,9 +596,10 @@ function Timeline({
                 ? t("Still working")
                 : row.status === "cancelled"
                   ? t("Stopped")
-                  : row.status === "unknown"
-                    ? t("Verify outcome")
-                    : row.error || t("Reply failed")}
+                  : issue.text}
+              {issue.review && <button type="button" className="pd-link-btn ml-2" onClick={p.openSettings}>
+                {lang() === "zh" ? "主助手设置" : "Assistant settings"}
+              </button>}
             </small>
           )}
         </div>
@@ -662,7 +666,7 @@ function Timeline({
         {error != null && (
           <div className="my-3">
             <button type="button" className="pd-btn pd-btn-sm" onClick={() => void load()}>
-              {errorText(error)} · {t("Retry")}
+              {lang() === "zh" ? "讨论暂未更新" : "Discussion unavailable"} · {t("Retry")}
             </button>
           </div>
         )}

@@ -149,6 +149,13 @@ createInterface({ input: process.stdin }).on("line", line => {
                 reply({ turn: { id: turn, status: "inProgress" } });
                 notify("thread/settings/updated", { threadId: saved.thread, threadSettings: { ...policy, cwd: p.cwd, sandboxPolicy: p.sandboxPolicy, model: p.model, effort: p.effort } });
                 notify("turn/started", { turn: { id: turn } });
+                if (foreground && input.endsWith("MODEL_FAILURE")) {
+                    if (input.endsWith("TOOL_MODEL_FAILURE"))
+                        notify("item/started", { turnId: turn, item: { id: "pending", type: "mcpToolCall" } });
+                    notify("turn/completed", { threadId: saved.thread, turn: { id: turn, status: "failed",
+                        error: { message: "synthetic private transport detail" } } });
+                    break;
+                }
                 if (input.includes("APPROVE")) {
                     pending = { turn, text: input };
                     notify("item/started", { item: { id: "command-1", type: "commandExecution", command: "synthetic marker" } });

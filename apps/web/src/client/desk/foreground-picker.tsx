@@ -98,6 +98,10 @@ export function ForegroundPicker({ session }: { session: Session }) {
           ? "var(--pd-crimson)"
           : "var(--pd-ochre)";
 
+  // Rechecking the same profile must not disable independent research.
+  const parallel = binding.parallel && {
+    profile: binding.parallel.profile, mode: binding.parallel.mode, tools: binding.parallel.tools,
+  };
   const save = async (
     id: string,
     parallel?: import("@lumio/schema").ForegroundUpdate["parallel"],
@@ -176,11 +180,7 @@ export function ForegroundPicker({ session }: { session: Session }) {
             onChange={e =>
               void save(
                 binding.profile!,
-                binding.parallel && {
-                  profile: binding.parallel.profile,
-                  mode: binding.parallel.mode,
-                  tools: binding.parallel.tools,
-                },
+                parallel,
                 e.target.checked,
               )
             }
@@ -210,7 +210,7 @@ export function ForegroundPicker({ session }: { session: Session }) {
             type="button"
             disabled={pending}
             className="pd-link-btn"
-            onClick={() => void save(binding.profile!)}
+            onClick={() => void save(binding.profile!, parallel)}
           >
             {zh ? "重新检查并新建执行会话" : "Recheck and start a fresh session"}
           </button>

@@ -72,10 +72,11 @@ export class MainChatRecovery {
     const generation = this.generation;
     void this.client.conversationMessages(this.conversation, { include_latest_turn: true }).then(page => {
       if (generation === this.generation) this.accept(page);
-    }, error => {
+    }, () => {
       if (generation !== this.generation) return;
+      // A pageshow/visibility probe has no user action to report. If a turn
+      // is pending keep polling its receipt, without a popup on every retry.
       if (this.pending) this.later(4000);
-      if (!this.stream) this.failure(error);
     });
   };
 

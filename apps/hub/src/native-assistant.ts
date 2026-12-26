@@ -501,12 +501,16 @@ export class NativeAssistant {
         }
       }
       if (m.event.type === "complete" && m.turn) {
-        const unknownEffect = m.event.status === "cancelled" && !!this.ai.db.query(
+        // Only a positively stopped foreground process can discard a failed
+        // model turn. Independently check Hub receipts before allowing resume.
+        const modelFailure = m.event.status === "failed" && m.event.error === "native.model_failed" &&
+          isForegroundSession(s) && s.view.stopped && s.view.state === "offline";
+        const unknownEffect = (m.event.status === "cancelled" || m.event.status === "failed") && !!this.ai.db.query(
           "SELECT 1 FROM native_operations WHERE session=? AND turn=? AND status IN ('running','unknown') LIMIT 1",
         ).get(s.id, m.turn);
         if ((m.event.status === "done" || (m.event.status === "cancelled" && !unknownEffect)) && !s.quarantined && !terminal)
           s.view = { ...s.view, state: s.view.stopped ? "offline" : "ready", approval: undefined };
-        if (m.event.status === "failed" && !s.quarantined && !terminal)
+        if (m.event.status === "failed" && !modelFailure && !s.quarantined && !terminal)
           s.view = { ...s.view, state: "failed", approval: undefined };
         if (m.turn) this.ai.deliveryState(m.turn, "completed");
         if ((m.event.status === "unknown" || unknownEffect) && !terminal) {
@@ -680,6 +684,8 @@ export class NativeAssistant {
       return { profile: row.profile, pi:this.pi(owner,row.revision), routing: this.modules.research.coordinator(owner, turn, row.revision) };
     }
     if (profile.engine !== "codex" || !row.session) throw problem("native.rebuild_required", "CONFLICT");
+    // Report the block before building an expensive context for an unusable session.
+    if (this.owned(row.session, owner).quarantined) throw new AssistantError("CONFLICT", {key:"native.unknown",args:[]});
     return { profile: row.profile, pi:this.pi(owner,row.revision), session: row.session, routing: this.modules.research.coordinator(owner, turn, row.revision) };
   }
 
