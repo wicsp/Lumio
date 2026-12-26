@@ -7,7 +7,7 @@ import { useMaterials } from "./input-progress.tsx";
 import { createdProject, projectArrival } from "./project-arrival.ts";
 import { KnowledgeOriginal, type MainInput, type WorkProject } from "@lumio/schema";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { MainChatRecovery } from "../main-chat-recovery.ts";
+import { MainChatRecovery, streamInterrupted, type RecoveryState } from "../main-chat-recovery.ts";
 import type { ResourceRef } from "@lumio/schema";
 import { ArrowUp, ArrowUpRight, Check, ChevronDown, Crosshair, MessageCircle, Pin, Square, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
@@ -103,7 +103,7 @@ export function WhisperBar({
   autoExpand: boolean;
   openSettings(): void;
   onCue(text: string): void;
-  onClearCue(): void;
+  onClearCue(expected?: string): void;
   onConversationReady(id: string): void;
   onLiveChange(live?: LiveAnswer): void;
   onChatUpdated(notesChanged?: boolean): void;
@@ -194,12 +194,15 @@ export function WhisperBar({
   const { pause } = queue;
   const [reviewCue, setReviewCue] = useState<string>();
   const recovery = useRef<MainChatRecovery | undefined>(undefined);
-  const current = { onChatUpdated, onCue, onLiveChange, onDeskPlace, desk: deskId, primary: focus?.id };
+  const [reconciling, reconcile] = useState<{ id: string; state: RecoveryState | "running" | "unknown" }>();
+  const [connected, setConnected] = useState(false);
+  const current = { onChatUpdated, onCue, onClearCue, onArrival, onLiveChange, onDeskPlace, desk: deskId, primary: focus?.id };
   const callbacks = useRef(current);
   callbacks.current = current;
 
   useEffect(() => {
     let disposed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
       if (disposed || recovery.current) return;
       void ensureMain().then(conversation => {
@@ -207,34 +210,53 @@ export function WhisperBar({
         recovery.current = new MainChatRecovery(
           client,
           conversation,
-          (page, recovered) => {
-            callbacks.current.onChatUpdated();
-            if (!recovered) return;
-            const running = page.latest_turn?.status === "running";
-            const issue = replyFailure(page.latest_turn?.error, page.latest_turn?.status === "unknown");
-            if (!running) pause(page.latest_turn?.status !== "done" && !issue.resumable);
+          (_page, recovered, target) => {
+            const ui = callbacks.current;
+            ui.onChatUpdated();
+            if (!recovered || !target) return;
+            lastStream.current = target.request_id;
+            const running = target.status === "running";
+            const issue = replyFailure(target.error, target.status === "unknown");
+            const state = running ? "running" : target.status === "unknown" ? "unknown" : undefined;
+            reconcile(state && { id: target.request_id, state });
+            if (!running) pause(target.status !== "done" && !issue.resumable);
             setBusy(running);
-            callbacks.current.onLiveChange(undefined);
-            const last = page.messages.at(-1);
-            const answer = last?.role === "assistant" ? last.content : "";
-            if (!running && answer && page.latest_turn) {
+            ui.onLiveChange(undefined);
+            if (reply.current) ui.onClearCue(reply.current);
+            if (target.status === "done") {
               dismissed.current = true;
-              onArrival(page.latest_turn.request_id);
-            }
-            if (!running && page.latest_turn?.error) {
+              ui.onArrival(target.request_id);
+            } else if (!state) {
               setReviewCue(issue.review ? issue.text : undefined);
-              callbacks.current.onCue(issue.text);
+              ui.onCue(issue.text);
             }
           },
           () => callbacks.current.onCue(lang() === "zh" ? "停止请求未确认，请查看讨论中的进度。" : "Stop not confirmed. Check the discussion."),
+          (state, id) => {
+            const ui = callbacks.current;
+            if (reply.current) ui.onClearCue(reply.current);
+            reconcile(state === "withdrawn" ? undefined : { state, id });
+            if (state === "withdrawn") {
+              setBusy(false);
+              pause(false);
+            }
+          },
         );
+        setConnected(true);
+        if (recovery.current.requestId) reconcile({state:"checking", id:recovery.current.requestId});
         recovery.current.resume();
-      }).catch(() => { /* Retry on reconnect or next send. */ });
+      }).catch(() => {
+        if (!disposed) {
+          clearTimeout(retry);
+          retry = setTimeout(connect, 4000);
+        }
+      });
     };
     connect();
     window.addEventListener("online", connect);
     return () => {
       disposed = true;
+      clearTimeout(retry);
       window.removeEventListener("online", connect);
       recovery.current?.close();
       recovery.current = undefined;
@@ -309,20 +331,21 @@ export function WhisperBar({
 
   useEffect(() => {
     if (!speech || chatOpen || busy || !isReply) return;
-    const timer = window.setTimeout(onClearCue, 12000);
+    const timer = window.setTimeout(() => onClearCue(cue), 12000);
     return () => window.clearTimeout(timer);
   }, [speech?.id, chatOpen, busy, isReply, cue]);
 
   const saving = useRef(false);
   const head = queue.head;
+  const lastStream = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (busy || streamRef.current || queue.paused || !head) return;
-    if (head.status === "running") {
+    if (!connected || busy || streamRef.current || queue.paused || !head || !recovery.current || recovery.current.requestId) return;
+    if (head.status === "running" || head.request_id === lastStream.current) {
       recovery.current?.resume();
       return;
     }
     if (head.status === "waiting" && head.uploaded.length === head.attachments) void run(head.input);
-  }, [busy, head, queue.paused]);
+  }, [connected, busy, head, queue.paused, reconciling]);
 
   function buildSnapshotFor(targetFocus: ResourceRef | undefined, targetRelated: PaperRef | undefined, useActiveSelection: boolean) {
     const section = targetFocus?.module === "knowledge" ? "knowledge" : targetFocus?.module === "work" ? "work" : "overview";
@@ -432,6 +455,8 @@ export function WhisperBar({
     const sourceDesk = scoped?.scene?.desk ?? deskId;
     const sourceLocation = JSON.stringify([sourceDesk, scoped?.primary?.id, scoped?.scene?.right?.id]);
     const controller = new AbortController();
+    reconcile(undefined);
+    lastStream.current = request_id;
     queue.start(request_id);
     streamRef.current = controller;
     setBusy(true);
@@ -441,10 +466,8 @@ export function WhisperBar({
     preview("正在思考…");
     onLiveChange({ input: record, text: "" });
     let acc = "";
-    let terminal = false;
     let notesChanged = false;
     let succeeded = false;
-    let resumable = false;
     let topicChanged = false;
     let project: WorkProject | undefined;
     let placed: string | undefined;
@@ -475,7 +498,6 @@ export function WhisperBar({
         if (!unified && ev.type === "model_waiting" && ev.parallel) paired.current = true;
         if (ev.type === "result") {
           succeeded = true;
-          terminal = true;
           const last = ev.messages.findLast(m => m.role === "assistant" && m.content.trim());
           if (last) {
             if (showing.current || dismissed.current || origin.current !== currentLocation.current) onArrival(request_id);
@@ -496,12 +518,9 @@ export function WhisperBar({
         } else if (ev.type === "notice") {
           onRefresh();
         } else if (ev.type === "error") {
-          terminal = true;
-          const issue = replyFailure(ev.error);
-          resumable = issue.resumable;
-          setReviewCue(issue.review ? issue.text : undefined);
-          if (origin.current === currentLocation.current && !showing.current) onCue(issue.text);
-          else onArrival(request_id);
+          // An existing running request can also return an error frame.
+          // Resolve its persisted status in finish before offering any action.
+          break;
         } else if (ev.type === "ui") {
           const action = ev.action;
           const receipt = (outcome: "presented" | "deferred" | "stale") =>
@@ -571,12 +590,12 @@ export function WhisperBar({
       }
     } catch (cause) {
       if (!session.signal.aborted && !controller.signal.aborted) {
-        onCue(replyFailure(errorText(cause)).text);
+        if (!streamInterrupted(cause)) onCue(replyFailure(errorText(cause)).text);
       }
     } finally {
-      if (!succeeded && !resumable && !controller.signal.aborted) pause(true);
+      if (!succeeded && !controller.signal.aborted) pause(true);
       queue.finish(request_id);
-      recovery.current?.finish(controller, terminal);
+      recovery.current?.finish(controller, succeeded);
       onLiveChange(undefined);
       setBusy(false);
       streamRef.current = null;
@@ -588,6 +607,22 @@ export function WhisperBar({
   return (
     <div ref={wrap} className="pd-whisper-wrap">
       <div className="pd-whisper-context">
+        {reconciling && reconciling.state !== "checking" && (
+          <div role="status" className="pd-whisper-card flex items-center gap-2">
+            <span className="min-w-0 flex-1 text-[13px] text-[var(--pd-ink-2)]">
+              {reconciling.state === "running" ? t("Still working")
+                : reconciling.state === "waiting" ? t("Saved, awaiting reply")
+                : reconciling.state === "unknown"
+                  ? t("Check the operation before repeating it.")
+                  : t("Checking delivery. Please don’t resend.")}
+            </span>
+            <button type="button" className="pd-link-btn shrink-0" onClick={() => {
+              onExpandChat(reconciling.id);
+              if (reconciling.state === "unknown") reconcile(undefined);
+              else recovery.current?.resume();
+            }}>{t("View record")}</button>
+          </div>
+        )}
         {speech && !chatOpen && !cue && !busy && (
           <div role="status" data-speech={speech.id} className="pd-whisper-card is-accent flex items-start gap-2.5">
             <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--pd-accent)]" />
@@ -782,9 +817,9 @@ export function WhisperBar({
                 {queue.issue}
               </span>
             )}
-            {(queue.issue || queue.paused) && (
+            {(queue.issue || (queue.paused && !reconciling)) && (
               <button type="button" className="pd-link-btn shrink-0" onClick={queue.retry}>
-                {t("Resume sending")}
+                {queue.missing ? t("Resend draft") : queue.issue ? t("Check delivery") : t("Resume sending")}
               </button>
             )}
             {queue.queued.length > 0 && (

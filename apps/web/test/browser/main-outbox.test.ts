@@ -27,7 +27,13 @@ test("offline burst and refresh preserve source order, even if acceptance and at
   const local = Array.from({ length: 20 }, (_, i) => draft(i));
   local[4]!.reply_to={request_id:local[1]!.request_id,role:"user"};
   local[4]!.route={kind:"research",job:"job_00000000000000000000000001"};
+  const attempts = new Set<string>();
   const box = {
+    claim: async (id: string) => {
+      if (attempts.has(id)) return false;
+      attempts.add(id);
+      return true;
+    },
     list: async () => local.slice(),
     remove: async (id: string) => {
       local.splice(
@@ -42,10 +48,13 @@ test("offline burst and refresh preserve source order, even if acceptance and at
     loseReply = true;
   const client: Pick<Client, "mainInputs" | "submitMaterial"> = {
     async mainInputs(cmd) {
-      if (cmd.action !== "accept") throw new Error();
-      const { action, ...data } = cmd;
-      const input = MainInput.parse(data);
-      seen.set(input.request_id, input);
+      if (cmd.action === "withdraw" || !cmd.request_id) throw new Error();
+      const {action, ...data} = cmd;
+      const input = action === "list" ? seen.get(cmd.request_id)! : MainInput.parse(data);
+      if (cmd.action === "accept") {
+        expect(seen.has(input.request_id)).toBe(false);
+        seen.set(input.request_id, input);
+      }
       if (offline) throw Error("lost");
       return MainInputPage.parse({
         items: [
@@ -117,4 +126,23 @@ test("recovery follows the pending cursor beyond the latest 40 messages", async 
     conversation,
   );
   expect(rows.map((r) => r.seq)).toEqual([1, 41]);
+});
+
+test("lost acceptance never posts again until a manual retry rechecks the same missing ID", async () => {
+  const item = draft(1);
+  const calls: string[] = [];
+  const sync = (manual?: string) => deliverInputs({
+    async mainInputs(cmd) {
+      calls.push(cmd.action+" "+cmd.request_id);
+      if (cmd.action === "list") return {items:[],more:false};
+      throw Error("offline");
+    },
+    async submitMaterial() { throw Error("unexpected file"); }
+  }, {list:async()=>[item],claim:async()=>calls.length===0,remove:async()=>{}},
+  conversation,signal,async()=>{},undefined,manual);
+  await expect(sync()).rejects.toThrow("offline");
+  await expect(sync()).rejects.toThrow("No input receipt");
+  await expect(sync("someone-else")).rejects.toThrow("No input receipt");
+  await expect(sync(item.request_id)).rejects.toThrow("offline");
+  expect(calls).toEqual(["accept","list","list","list","accept"].map(action=>action+" "+item.request_id));
 });

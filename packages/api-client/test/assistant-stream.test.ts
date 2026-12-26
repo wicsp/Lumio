@@ -34,3 +34,23 @@ test("recovery requests only read the latest page and stop by the original reque
   expect(await client.stopAssistantChat(original)).toEqual(latest);
   expect(calls).toEqual([`/v2/assistant/conversations/${original.conversation}/messages?include_latest_turn=1`, "/v2/assistant/chat/stop"]);
 });
+
+test("stream diagnostics distinguish transport, EOF and protocol without retaining payloads", async () => {
+  const end = JSON.stringify({ type: "result", turn, messages: [] }) + "\n";
+  for (const [kind, body] of [
+    ["network", null], ["network", 502], ["truncated", ""], ["truncated", end.trim()],
+    ["protocol", "{secret\n"], ["protocol", '{"type":"unknown"}\n'], ["protocol", end + end],
+  ] as const) {
+    let requests = 0;
+    const client = createClient({ url: "http://synthetic", fetch: (async () => {
+      requests++;
+      if (body === null) throw Error("secret");
+      return body === 502 ? new Response("secret", {status: 502}) : new Response(body);
+    }) as unknown as typeof fetch });
+    const read = async () => {
+      for await (const _ of client.assistantEvents({request_id:"synthetic-failure-1", message:"secret"})) {}
+    };
+    await expect(read()).rejects.toMatchObject({streamFailure:kind, message:"未能确认助手回复"});
+    expect(requests).toBe(1);
+  }
+});

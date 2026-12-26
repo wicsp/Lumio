@@ -153,6 +153,31 @@ export class BusinessModules {
   private readonly stopped = new AbortController();
   private readonly timer: ReturnType<typeof setInterval>;
   readonly signal = this.stopped.signal;
+  draining = false;
+  private readonly chats = new Set<Promise<unknown>>();
+
+  // For NDJSON, track through final notices and stream closure, not just model completion.
+  trackChat<T>(work: Promise<T>): Promise<T> {
+    this.chats.add(work);
+    return work.finally(() => this.chats.delete(work));
+  }
+
+  async drainChats(graceMs: number) {
+    this.draining = true;
+    if (!graceMs) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...this.chats, this.recovery.stop()]),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, graceMs); }),
+      ]);
+      // Let Bun flush the last enqueued frame before closing open sockets.
+      await Bun.sleep(100);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   workTaskDetail(id: string) {
     return this.notices.withoutPreReadCopies(this.work.detail(id));
   }
@@ -395,7 +420,7 @@ export class BusinessModules {
     let nextEmbedding = 0;
     this.personal?.tick();
     this.timer = setInterval(() => {
-      void this.recovery.drain()?.catch(()=>{ /* Receipt check precedes every retry. */ });
+      if (!this.draining) void this.recovery.drain()?.catch(()=>{ /* Receipt check precedes every retry. */ });
       void this.delivery.drain()?.catch(()=>{ /* The durable event remains pending. */ });
       this.personal?.tick();
       if (now().getTime() >= nextEmbedding) {

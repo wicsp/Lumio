@@ -1,4 +1,4 @@
-import { MarkdownCommand, MarkdownResult, TypstPublishRequest, DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
+import { ApiError, MarkdownCommand, MarkdownResult, TypstPublishRequest, DiscussionQuery, MainInputCommand, TopicCommand } from "@lumio/schema";
 import { changeTopic } from "./topics.ts";
 import { RevisionCommand, MemorySetting, Id as NoteId } from "@lumio/schema";
 import { CoreError as RevisionError } from "@lumio/foundation";
@@ -791,6 +791,21 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     // A model can be silent while thinking. The chat deadline below bounds the turn.
     server.timeout(request, 0);
     await modules.assistantConfig.refresh();
+    // No await between this gate and registering the chat. Already accepted
+    // desk inputs remain eligible for first execution after the restart.
+    if (modules.draining) {
+      execution = "deferred";
+      const options = { status: 503, headers: { "Retry-After": "3", "Cache-Control": "no-store" } };
+      const { request_id } = parsed.data;
+      const queued = main && conversation && modules.assistantStore.inputs.command(owner,
+        { action: "list", conversation: conversation.id, request_id }, now.toISOString()).items.length;
+      // An accepted input can still start after restart. Only an explicit
+      // rejection without either receipt may return text to the composer.
+      if (queued || modules.assistantStore.receipt(owner, request_id)) return new Response(null, options);
+      return Response.json(ApiError.parse({ error: {
+        code: "INTERNAL", reason: "chat-not-admitted", message: msg("v2.chat_not_admitted"),
+      } }), options);
+    }
     const signal = AbortSignal.any([...(native || foreground?.session || parsed.data.keep_running ? [] : [request.signal]), modules.signal, AbortSignal.timeout(native || foreground?.session ? 1800000 : 120000)]);
     const includePersonal = request.headers.get("X-Lumio-Personal-Receipts") === "1";
     const chat = (event?: (value: AssistantEvent) => void) => {
@@ -815,7 +830,7 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
           if (main && (value.type === "result" || value.type === "error")) final = value;
           else send(value);
         };
-        void chat(event)
+        void modules.trackChat(chat(event)
           .then(async (result) => {
             if (final && !signal.aborted) {
               await modules.notices.drain().catch(() => {});
@@ -832,11 +847,11 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
             if (final && !terminal) try { send(final); } catch { /* client disconnected */ }
             // The client can inspect the persisted turn after reconnecting.
           })
-          .finally(() => { try { controller.close(); } catch { /* client disconnected */ } });
+          .finally(() => { try { controller.close(); } catch { /* client disconnected */ } }));
       } });
       return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } });
     }
-    const result = await chat();
+    const result = await modules.trackChat(chat());
     if (main) void modules.notices.drain().catch(() => {});
     const receipts = includePersonal && personal?.receipts(result.turn.id);
     const personalSummary = receipts && receipts.map(({ operation, result }) => {

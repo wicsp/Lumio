@@ -50,6 +50,20 @@ export class Outbox {
   async list(): Promise<DraftInput[]> {
     return this.access((store) => store.index("order").getAll());
   }
+  /** Commit before POST so a reload or second tab checks the receipt first. */
+  async claim(id: string) {
+    let claimed = false;
+    await this.access(store => {
+      const row = store.get(id);
+      row.onsuccess = () => {
+        if (!row.result || row.result.attempted) return;
+        store.put({ ...row.result, attempted: true });
+        claimed = true;
+      };
+      return row;
+    });
+    return claimed;
+  }
   async remove(id: string) {
     await this.access((store) => store.delete(id));
   }
@@ -78,14 +92,19 @@ async function encodeFile(file: File) {
   });
 }
 
+export class MissingReceipt extends Error {
+  constructor(readonly request: string) { super("No input receipt"); }
+}
+
 /** Submit text in capture order before uploading any file. No model calls here. */
 export async function deliverInputs(
   client: Pick<Client, "mainInputs" | "submitMaterial">,
-  box: Pick<Outbox, "list" | "remove">,
+  box: Pick<Outbox, "list" | "remove" | "claim">,
   conversation: string,
   signal: AbortSignal,
   accepted: () => Promise<void>,
   encode = encodeFile,
+  manualRequest?: string,
 ) {
   const waiting: { draft: DraftInput; receipt: MainInputReceipt }[] = [];
   for (const draft of await box.list()) {
@@ -101,8 +120,16 @@ export async function deliverInputs(
       ...(draft.reply_to && {reply_to:draft.reply_to}),
       attachments: files.length,
     });
-    const page = await client.mainInputs({ action: "accept", ...input }, true);
-    const receipt = page.items[0];
+    let receipt: MainInputReceipt | undefined;
+    if (!await box.claim(request_id)) {
+      const page = await client.mainInputs({ action: "list", conversation: input.conversation, request_id });
+      receipt = page.items.find(row => row.request_id === request_id);
+      if (!receipt && manualRequest !== request_id) throw new MissingReceipt(request_id);
+    }
+    if (!receipt) {
+      signal.throwIfAborted();
+      receipt = (await client.mainInputs({ action: "accept", ...input }, true)).items[0];
+    }
     if (!receipt || receipt.request_id !== request_id) throw new Error("Invalid input receipt");
     if (receipt.status === "waiting" && receipt.uploaded.length < files.length) waiting.push({ draft, receipt });
     else await box.remove(request_id);

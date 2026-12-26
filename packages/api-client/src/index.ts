@@ -23,7 +23,9 @@ import { AssistantConfigView, AssistantConfigUpdate, AssistantToolCall, Executio
 import { ExecutionOverview, ExecutionOverviewQuery, JobLiveView, JobActivityPage, JobActivityQuery, JobAction, JobActionReceipt, JobAttention, JobActivityCapabilities } from "@lumio/schema";
 import { Job, JobSpec, JobStatus, RuntimeName, SubmitJob, RuntimeInfo, Actor, OperationRequest, OperationResult, Proposal, ProposalStatus, ApiError, CheckResult, LinksResult, NoteDetail, SearchResult, type ApiErrorCode, type NoteRef } from "@lumio/schema";
 
+export type StreamFailure = "network" | "truncated" | "protocol" | "aborted";
 export class ApiClientError extends Error {
+  streamFailure?: StreamFailure;
   hubUrl?: string;
   readonly code: ApiErrorCode;
   readonly operation: ApiError["error"]["operation"];
@@ -418,22 +420,30 @@ export function createClient(options: { url: string; token?: string; language?: 
       const payload = validate(AssistantChatRequest, input);
       let release: (() => Promise<void>) | undefined;
       let status: number | undefined;
+      let phase: StreamFailure = "network";
       try {
         const response = await fetcher(`${base}/v2/assistant/chat`, { method: "POST", redirect: "error", signal,
           headers: { ...(options.language ? { "Accept-Language": options.language } : {}), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
             ...(progress ? { "X-Lumio-Assistant-Progress": "1" } : {}), "X-Lumio-Personal-Receipts": "1", "Content-Type": "application/json", Accept: "application/x-ndjson" }, body: JSON.stringify(payload) });
         status = response.status;
-        if (!response.ok) throw new ApiClientError(ApiError.parse(await response.json()).error, response.status);
+        if (!response.ok) {
+          // A proxy can return an empty or HTML 502 while the Hub restarts.
+          if (status < 500) phase = "protocol";
+          throw new ApiClientError(ApiError.parse(await response.json()).error, status);
+        }
+        phase = "truncated";
         if (!response.body) throw new Error("missing stream");
         const reader = response.body.getReader();
         release = async () => { await reader.cancel().catch(() => {}); reader.releaseLock(); };
         const decoder = new TextDecoder(); let pending = "", terminal = false;
         while (true) {
+          phase = "network";
           const chunk = await reader.read(); pending += decoder.decode(chunk.value, { stream: !chunk.done });
           let end: number;
           while ((end = pending.indexOf("\n")) !== -1) {
             const line = pending.slice(0, end); pending = pending.slice(end + 1);
             if (line.trim()) {
+              phase = "protocol";
               if (terminal) throw new Error("event after final result");
               const event = AssistantEvent.parse(JSON.parse(line));
               terminal = event.type === "result" || event.type === "error";
@@ -442,10 +452,13 @@ export function createClient(options: { url: string; token?: string; language?: 
           }
           if (chunk.done) break;
         }
+        phase = "truncated";
         if (pending.trim() || !terminal) throw new Error("truncated assistant stream");
       } catch (cause) {
         if (cause instanceof ApiClientError) throw cause;
-        throw transportError("助手连接中断或返回了不合法的事件；请查询已保存的对话，勿自动重试操作", status);
+        const error = transportError("未能确认助手回复", status);
+        error.streamFailure = signal?.aborted ? "aborted" : phase;
+        throw error;
       } finally { await release?.(); }
     },
     runtimeInvite(name: string) { return request("/v2/setup/runtime-invites", {}, RuntimeInvite, validate(RuntimeInviteRequest, { name })); },

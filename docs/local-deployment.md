@@ -60,7 +60,7 @@ bun run scripts/deploy-local.ts --mio
 
 脚本使用已有的管理员 SSH 别名 `mio`，验证主机密钥。需要改用已配置过主机密钥的公网地址时，通过 `LUMIO_MIO_SSH_HOSTNAME` 指定。脚本从最新 `origin/main` 构建带 Web 的 Linux x64 程序，并发布 Linux x64 和 Apple Silicon 的签名更新包。Mio 已登记的受管执行器若还有其他受支持架构，脚本也为这些架构构建签名包，包括当前离线的设备。
 
-Mio 用现有的 Nix 动态加载器和 systemd 单元运行 Hub、Mio Runtime 与 HTTPS 代理。应用部署持部署锁，校验传输哈希并验证业务快照，等 Hub 助手和 Mio Runtime 空闲，切换到新程序。脚本核对回环和公网 HTTPS 的版本与资源，并等待 Mio Runtime 上报新版本。失败时恢复旧程序和期望版本并重新验收。Mio 的部署备份在 `/var/lib/lumio-mio-trial-staging/` 下，各次部署使用独立目录。
+Mio 用现有的 Nix 动态加载器和 systemd 单元运行 Hub、Mio Runtime 与 HTTPS 代理。应用部署持部署锁，校验传输哈希并验证业务快照，备份前和切换前各等待 Hub 助手和 Mio Runtime 连续两次空闲。持续忙碌时保留原版本。代理保持运行，Hub 收到停机信号后暂停接收新聊天生成，给在途回复最多 15 秒收尾。脚本核对回环和公网 HTTPS 的版本与资源，并等待 Mio Runtime 上报新版本。失败时恢复旧程序和期望版本并重新验收。Mio 的部署备份在 `/var/lib/lumio-mio-trial-staging/` 下，各次部署使用独立目录。
 
 上传前，脚本在部署锁内按本机构建大小和 Mio 数据目录估算峰值空间，并为非特权服务预留 512 MiB。切换版本前再次核对余量。不足时保持现有版本。正常退出或报错退出时只移除本次传输和解压的安装文件，保留业务备份和旧更新索引。
 

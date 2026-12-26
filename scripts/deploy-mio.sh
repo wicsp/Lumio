@@ -60,8 +60,27 @@ check_idle() {
     runtime.exec("PRAGMA busy_timeout=5000");
     const busy = hub.query("SELECT 1 FROM assistant_turns WHERE status = '\''running'\'' LIMIT 1").get()
       || runtime.query("SELECT 1 FROM queue WHERE state = '\''running'\'' LIMIT 1").get();
-    if (busy) throw new Error("Wait for the Hub assistant and Mio Runtime to finish active work.");
+    if (busy) process.exitCode = 75;
   ' "$db/hub.sqlite" "$runtime_state/runtime.sqlite"
+}
+
+# Only the explicit busy signal is retryable. Require two consecutive
+# idle samples so the last NDJSON frame has time to reach the proxy.
+wait_idle() {
+  local idle=0 status attempt
+  for attempt in {1..61}; do
+    if check_idle; then
+      idle=$((idle + 1))
+      if (( idle >= 2 )); then return 0; fi
+    else
+      status=$?
+      if (( status != 75 )); then return "$status"; fi
+      idle=0
+    fi
+    sleep 1
+  done
+  echo "Mio is still busy. Leaving the running version in place." >&2
+  return 1
 }
 
 verify_web() {
@@ -88,7 +107,9 @@ verify_runtime() {
 restart_and_verify() {
   local expected=$1 started
   started=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
-  systemctl restart "$hub" "$runtime" "$proxy" || return
+  # Keep the existing HTTPS connections alive while the old Hub drains.
+  systemctl start "$proxy" || return
+  systemctl restart "$hub" "$runtime" || return
   for attempt in {1..30}; do
     if verify_web "$base" "$expected" && verify_web "$public_url" "$expected" && verify_runtime "$started" "$expected"; then
       return
@@ -110,10 +131,9 @@ if [ "$old_version" = "$version" ]; then
   exit
 fi
 
-check_idle
+wait_idle
 LUMIO_STATE_DIR="$db" "$loader" --library-path "$libs" "$old" hub backup business "$stage/business" >/dev/null
 "$loader" --library-path "$libs" "$old" hub backup verify "$stage/business" >/dev/null
-check_idle
 
 updates=$db/updates
 mkdir -p "$updates"
@@ -128,6 +148,7 @@ if [ ! -d "$updates/$version" ]; then
   mv -T "$incoming" "$updates/$version"
 fi
 check_space "$reserve"
+wait_idle
 jq -n --arg current "$version" --arg previous "$old_version" '{current:$current,previous:$previous}' > "$updates/.versions.new"
 chown --reference="$db" "$updates/.versions.new"
 mv -Tf "$updates/.versions.new" "$updates/versions.json"

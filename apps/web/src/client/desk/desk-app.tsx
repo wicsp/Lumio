@@ -2132,7 +2132,7 @@ export function PaperDeskApp({
         autoExpand={(!activeRightRef || activeRightRef.payload.kind === "ref") && !blockArrival.current && !dirty.size}
         openSettings={() => { closeDiscussion(); setSettingsOpen(true); }}
         onCue={setCue}
-        onClearCue={() => setCue("")}
+        onClearCue={expected => setCue(current => expected === undefined || current === expected ? "" : current)}
         onConversationReady={setConversationId}
         onLiveChange={setLiveChat}
         onChatUpdated={notesChanged => {
