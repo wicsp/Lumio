@@ -1,3 +1,4 @@
+import { lensButton } from "../lens.ts";
 import { MainChatRecovery, streamInterrupted, refusedBeforeStart } from "../main-chat-recovery.ts";
 import { NativeSessionPanel } from "../native-session.ts";
 import { personalReceiptLabel } from "./personal.ts";
@@ -482,6 +483,7 @@ export class AssistantPane {
       content.innerHTML = renderMarkdown(message.content);
       if (message.role === "assistant") hydrateResourceCards(content, this.client, this.navigate);
       const block = message.role === "assistant" ? this.assistantBlock(content) : h("div", { class: "msg-tool" }, icon("terminal"), t(" Tool result"), content);
+      if (message.role === "assistant") content.after(lensButton(this.client, message.content));
       block.dataset.message = message.id;
       return [block];
     }));

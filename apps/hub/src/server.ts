@@ -1,3 +1,4 @@
+import { LensRelay } from "./lens.ts";
 import { TopicCards } from "./topic-card.ts";
 import { Revisions } from "./revisions.ts";
 import { NoteMemory } from "./note-memory.ts";
@@ -118,6 +119,7 @@ async function startHubInstance(config: HubConfig, options: {
   if (warning) log(warning);
   const decide = options.authorize ?? authorize;
   let server: Bun.Server<SpeechSocketData>;
+  const lens = new LensRelay(store, options.now);
   const pairing = new Pairing(store, config, () => localHubUrl(config.hostname, server.port!), options.now);
   let vaultWatch: Awaited<ReturnType<typeof startVaultWatch>> | undefined;
   let modules: BusinessModules | undefined;
@@ -183,7 +185,8 @@ async function startHubInstance(config: HubConfig, options: {
         const v2 = V2_ROUTES.find((route) => request.method === route.method && route.pattern.test(url.pathname));
         const route = v2 ?? ROUTES.find((route) => request.method === ("method" in route ? route.method : "GET") && route.pattern.test(url.pathname));
         const speechPath = [SPEECH_PATH, VOCABULARY_PATH, BINDINGS_PATH].includes(url.pathname);
-        const path = speechPath ? url.pathname : route && "path" in route ? route.path
+        const lensPath = request.method === "POST" && ["/v2/lens/control", "/v2/lens/receive"].includes(url.pathname);
+        const path = lensPath ? url.pathname : speechPath ? url.pathname : route && "path" in route ? route.path
           : route ? `/v2/knowledge/${route.operation.split(".")[1]}` : "<unmatched>";
         let clientIp = server.requestIP(request)?.address ?? null;
         if (config.trustedProxy && clientIp === config.trustedProxy) {
@@ -210,10 +213,22 @@ async function startHubInstance(config: HubConfig, options: {
           }
           if (url.pathname === "/" && !options.web) { status = 404; return Response.json(ApiError.parse({ error: { code: "NOT_FOUND", message: msg("server.endpoint_not_found") } }), { status }); }
           if(url.pathname.startsWith("/v2/native-mcp/")){const response=await modules!.native.mcpHandle(request);status=response.status;return response;}
+          if (lensPath && url.pathname === "/v2/lens/receive") {
+            const response = await lens.receive(request);
+            status = response.status;
+            return response;
+          }
           if (route?.operation === "health") identity = store.authenticate(request.headers.get("authorization"), (options.now ?? (() => new Date()))());
           if (route?.operation !== "health" && route?.operation !== "runtime.join" && route?.operation !== "client.join") {
             identity = store.authenticate(request.headers.get("authorization"), (options.now ?? (() => new Date()))());
             if (!identity) throw new HubError("UNAUTHENTICATED", { key: "server.a_valid_bearer_token_is_required", args: [] });
+          }
+          if (lensPath) {
+            if (decide(identity!.actor, { operation: "assistant.presentation" }).result !== "allow")
+              throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+            const response = await lens.control(request, identity!);
+            status = response.status;
+            return response;
           }
           if (speechPath) {
             const response = await modules!.speech.handle(request, identity!);

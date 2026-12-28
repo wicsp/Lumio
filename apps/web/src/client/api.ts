@@ -1,6 +1,7 @@
 /**
  * 浏览器会话（ADR 0026）：请求会话持有令牌；保存与恢复由 App 负责。登出或 401 时中止所有未完成请求。
  */
+import { forgetLens } from "./lens-session.ts";
 import { ApiClientError, createClient } from "@lumio/api-client";
 import { ApiError, PersonalPromotionRequest, PersonalWorkLink, PersonalAssistantReceipts, PersonalCommandResult, PersonalJournalCommand, PersonalJournalEntry, PersonalProposal, PersonalSettings, PersonalView } from "@lumio/schema";
 import type { AssistantConfigUpdate, AssistantConfigView, AssistantToolCall, SpeechBinding, SpeechBindingUpdate, SpeechVocabulary, SpeechVocabularyUpdate, WorkAttention, PersonalProposalDecision, PersonalTodoStatusCommand } from "@lumio/schema";
@@ -59,7 +60,10 @@ export function createSession(token: string | undefined, onUnauthorized: () => v
   const controller = new AbortController();
   let closed=false;
   const fetcher = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+    // A best-effort display revoke on logout outlives cancellation of the signed-in session.
+    const closingLens = closed && new URL(String(input), window.location.origin).pathname === apiBase() + "/v2/lens/control" &&
+      typeof init.body === "string" && JSON.parse(init.body).action === "stop";
+    const signal = closingLens ? AbortSignal.timeout(4000) : init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
     const target = typeof input === "string" && input.startsWith("/") ? new URL(input, window.location.origin) : input;
     const headers = new Headers(init.headers);
     const hub = typeof document === "undefined" ? undefined : document.querySelector<HTMLMetaElement>('meta[name="lumio-hub"]')?.content;
@@ -121,7 +125,7 @@ export function createSession(token: string | undefined, onUnauthorized: () => v
     speechVocabulary: () => jsonRequest<SpeechVocabulary>("/v2/speech/vocabulary"),
     saveSpeechVocabulary: (update) => jsonRequest<SpeechVocabulary>("/v2/speech/vocabulary", "PUT", update),
   };
-  return { client, health, hub, ...(token ? { token } : {}), signal: controller.signal, close: () => {closed=true;controller.abort();} };
+  return { client, health, hub, ...(token ? { token } : {}), signal: controller.signal, close: () => {closed=true;forgetLens(client);controller.abort();} };
 }
 
 const CODE_TEXT: Record<string, string> = {

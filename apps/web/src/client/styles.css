@@ -2176,3 +2176,21 @@ dialog.pdf-preview { width: min(1120px, 96vw); max-width: 96vw; }
   .config-dialog .btn { padding-inline:8px; }
   .config-state { width:100%; }
 }
+
+/* Lens controls are shared by classic chat and the discussion rail. */
+button.lens-open { display: block; width: fit-content; margin: 6px 0; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: 13px; color: var(--blue); background: transparent; cursor: pointer; }
+dialog.lens-panel { box-sizing: border-box; width: min(92vw, 420px); max-height: 90dvh; overflow-y: auto; background: var(--surface); color: var(--ink); margin: auto; padding: 18px; border-radius: 20px; border: 1px solid var(--line); box-shadow: var(--shadow-dialog); font: 15px/1.5 var(--sans); }
+.lens-panel::backdrop { background: rgb(0 0 0 / .4); }
+.lens-panel header, .lens-buttons { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.lens-panel button { border-radius: 10px; border: 1px solid var(--line-strong); color: var(--ink); background: var(--surface); font: inherit; padding: 9px 12px; cursor: pointer; }
+.lens-panel button:disabled { opacity: .45; cursor: default; }
+.lens-panel button:not(:disabled):hover { background: var(--blue-wash); }
+.lens-panel .lens-buttons button { flex: 1 0 40%; }
+.lens-panel button:first-child:not([hidden]), .lens-panel .lens-buttons button:nth-child(4) { color: var(--on-accent); background: var(--blue); }
+.lens-panel p { margin: 12px 0; }
+.lens-panel small { display: block; color: var(--ink-3); }
+.lens-panel small:not(:empty) { margin-bottom: 6px; }
+.lens-panel code { display: inline-block; font: 14px var(--mono); user-select: all; -webkit-user-select: all; margin: 4px 8px 12px 0; }
+.lens-panel [hidden] { display: none; }
+.lens-preview { padding: 14px; min-height: 8.5em; font: clamp(12px, 3.65vw, 17px)/1.55 var(--sans); color: #87f5a6; background: #071810; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 12px; }
+.lens-preview strong { display: block; margin-bottom: 6px; font-size: .85em; opacity: .78; }
