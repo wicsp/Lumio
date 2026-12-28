@@ -1,3 +1,4 @@
+import { LensCommand, LensStatus } from "@lumio/schema";
 import { MarkdownCommand, MarkdownResult, TypstPublished, TypstPublishRequest } from "@lumio/schema";
 import { ReadingFeed, ReadingCommand, ReadingUpdate, ReadingCancel, ReadingReceipt, ReadingList } from "@lumio/schema";
 import {DeviceFileRequest,DeviceFileResult,DeskFile,InputItem,SharedReading,InputProgress} from "@lumio/schema";
@@ -92,6 +93,9 @@ export function createClient(options: { url: string; token?: string; language?: 
   }
   const queryParams = (options: QueryOptions): Record<string, string> => options.includePrivate === undefined ? {} : { include_private: String(options.includePrivate) };
   return {
+    lens(input: LensCommand, signal?: AbortSignal) {
+      return request("/v2/lens/control", {}, LensStatus, validate(LensCommand, input), "POST", signal);
+    },
     securityReview(input: SecurityReviewRequest) {
       return request("/v2/security/review", {}, SecurityReviewResult, validate(SecurityReviewRequest, input));
     },

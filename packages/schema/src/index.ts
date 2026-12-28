@@ -1,3 +1,5 @@
+import { LensCommand, LensStatus, LensReceive, LensFrame } from "./lens.ts";
+export * from "./lens.ts";
 import { CaptureReceiptQuery, AttachmentRead, WritingRead, WritingSave, ImportLink, SharedReading, DeskFile, InputItem, InputProgress } from "./shared-input.ts";
 export * from "./shared-input.ts";
 import { RetentionInventory, VersionLinks, VersionPage, RevisionCommand, RevisionResult, MemoryCatalog, MemorySetting } from "./revisions.ts";
@@ -217,6 +219,7 @@ export const CONTRACTS = {
   "approval-summary-request": ApprovalSummaryRequest,
   "approval-summary-result": ApprovalSummaryResult,
   "api-error": ApiError,
+  "lens-command": LensCommand, "lens-status": LensStatus, "lens-receive": LensReceive, "lens-frame": LensFrame,
   "security-review-request": SecurityReviewRequest,
   "security-review-result": SecurityReviewResult,
   // v2 业务对象（ADR 0025，R0-1）

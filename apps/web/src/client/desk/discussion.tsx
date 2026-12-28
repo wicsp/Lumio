@@ -1,3 +1,4 @@
+import { openLens } from "../lens.ts";
 import { replyFailure } from "./reply-failure.ts";
 import { CurrentDesk } from "./current-desk.tsx";
 import { ResearchLine, studying } from "./research.tsx";
@@ -583,6 +584,11 @@ function Timeline({
             ) : (
               <Markdown text={answer.content} />
             ))}
+          {row.status === "done" && answer?.content.trim() && (
+            <button type="button" className="lens-open" onClick={() => openLens(session.client, answer.content)}>
+              {t("Send to glasses")}
+            </button>
+          )}
           {row.presentation && (
             <small className="pd-disc-receipt">
               {row.presentation === "stale"

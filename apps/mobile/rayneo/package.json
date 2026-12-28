@@ -1,0 +1,4 @@
+{
+  "name": "com.wicsp.lumiolens", "private": true, "type": "module",
+  "devDependencies": { "@rayneo/rapp-pack": "1.0.0" }
+}

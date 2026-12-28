@@ -3,6 +3,7 @@
  * 随消息发送焦点快照；执行助手的展示动作（面板、跳转、高亮）；显示话题分隔与提醒。
  * 跳转与高亮由工作台执行（views/workbench.ts）；人正在操作时跳转降级为「带我过去」。
  */
+import { lensButton } from "./lens.ts";
 import { MainChatRecovery, streamInterrupted, refusedBeforeStart } from "./main-chat-recovery.ts";
 import { WORKBENCH_TOOLS, toolName } from "@lumio/schema";
 import type { AssistantChatRequest, AssistantMessagePage, Notice, ResourceRef, WorkbenchAction, WorkbenchPresentation } from "@lumio/schema";
@@ -220,7 +221,7 @@ export class MainDock {
   }
 
   private historyBubbles(messages: AssistantMessagePage["messages"]): HTMLElement[] {
-    return messages.map(message => message.role === "user" ? this.userBubble(message.content) : this.reply(message.content));
+    return messages.map(message => message.role === "user" ? this.userBubble(message.content) : this.reply(message.content, message.role === "assistant"));
   }
 
   private renderHistory(messages: AssistantMessagePage["messages"], earlier?: HTMLButtonElement): void {
@@ -255,10 +256,10 @@ export class MainDock {
   private userBubble(text: string): HTMLElement {
     const body = h("div", { class: "msg-user markdown" }); body.innerHTML = renderMarkdown(text); return body;
   }
-  private reply(text: string): HTMLElement {
+  private reply(text: string, assistant: boolean): HTMLElement {
     const body = h("div", { class: "markdown" }); body.innerHTML = renderMarkdown(text);
     hydrateResourceCards(body, this.client, this.host.navigate);
-    return h("div", { class: "msg-assistant dock-reply" }, body);
+    return h("div", { class: "msg-assistant dock-reply" }, body, assistant && !!text.trim() && lensButton(this.client, text));
   }
 
   /** 当前要发送的焦点输入；去掉时不发送。 */
@@ -410,6 +411,7 @@ export class MainDock {
           const final = replies.map(message => message.content).join("\n\n");
           if (final && final !== streamed) { streamed = final; content.innerHTML = renderMarkdown(final); }
           reply = replies.at(-1)?.content ?? "";
+          if (final) block.append(lensButton(this.client, final));
         }
         else if (event.type === "error") break;
         if (nearBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
