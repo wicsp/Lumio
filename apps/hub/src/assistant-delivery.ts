@@ -276,7 +276,7 @@ export class AssistantDelivery {
         ).get(input.data.job,owner,conversation);
         if(!row || !(await this.exchange(row,row.turn))) return unavailable;
         const job=this.store.executionStore.get(row.job);
-        if(!job || !FinalJobStatus.safeParse(job.status).success) return {job:row.job,status:job?.status,terminal:false};
+        if(!job || !FinalJobStatus.safeParse(job.status).success) return {job:row.job,status:job?.status,terminal:false,...(job && this.store.executionStore.cancelRequested(row.job) && {cancellation_requested:true})};
         const data=await this.evidence(row,job);
         if(!data || row.revision!==this.m.native.foreground(owner).revision) return unavailable;
         const ref=this.db.query<{message:string},[string]>("SELECT message FROM assistant_report_refs WHERE job=?").get(row.job);

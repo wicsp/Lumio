@@ -5,7 +5,8 @@ import {
   type AssistantWorkbenchScope,
 } from "@lumio/assistant";
 import { containsSensitiveText } from "@lumio/foundation";
-import { PiDelegate, PiHandoff, type AssistantChatRequest, WorkCommandRequest } from "@lumio/schema";
+import { Jobs } from "./jobs.ts";
+import { ExecutionJobShowArgs, FinalJobStatus, PiDelegate, PiHandoff, type AssistantChatRequest, WorkCommandRequest } from "@lumio/schema";
 import { WorkError } from "@lumio/work";
 import type { HubStore } from "./store.ts";
 import type { SqliteAssistantStore } from "@lumio/storage";
@@ -22,6 +23,7 @@ import { typstBuildInstructions } from "./typst-delivery.ts";
 export function delegateTools(
   hub: HubStore,
   modules: {
+    assistantWork: Pick<import("./assistant-work.ts").AssistantWork,"follow">;
     assistantStore: SqliteAssistantStore;
     assistantMain: Pick<AssistantMainConversations, "isMain">;
     resources: Pick<Resources, "conversationSource">;
@@ -41,7 +43,46 @@ export function delegateTools(
       "Create and dispatch one distinct deliverable. Use a listed engine@runtime. Pass topic_ids for explicit owning topics, including from the free desk. Omit to inherit the sending topic. The exact current request is included. Add only prior context, material identifiers and constraints in brief. Use method=typst for native slides.",
     input_schema: PiDelegate.toJSONSchema({ io: "input" }),
   };
+  const pause: AssistantTool = {
+    effect: "write",
+    spec: {
+      name: "work__pause",
+      description: "Request cancellation of one delegated job at the owner's request. Keep its task. Only cancelled confirms a stop. Never use hand or comment as a substitute.",
+      input_schema: ExecutionJobShowArgs.toJSONSchema(),
+    },
+    async execute(raw, ctx) {
+      const parsed = ExecutionJobShowArgs.safeParse(raw);
+      if (!parsed.success) throw new ToolInputError(describeInput(parsed.error.issues, pause.spec.input_schema, raw));
+      ctx.signal?.throwIfAborted();
+      const { job } = parsed.data;
+      const actor = hub.assistantActor();
+      const origin = publicInput(modules, owner, source);
+      const route = modules.assistantWork.follow(job, owner);
+      const record = hub.executionStore.get(job);
+      if (ctx.actor !== actor.id || ctx.owner !== owner || owner !== authorizedOwner ||
+          !origin || origin.turn.id !== turn || origin.turn.status !== "running" ||
+          origin.message.content !== input.message || !modules.assistantMain.isMain(owner, conversation) ||
+          !route || !record || route.task !== record.spec.source?.task ||
+          modules.assistantStore.turn(route.turn)?.conversation !== conversation ||
+          decide(actor, { operation: "execution.read" }).result !== "allow") return denied();
+      const human = hub.recoveryIdentity(owner).actor;
+      if (human.role !== "human" || decide(human, { operation: "job.cancel" }).result !== "allow") return denied();
+      // An old job ID must never cancel a subsequent round of the same task.
+      return hub.db.transaction(() => {
+        const jobs = new Jobs(hub);
+        const current = jobs.get(job);
+        const final = FinalJobStatus.safeParse(current.status).success;
+        const after = final || current.result || hub.executionStore.cancelRequested(job) ? current : jobs.cancel(job);
+        const terminal = FinalJobStatus.safeParse(after.status).success;
+        const pending = !terminal && hub.executionStore.cancelRequested(job);
+        hub.audit({actor,label:"assistant-tools"}, "job.cancel", "allow", undefined, job);
+        return {job, task: route.task, status: after.status, terminal, cancellation_requested: pending,
+          stopped: after.status === "cancelled", ...(pending && {hint:"Stop requested. Await Runtime confirmation. Do not poll or claim stopped."})};
+      })();
+    },
+  };
   return [
+    ...(authorizedOwner === owner ? [pause] : []),
     {
       spec,
       effect: "write",

@@ -162,7 +162,7 @@ createInterface({ input: process.stdin }).on("line", line => {
                     send({ id: "fixture-approval", method: "item/commandExecution/requestApproval", params: { threadId: saved.thread, turnId: turn, itemId: "command-1", command: "write synthetic marker", reason: "Synthetic approval test" } });
                     break;
                 }
-                if (input.includes("WAIT")) {
+                if (foreground ? input.endsWith("WAIT") : input.includes("WAIT")) {
                     pending = { turn, text: input };
                     if (input.includes("UNCONFIRMED")) notify("item/started", { item: { id: "unsafe-fixture", type: "commandExecution", command: "fixture" } });
                     break;

@@ -3,6 +3,14 @@ import { lang } from "../i18n.ts";
 
 // Map protocol errors only. Never infer intent from a message or model output.
 export function replyFailure(code?: string, unknown = false, zh = lang() === "zh") {
+  if (code === "native.interrupted" || code === "native.write_uncertain") return {
+    review: false, resumable: true,
+    text: code === "native.interrupted"
+      ? (zh ? "这次回复中断了。继续发言会接上历史，之前的操作不会重试。"
+        : "Reply interrupted. Send a new message to continue with your history. No actions will be replayed.")
+      : (zh ? "有一项写入尚未确认，已暂停重复提交。你可以继续聊天，或让我查看操作结果。"
+        : "A write is unconfirmed. Duplicate submissions are paused. You can still chat or ask me to check the result."),
+  };
   const review = unknown || code === "native.unknown" ||
     code === "执行结果未知，请先核查再继续。" || code === "The execution outcome is unknown. Review results before continuing.";
   if (review) return {

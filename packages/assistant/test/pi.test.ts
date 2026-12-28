@@ -116,3 +116,14 @@ test("Pi write accepts exact file versions but no paths or incomplete file refs"
   for (const source of [ref.slice(0,-1),"/tmp/file","file:../../private"])
     expect(PiInputs.write.safeParse({...args,sources:[source]}).success).toBe(false);
 });
+
+test("task pause resolves only when the current foreground supplies the tool", () => {
+  const args = { job: "job_00000000000000000000000001" };
+  const input = { command: "task pause", args };
+  expect(piCatalog([]).resolve("exec", input).name).toBe("command__invalid");
+  const pause: AssistantTool = {
+    spec: { name: "work__pause", description: "pause", input_schema: {type:"object"} },
+    effect: "write", execute: async () => ({}),
+  };
+  expect(piCatalog([pause]).resolve("exec", input)).toMatchObject({name:"work__pause",args});
+});

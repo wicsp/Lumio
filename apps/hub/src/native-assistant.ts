@@ -480,6 +480,11 @@ export class NativeAssistant {
       ws.close(1008, "Sequence gap");
       return;
     }
+    const interrupted = m.event.type === "complete" && m.event.status === "failed" &&
+      m.event.error === "native.interrupted" && !!m.turn && isForegroundSession(s) &&
+      s.view.stopped === true && !!s.connection_auth && s.view.account === s.connection_auth.account &&
+      this.selection(s.owner).session === s.id &&
+      !!this.ai.db.query("SELECT 1 FROM native_deliveries WHERE session=? AND turn=? AND state='sent'").get(s.id,m.turn);
     const terminal = s.view.state === "closed" && !s.quarantined;
     this.ai.db.transaction(() => {
       this.ai.event(s.id, m.sequence, m.turn, m.event);
@@ -501,16 +506,22 @@ export class NativeAssistant {
         }
       }
       if (m.event.type === "complete" && m.turn) {
+        // Only this authenticated Runtime can confirm it discarded the foreground
+        // thread. An unexpected disconnect alone never authorizes a restart.
+        if (interrupted && !terminal) {
+          s.quarantined = false;
+          s.view = {...s.view, state:"offline", thread:undefined, approval:undefined, error:undefined};
+        }
         // Only a positively stopped foreground process can discard a failed
         // model turn. Independently check Hub receipts before allowing resume.
         const modelFailure = m.event.status === "failed" && m.event.error === "native.model_failed" &&
           isForegroundSession(s) && s.view.stopped && s.view.state === "offline";
-        const unknownEffect = (m.event.status === "cancelled" || m.event.status === "failed") && !!this.ai.db.query(
+        const unknownEffect = !isForegroundSession(s) && (m.event.status === "cancelled" || m.event.status === "failed") && !!this.ai.db.query(
           "SELECT 1 FROM native_operations WHERE session=? AND turn=? AND status IN ('running','unknown') LIMIT 1",
         ).get(s.id, m.turn);
         if ((m.event.status === "done" || (m.event.status === "cancelled" && !unknownEffect)) && !s.quarantined && !terminal)
           s.view = { ...s.view, state: s.view.stopped ? "offline" : "ready", approval: undefined };
-        if (m.event.status === "failed" && !modelFailure && !s.quarantined && !terminal)
+        if (m.event.status === "failed" && !interrupted && !modelFailure && !s.quarantined && !terminal)
           s.view = { ...s.view, state: "failed", approval: undefined };
         if (m.turn) this.ai.deliveryState(m.turn, "completed");
         if ((m.event.status === "unknown" || unknownEffect) && !terminal) {
@@ -1342,9 +1353,11 @@ export class NativeAssistant {
       }
       return response;
     } catch (e) {
-      const failure = e instanceof ToolInputError ? "invalid_input" : e instanceof HubError ? e.params.key
+      const rejected = (e instanceof HubError || e instanceof CoreError) &&
+        ["FORBIDDEN", "INVALID", "NOT_FOUND", "CONFLICT"].includes(e.code);
+      const failure = e instanceof ToolInputError ? "invalid_input" : rejected ? e.params.key
         : e instanceof CoreError && !write ? e.code : "native.tool_failed";
-      const known = e instanceof ToolInputError || (foreground && !write) || e instanceof HubError && ["FORBIDDEN", "INVALID", "NOT_FOUND", "CONFLICT"].includes(e.code);
+      const known = e instanceof ToolInputError || (foreground && !write) || rejected;
       this.ai.db
         .query("UPDATE native_operations SET status=? WHERE session=? AND request=?")
         .run(known ? "failed" : "unknown", s.id, input.request_id);
@@ -1353,6 +1366,12 @@ export class NativeAssistant {
       if (foreground) active.event({ type: "tool", turn: active.turn, tool: call });
       if (lookup && (failure === "NOTE_NOT_FOUND" || failure === "AMBIGUOUS_REFERENCE"))
         (active.failedLookups ??= new Map()).set(lookup, failure);
+      if (foreground && !known && write) {
+        // Keep the failed call and its idempotency key. No automatic repeat,
+        // and no need to tear down an otherwise healthy Codex connection.
+        return Response.json({result:{error:"native.write_uncertain", tool:name,
+          hint:"Outcome unconfirmed. Never repeat this write. Inspect the target with a read and tell the user what is known. Other work may continue."}});
+      }
       if (!known && write) {
         const current = this.ai.session(s.id)!;
         current.quarantined = true;
@@ -1362,7 +1381,11 @@ export class NativeAssistant {
         await this.interrupt(s.id);
       }
       if (foreground && known) {
-        const hint = failure === "editing.paper_selection"
+        const hint = failure === "native.write_uncertain"
+          ? "This write is awaiting verification. Read current state instead of repeating it."
+          : failure === "work.hand_other_round"
+          ? "A different round is active. No handoff occurred. To stop delegated work at the owner’s request use exec task pause with that exact job ID. A comment does not stop it."
+          : failure === "editing.paper_selection"
           ? "No import submitted. Ask for the exact URL if the cited recommendation is unavailable. Do not repeat the same call."
           : failure === "NOTE_NOT_FOUND" || failure === "AMBIGUOUS_REFERENCE"
             ? "No unique visible match. Search shared notes and use the returned note ID. Do not try more title variants."

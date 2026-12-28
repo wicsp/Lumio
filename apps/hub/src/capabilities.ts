@@ -24,7 +24,7 @@ import { text as msg } from "./messages.ts";
 interface CapabilityModules {
   workCommands: WorkCommands;
   work: WorkService;
-  workStore: Pick<SqliteWorkStore, "tasksReferencingKnowledge">;
+  workStore: Pick<SqliteWorkStore, "tasksReferencingKnowledge" | "receipt">;
   workTaskDetail(id: string): WorkTaskDetail;
   routines: ExecutionRoutines;
   aiNotes?: AiNotes;
@@ -93,7 +93,21 @@ export class Capabilities {
           if (!conversation) throw new HubError("FORBIDDEN", { key: "knowledge.ai_note_source_unavailable", args: [] });
         }
         const outcome = await this.invoke(def.name, args, { actor, label: "assistant-tools" }, context.request, false, humanOwner, false, conversation, humanOwner ? context.owner : undefined,
-          humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true, researchTurn);
+          humanOwner && def.name === "work.task.create" ? { owner: context.owner, signal: context.signal } : undefined, true, researchTurn).catch(error => {
+            // Work commits its receipt and mutation in the same transaction. Never
+            // dispatch twice or expose a raw job lease while recovering a receipt.
+            if (def.kind === "write" && def.name.startsWith("work.")) {
+              const receipt = this.modules.workStore.receipt(actor.id, context.request);
+              if (receipt && JSON.parse(receipt.operation).op === def.name) {
+                const saved = receipt.result;
+                return {result: saved.kind === "job"
+                  ? {kind:"job", job:saved.job.spec.id, status:saved.job.status, recovered:true}
+                  : {kind:saved.kind, recovered:true, committed:true}} as CapabilityResult;
+              }
+            }
+            if (error instanceof WorkError) throw new HubError(error.code, error.params, {reason:error.reason});
+            throw error;
+          });
         context.record?.({ capability: def.name, change: outcome.change, private_read: outcome.private_read });
         if (humanOwner && def.name==="knowledge.note.search" && !args.type && typeof args.query==="string" &&
             args.query.trim() && args.query.length<=512 && !containsSensitiveText(args.query)) {

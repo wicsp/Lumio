@@ -385,7 +385,18 @@ export function writingTools(
           },
           now(),
           { origin, guard },
-        );
+        ).catch(async error => {
+          // The file may have been published before indexing or audit failed.
+          // Check the original receipt and current bytes without issuing a write.
+          const row = hub.db.query<{id:string;content:string},[string,string]>(
+            "SELECT json_extract(result,'$.id') AS id,content FROM knowledge_creations WHERE actor=? AND request_id=? AND ready>=0"
+          ).get(agent.actor.id,request_id);
+          if (!row?.id) throw error;
+          await guard();
+          const current = await revisions.journal.read(row.id).catch(() => undefined);
+          if (current?.raw !== row.content) throw error;
+          return {id:row.id};
+        });
         return { items: [{ note: created.id, state: "applied", kind: origin.reason }] };
       }
       const origins = new Map<string, VersionOrigin>();
@@ -423,7 +434,11 @@ export function writingTools(
         human,
         now(),
         origins,
-      );
+      ).catch(error => {
+        const rows = revisions.journal.batch(owner,request_id);
+        if (rows.length !== targets.size || rows.some(r => !targets.has(r.note) || r.state !== "applied")) throw error;
+        return {items:rows.map(r => ({note:r.note,state:r.state})),recovered:true};
+      });
       return { ...result, items: result.items.map((item) => ({ ...item, kind: origins.get(item.note)?.reason })) };
     },
   });
