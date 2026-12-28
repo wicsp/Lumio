@@ -99,6 +99,18 @@ export class ResearchActions {
     args: Record<string, unknown>,
     run: () => Promise<unknown>,
   ) {
+    // An unresolved write guards its own arguments, even across foreground
+    // engines and turns. A different write or a read can still proceed.
+    if (role === "fast" && tool.effect === "write") {
+      const prior = this.store.db.query<{args:string},[string,string,string]>(`
+        SELECT json_extract(c.record,'$.args') AS args FROM assistant_calls c
+        JOIN assistant_turns t ON t.id=c.turn
+        WHERE c.status IN ('unknown','running') AND c.id<>? AND json_extract(c.record,'$.name')=?
+        AND t.conversation=(SELECT conversation FROM assistant_turns WHERE id=?)`
+      ).all(call,tool.spec.name,turn);
+      if (prior.some(row => canonical(JSON.parse(row.args)) === canonical(args)))
+        throw new HubError("CONFLICT", {key:"native.write_uncertain", args:[]});
+    }
     if (
       role === "fast" &&
       (tool.effect === "read" ||

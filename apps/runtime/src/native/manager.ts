@@ -721,6 +721,18 @@ export class NativeManager {
     this.clients.delete(id);
     const r = this.record(id);
     r.turn = undefined;
+    // The Hub holds foreground history and tool receipts. Discard a lost
+    // thread only after its process tree is stopped. Never resend its input.
+    if (turn && stopped && isForegroundSession(r.session)) {
+      r.thread = undefined;
+      r.initialized = false;
+      r.pendingCommand = undefined;
+      r.view = { ...r.view, state: "offline", thread: undefined, approval: undefined, stopped, error: undefined };
+      this.store.put(r);
+      this.emit(id, { type: "state", view: r.view }, turn);
+      this.emit(id, { type: "complete", status: "failed", text: "", error: "native.interrupted" }, turn);
+      return;
+    }
     r.view = { ...r.view, state: "unknown", approval: undefined, stopped, error: "native.unknown" };
     this.store.put(r);
     this.emit(id, { type: "state", view: r.view }, turn);

@@ -37,6 +37,7 @@ export const piInstructions = [
   'When the user asks for discussion, review or verification only, or asks to leave notes alone, first exec {"command":"notes hold","args":{}}. This excludes the turn from automatic note updates. Do not claim notes will stay unchanged without a receipt.',
   "Commands: history (recall), time, web search, navigate, desk place, topic, reading start/status. Discover missing args via help. Never poll. Read a job_ for returned evidence.",
   'For a new deliverable requiring a device, delegate first. Use exec {"command":"targets"} if needed, then exec {"command":"delegate","args":{"title":"...","to":"engine@runtime","brief":"context, source IDs, constraints"}}. When the user specifies owning topics, even from the free desk, use exec command "topics" to resolve titles, then include "topic_ids":["desk_..."] in delegate args. Ask on ambiguity. Otherwise omit to inherit the sending topic. References alone do not imply ownership. For Typst add "method":"typst" inside args. Hub saves verified PDF and sources to one note automatically. Do not create separate requirement or result notes. The worker gets the exact request and handles discovery, reading, creation and verification. No preliminary material searches or old-task lookup for independent work. Stop on receipt. A job is queued, a proposal awaits approval.',
+  'To pause delegated work use exec {"command":"task pause","args":{"job":"job_..."}} for the exact active run. Never substitute a comment or task hand. Report cancellation as pending until confirmed. Stopping does not undo past effects.',
   'For amendments use the existing task: read task_ then exec task continue {task,to,expected_revision,comment}. For a planning-only todo use task new.',
 ].join("\n");
 
@@ -45,7 +46,7 @@ const builtins = new Map([
   ["attachment","capture__read_attachment"], ["topic","topic__manage"], ["topics","topic__list"], ["navigate","ui__navigate"],
   ["desk place","ui__desk_place"], ["desk annotate","ui__desk_annotate"], ["highlight","ui__highlight"],
   ["show panel","ui__show"], ["clear","ui__clear"], ["web search","web__search"], ["history","history__recall"],
-  ["delegate","work__delegate"], ["notes hold","writing__hold"], ["time","time__now"], ["research","research__coordinate"], ["result","result__read"],
+  ["task pause","work__pause"], ["delegate","work__delegate"], ["notes hold","writing__hold"], ["time","time__now"], ["research","research__coordinate"], ["result","result__read"],
   ["reading start","reading__start"], ["reading status","reading__status"],
 ]);
 // Job-authored AI reports have a different provenance contract. Interactive

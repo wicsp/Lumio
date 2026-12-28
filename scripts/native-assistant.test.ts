@@ -442,7 +442,7 @@ test("foreground coordinates independent research only on demand and can steer m
   } finally { await f.close(); }
 });
 
-test("foreground: a confirmed no-tool failure rebuilds on the next input without replay, an uncertain operation stays isolated", async () => {
+test("foreground: confirmed stop discards the broken thread, retains the binding and never replays a turn", async () => {
     const f = await fixture({ connectionAuth: true, codexVersion: "0.177.1" });
     try {
         const main = await f.client.assistantMain(crypto.randomUUID());
@@ -460,12 +460,13 @@ test("foreground: a confirmed no-tool failure rebuilds on the next input without
         expect((await f.client.nativeSession(session!)).view.instance).not.toBe(before.view.instance);
         const saved = JSON.parse(await readFile(join(f.local, "native", session!, "codex/fixture-state.json"), "utf8"));
         expect(saved.calls).toBe(2);
-        expect((await chat("TOOL_MODEL_FAILURE")).turn.status).toBe("unknown");
-        expect((await f.client.nativeSession(session!)).quarantined).toBe(true);
-        const blocked = await chat("NEXT_WHILE_ISOLATED");
-        expect(blocked.turn.status).toBe("failed");
-        expect(blocked.turn.error).toMatch(/unknown|未知/);
-        expect(JSON.parse(await readFile(join(f.local,"native",session!,"codex/fixture-state.json"),"utf8")).calls).toBe(3);
+        const failed = await chat("TOOL_MODEL_FAILURE");
+        expect(failed.turn).toMatchObject({ status:"failed", error:"native.interrupted" });
+        expect(await f.client.nativeSession(session!)).toMatchObject({quarantined:false,view:{state:"offline",stopped:true}});
+        expect(f.store.get(session!)?.thread).toBeUndefined();
+        expect((await chat("NEXT_AFTER_TOOL")).turn.status).toBe("done");
+        expect((await f.client.foreground()).session).toBe(session!);
+        expect(JSON.parse(await readFile(join(f.local,"native",session!,"codex/fixture-state.json"),"utf8")).calls).toBe(4);
     } finally { await f.close(); }
 }, 25000);
 
@@ -902,3 +903,53 @@ test("runtime draining queues a native turn until admission resumes; open idle s
         await pending?.catch(() => {}); receive.mockRestore(); await f.close();
     }
 }, 20_000);
+
+test("foreground MCP reports work conflicts, recovers a committed receipt and fences only the unresolved write", async () => {
+    const f = await fixture({connectionAuth:true, codexVersion:"0.177.1"});
+    try {
+        const {conversation} = await f.client.assistantMain(crypto.randomUUID());
+        await f.client.nativeConnectionAction(f.connection.id,{request_id:crypto.randomUUID(),action:"login"});
+        await until(()=>f.client.nativeConnection(f.connection.id),v=>v.state==="ready");
+        const {session} = await f.client.setForeground({request_id:crypto.randomUUID(),expected_revision:(await f.client.foreground()).revision,profile:f.profile.id});
+        const request_id = crypto.randomUUID();
+        const pending = f.client.assistantChat({conversation,request_id,message:"WAIT",keep_running:true});
+        await until(()=>f.client.nativeSession(session!),s=>s.view.state==="running");
+        const token = f.store.get(session!)!.token;
+        const invoke = async (name:string, args:unknown) => {
+          const r = await fetch(`${f.url}/v2/native-mcp/${session}/call`,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+            body:JSON.stringify({request_id:crypto.randomUUID(),tool:"tools__invoke",args:{name,args}})});
+          return await r.json() as {result?:unknown};
+        };
+        const create = (title:string)=>invoke("work__task__create",{title});
+        const first = await create("Synthetic first");
+        const created = WorkCommandResult.parse(first.result);
+        if (created.kind!=="task") throw new Error("Missing task");
+        expect(await invoke("work__task__hand",{task:created.task.id,expected_revision:99,to:"human"}))
+          .toMatchObject({result:{error:"index.task_changed_reload_before_saving"}});
+        const commands = f.hub.modules.workCommands;
+        // Commit in a separate transaction, then simulate a lost response.
+        const prepare = commands.topics.prepare.bind(commands.topics);
+        const lost = spyOn(commands.topics,"prepare");
+        try {
+          lost.mockImplementationOnce(async (operation,identity,source) => {
+            const check = await prepare(operation,identity,source);
+            const call = f.hub.modules.assistantStore.calls(source!.turn).at(-1)!;
+            commands.execute({request_id:call.id,operation},identity,undefined,source,check);
+            throw new Error("lost reply");
+          });
+          expect(await create("Committed")).toMatchObject({result:{committed:true,recovered:true}});
+        } finally {lost.mockRestore();}
+        const mock = spyOn(commands,"execute");
+        try {
+          mock.mockImplementationOnce(() => {throw new Error("uncertain");});
+          expect(await create("Unconfirmed")).toMatchObject({result:{error:"native.write_uncertain"}});
+          expect(await create("Unconfirmed")).toMatchObject({result:{error:"native.write_uncertain"}});
+          expect(mock).toHaveBeenCalledTimes(1);
+          expect(await create("Other")).toMatchObject({result:{kind:"task"}});
+        } finally {mock.mockRestore();}
+        expect((await f.client.nativeSession(session!)).quarantined).toBe(false);
+        await f.client.stopAssistantChat({request_id,conversation});
+        await pending;
+        expect((await f.client.assistantChat({conversation,request_id:crypto.randomUUID(),message:"NEXT"})).turn.status).toBe("done");
+    } finally {await f.close();}
+}, 25000);

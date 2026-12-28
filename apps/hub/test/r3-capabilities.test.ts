@@ -1367,3 +1367,40 @@ test("Pi delegate inherits the original desk before approval and keeps it on acc
   expect(approved.task.topic_ids).toEqual([a]);
   expect(await signalsFor(b)).toEqual([]);
 });
+
+for (const running of [false, true]) test("Pi task pause preserves the task and requires a confirmed stop, running=" + running, async () => {
+  const conversation = await piForeground();
+  const chat = (message:string) => client().assistantChat({conversation,request_id:requestId(),message});
+  model = {async complete() {return {content:"",tool_calls:[handoff()]};}};
+  const start = await chat("Delegate fixture");
+  const {task,job} = hub.modules.assistantStore.calls(start.turn.id)[0]!.result as {task:string;job:string};
+  if (running) {
+    expect((await api("/v1/runtime/ack",{accepted:[job]},runtime)).status).toBe(200);
+    expect((await api("/v1/runtime/sync",{running:[job],queued:[],outbox:0},runtime)).status).toBe(200);
+  }
+  const invoke = async (command:string,args:Record<string,unknown>) => {
+    let sent = false;
+    model = {async complete() {
+      if (sent) return {content:"Receipt checked",tool_calls:[]};
+      sent = true;
+      return {content:"",tool_calls:[issueCall({command,args},"exec")]};
+    }};
+    const reply = await chat(command);
+    expect(reply.turn.status).toBe("done");
+    return hub.modules.assistantStore.calls(reply.turn.id)[0]!;
+  };
+  const before = (await client().workTask(task)).task;
+  expect((await invoke("task hand",{task,to:"human",expected_revision:before.revision})).status).toBe("failed");
+  expect((await client().workTask(task)).task.revision).toBe(before.revision);
+  expect(hub.store.executionStore.cancelRequested(job)).toBe(false);
+  expect((await invoke("task pause",{job:"job_00000000000000000000000000"})).status).toBe("failed");
+  expect(hub.store.executionStore.cancelRequested(job)).toBe(false);
+  for (let attempt=0;attempt<2;attempt++) {
+    const receipt = await invoke("task pause",{job});
+    expect(receipt).toMatchObject({status:"succeeded",result:{job,task,terminal:!running,
+      status:running?"running":"cancelled",cancellation_requested:running,stopped:!running}});
+    expect(JSON.stringify(receipt.result)).not.toContain("lease");
+  }
+  expect(hub.store.executionStore.cancelRequested(job)).toBe(running);
+  expect((await client().workTask(task)).task.outcome).toBe("open");
+});

@@ -168,3 +168,9 @@ test("only a confirmed preflight refusal releases a draft, never an ambiguous pr
   expect(refusedBeforeStart(new ApiClientError(error, 409))).toBe(false);
   expect(refusedBeforeStart(new ApiClientError({...error, reason:"chat-not-admitted"}, 503))).toBe(true);
 });
+
+test("an interrupted foreground can continue without certifying previous effects", () => {
+  expect(replyFailure("native.interrupted",false,true)).toMatchObject({review:false,resumable:true});
+  expect(replyFailure("native.write_uncertain",true,true).text).toContain("继续聊天");
+  expect(replyFailure("native.unknown",true,true).review).toBe(true);
+});
