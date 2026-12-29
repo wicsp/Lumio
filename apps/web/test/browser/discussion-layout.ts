@@ -47,7 +47,12 @@ function mount(topic: boolean) {
     executionOverview: async () => ({ standalone_attention: { total: 0 } }), jobAttention: empty,
     supportsTopics: () => true, supportsSharedInput: () => true,
     deskState: async () => desk, saveDeskState: async () => desk, deskBrief: async () => ({ signals: [] }),
-    mainInputs: async () => ({ items: [] }), jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: async () => [{
+    mainInputs: async (request: { action: string; message: string; request_id: string }) => {
+      if (request.action !== "accept") return { items: [] };
+      app.dataset.sent = request.message;
+      return { items: [{ request_id: request.request_id, status: "done" }] };
+    },
+    jobs: empty, workTasks: empty, workProjects: empty, proposals: empty, inputProgress: async () => [{
       request_id: "old", created: report.finished, items: [{ kind: "link", name: "过去收到的链接", state: "ready" }],
     }],
     captures: async () => ({ captures: [] }),
@@ -135,6 +140,50 @@ async function verify() {
     assert(rect.width > 24 && rect.left >= 0 && rect.right <= view.clientWidth && rect.top >= 0, "clipped label");
     reachable(selector + " bdi");
   }
+  async function verifyComposer() {
+    const field = get("textarea.pd-whisper-input") as HTMLTextAreaElement;
+    const single = field.clientHeight;
+    const enter = (options: KeyboardEventInit = {}) =>
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options }));
+    const insert = (value: string) => field.ownerDocument.execCommand("insertText", false, value);
+    field.focus();
+    insert("第一行第三行");
+    field.setSelectionRange(3, 3);
+    assert(enter({ isComposing: true }) && enter({ keyCode: 229 }), "IME Enter intercepted");
+    // Synthetic keys have no default action. Exercise native insertion at the same caret.
+    assert(enter({ shiftKey: true }), "Shift+Enter intercepted");
+    insert("\n第二行\n");
+    await settle();
+    const message = "第一行\n第二行\n第三行";
+    assert(field.value === message && field.clientHeight > single, "multiline draft lost or clipped");
+    assert(!enter(), "Enter did not submit");
+    for (let i = 0; i < 120 && !get("#app").dataset.sent; i++) await frame();
+    await settle();
+    assert(get("#app").dataset.sent === message && !field.value && field.clientHeight === single,
+      "wrong message or composer did not reset");
+    insert("自动折行".repeat(100));
+    await settle();
+    assert(field.clientHeight > single && field.scrollWidth <= field.clientWidth, "soft wrap failed");
+    field.select();
+    insert("长段落\n".repeat(40));
+    await settle();
+    const expanded = field.clientHeight;
+    view.height = "320";
+    await settle();
+    assert(field.clientHeight < expanded && field.scrollHeight > expanded, "draft not capped for keyboard");
+    assert(field.scrollTop + field.clientHeight >= field.scrollHeight - 1, "last line unreachable");
+    reachable(".pd-whisper-pill > button:first-child");
+    reachable(".pd-target-trigger");
+    reachable(".pd-whisper-send");
+    view.height = "600";
+    await settle();
+    field.scrollTop = 0;
+    assert(field.scrollTop === 0, "cannot scroll back to start");
+    field.select();
+    field.ownerDocument.execCommand("delete");
+    await settle();
+    assert(!field.value && field.clientHeight === single, "clear did not shrink composer");
+  }
   async function verifyOpen(width: number, preferred: number) {
     await settle();
     checkDesk(get(".pd-topbar .pd-current-desk bdi").textContent!);
@@ -152,6 +201,8 @@ async function verify() {
     if (docked) {
       reachable(".pd-disc-handle");
       assert(box(".pd-disc-handle").bottom <= top, "covered resize handle");
+      // The toolbar follows a resized rail with a CSS transition.
+      await Promise.allSettled(get(".pd-top-center").getAnimations().map(animation => animation.finished));
       const hud = box(".pd-top-center");
       assert(Math.abs(hud.left + hud.width / 2 - rail.left / 2) <= 1, "toolbar moved");
       assert(Math.abs(box(".pd-viewport").right - rail.left) <= 1, "paper moved");
@@ -196,6 +247,7 @@ async function verify() {
         };
         return observe();
       }
+      await verifyComposer();
       if (page === "topic") {
         assert(!view.contentDocument!.querySelector("[data-speech]"), "double reply");
         assert(view.contentDocument!.querySelectorAll("[data-utterance]").length === 1, "duplicate delivery");
@@ -257,8 +309,9 @@ async function verify() {
       body.scrollTop = 0;
       get(".pd-disc-footer button:last-child").click();
       assert(body.scrollTop > 0 && box(".pd-disc-body article:last-child").top < box(".pd-disc-body").bottom, "jump failed");
-      // Exercise ResizeObserver with an input area as tall as a multiline draft.
-      get(".pd-whisper-pill").style.minHeight = "80px";
+      const editor = get(".pd-whisper-input") as HTMLTextAreaElement;
+      editor.focus();
+      editor.ownerDocument.execCommand("insertText", false, "键盘缩小视口\n".repeat(12));
       await verifyOpen(width, 660);
       get(".pd-disc-title button").click();
       await settle();

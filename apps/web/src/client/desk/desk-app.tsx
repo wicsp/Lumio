@@ -2004,7 +2004,7 @@ export function PaperDeskApp({
         }}
         onFollowReading={job => {
           setDraftPrefix("对后台精读 " + job + " 补充问题，请另做一次关联精读。");
-          document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus();
+          document.querySelector<HTMLTextAreaElement>(".pd-whisper-input")?.focus();
         }}
         open={trayOpen}
         onClose={() => setTrayOpen(false)}
@@ -2078,11 +2078,11 @@ export function PaperDeskApp({
           readJob={dismissJob}
           reply={choice => {
             setTarget(choice);
-            document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus();
+            document.querySelector<HTMLTextAreaElement>(".pd-whisper-input")?.focus();
           }}
           followJob={id => {
             setDraftPrefix(t("Regarding run {0}: ", id));
-            document.querySelector<HTMLInputElement>(".pd-whisper-input")?.focus();
+            document.querySelector<HTMLTextAreaElement>(".pd-whisper-input")?.focus();
           }}
           openDecision={decision => {
             if (!rail.inset) closeDiscussion();

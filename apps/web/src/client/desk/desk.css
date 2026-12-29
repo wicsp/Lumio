@@ -2134,6 +2134,12 @@
 .pd-whisper-input {
   flex: 1;
   min-width: 0;
+  field-sizing: content;
+  max-height: clamp(60px, calc(var(--viewport-height, 100dvh) * 0.25), 168px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior-y: contain;
+  resize: none;
   border: 0;
   background: transparent;
   padding: 6px 2px;
@@ -2143,7 +2149,7 @@
   box-shadow: none;
   outline: none;
 }
-.pd-whisper-input::placeholder { color: var(--pd-ink-4); }
+.pd-whisper-input::placeholder { color: var(--pd-ink-4); white-space: nowrap; text-overflow: ellipsis; }
 .pd-whisper-input:focus { outline: none; box-shadow: none; }
 
 .pd-whisper-disc-btn {
