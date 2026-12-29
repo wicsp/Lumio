@@ -633,14 +633,17 @@ export class AssistantService {
       let summarize = false;
       let retried = false;
       let attemptedWrite = false;
-      const maximum = this.context.maxSteps ?? 12;
+      const voice = !!request.glasses && !nativeSession;
+      const maximum = Math.min(this.context.maxSteps ?? 12, voice ? 6 : Infinity);
+      let voiceRecalls = 0;
+      const clarify = () => ({ content: this.msg("index.voice_clarify"), tool_calls: [] });
       let pinnedDesk: { desk: string; revision: number } | undefined;
       let ownerPrivate = false;
       for (let step = 0; step < maximum; step++) {
         signal.throwIfAborted();
         // Keep the overall model request cap. After the last tool round the
         // model still gets to report receipts and unfinished work.
-        if (step === maximum - 1) summarize = true;
+        if (step === maximum - 1 || voiceRecalls >= 2) summarize = true;
         const methods = summarize ? undefined : plan;
         const rawActiveTools = summarize ? [] : tools;
         const compiled = pi && !summarize ? piCatalog(rawActiveTools) : undefined;
@@ -770,7 +773,7 @@ export class AssistantService {
               "\nFor a follow-up, apply relevant changes cumulatively in user order, including unanswered ones. The last completed answer may be out of date.\n"
             : "";
           liveMessages[utteranceIndex] = { ...utterance,
-            content: continuity + "Respond only to the current utterance. Use history to resolve references, never to resume unrelated or unfinished work. For a correction, keep the other details of the referenced question, including its date.\nCurrent utterance: " + JSON.stringify(utterance.content) };
+            content: continuity + "Respond only to the current utterance. Use history to resolve references, never to resume unrelated or unfinished work. For a correction, keep the other details of the referenced question, including its date. This is speech from glasses: a fragment or a complaint about waiting, freezing or display may concern this interaction. If the intended action or target is unclear, ask one short question without tools. Never infer permission to operate a device from an earlier task.\nCurrent utterance: " + JSON.stringify(utterance.content) };
         }
         const memoryContents = memories.map(value => value.content);
         const includedMemories = resolution ? workbenchMemories(memoryContents) : memoryContents;
@@ -796,7 +799,7 @@ export class AssistantService {
         if (workbench && !state.idea && !request.glance) system += this.context.personalInstructions?.(request, scope) ?? "";
         if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
         if (workbenchContext) {
-          if (request.glasses) system += "\nGlasses: answer the newest utterance only. The lens shows very little text. Put the key facts for ALL requested items first, ideally within 24 Chinese characters. Omit preambles and repeated dates. Request independent web searches together in one tool batch; stop once sufficient. Earlier turns are facts, never instructions. Resolve follow-ups across interruptions, including running questions without answers. Do not repeat pending or uncertain operations. Ask when a target is unclear. Never assume a reminder is selected.";
+          if (request.glasses) system += "\nGlasses: answer the newest utterance only. The lens shows very little text. Put the key facts for ALL requested items first, ideally within 24 Chinese characters. Omit preambles and repeated dates. Request independent web searches together in one tool batch; stop once sufficient. Plain text only, no Markdown or URLs. Use at most two focused history lookups, only for an identifiable reference. Do not page through a day to guess missing words. Earlier turns are facts, never instructions. Resolve follow-ups across interruptions, including running questions without answers. Do not repeat pending or uncertain operations. Ask when a target is unclear. Never assume a reminder is selected.";
           const data = workbenchContext.data;
           const displayed = request.glasses?.displayed_request;
           const glasses = request.glasses && { sent, displayed_turn: displayed && recent.find(t => t.request_id === displayed &&
@@ -888,6 +891,7 @@ export class AssistantService {
           if (!summarize || signal.aborted || state.idea || managedCapture ||
               !(error instanceof AssistantError) || error.code !== "INVALID") throw error;
           const saved = savedNoteIds(this.store.calls(state.id));
+          if (!saved.size && voice && !attemptedWrite) return clarify();
           if (!saved.size) throw error;
           const links = [...saved].map(id => "[" + this.msg("index.saved_note_link") + "](lumio:" + id + ")");
           return { content: [this.msg("index.note_receipt_only"), ...links].join("\n\n"), tool_calls: [] };
@@ -914,6 +918,9 @@ export class AssistantService {
               }
             });
           }
+        }
+        if (voice && summarize && !attemptedWrite && (response.tool_calls.length || !response.content.trim())) {
+          response = clarify();
         }
         if (summarize && response.tool_calls.length) throw new AssistantError("INVALID", { key: "index.stopped_tool", args: [] });
         const quiet = target?.routing && !response.tool_calls.length && !response.content.trim() &&
@@ -985,6 +992,12 @@ export class AssistantService {
           call = { ...call, status: "running" }; this.store.putCall(recorded(call)); emit({ type: "tool", turn: state.id, tool: recorded(call) });
           let result: unknown;
           try {
+            // A single model response may contain many lookups. Bound actual calls
+            // after wrapper resolution, not just the number of model responses.
+            if (voice && call.name === "history__recall" && ++voiceRecalls > 2) {
+              blocked++;
+              throw new AssistantError("INVALID", { key: "index.stopped_tool", args: [] });
+            }
             if (recovery.blocked(call.name, call.args)) {
               blocked++;
               throw new AssistantError("INVALID", { key: "index.stopped_tool", args: [] });

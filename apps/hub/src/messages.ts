@@ -188,6 +188,7 @@ export const en = {
 
   "work.blocked_dependencies": (tasks: unknown) => `Unfinished prerequisites: ${String(tasks)}`,
   "writing.quote_requires_user_text": "quote must exactly match the current user message. Use interpretation for facts extracted from files.",
+  "index.voice_clarify": "I couldn't finish that answer. What would you like me to do, and with what?",
   "index.note_receipt_only": "The model did not finish its reply. Confirmed note saves follow. Check any remaining work separately.",
   "index.saved_note_link": "Open saved note",
   "assistant-model.invalid_tool_response": "The model returned an invalid tool call. No action from that response ran.",
@@ -1271,6 +1272,7 @@ export const zh: typeof en = {
 
   "work.blocked_dependencies": (tasks: unknown) => `前置未完成：${String(tasks)}`,
   "writing.quote_requires_user_text": "quote 仅用于当前用户消息中的逐字原话。整理文件中的信息请用 interpretation。",
+  "index.voice_clarify": "这次没能答完。能再说一句你想做什么吗？",
   "index.note_receipt_only": "模型没能完成回复。以下笔记已确认保存，其他要求是否完成仍需核对。",
   "index.saved_note_link": "打开已保存的笔记",
   "assistant-model.invalid_tool_response": "模型返回的工具调用格式无效，这次响应中的操作均未执行。",
