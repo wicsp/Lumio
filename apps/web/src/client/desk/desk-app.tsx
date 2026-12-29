@@ -1124,7 +1124,7 @@ export function PaperDeskApp({
     [activeDesk.id, activeDesk.primaryDocs, reorderPrimary],
   );
 
-  function showJob(jobId: string, title: string) {
+  function showJob(jobId: string, title?: string) {
     dismissJob(jobId);
     if (!rail.inset) closeDiscussion();
     openRightSheet(activeDesk.id, { kind: "job", jobId, title });
@@ -1416,6 +1416,7 @@ export function PaperDeskApp({
       const payload = mat.payload;
       return (
         <RightSheetBody
+          taskById={snapshot && taskById}
           topics={topics}
           sendingTopic={activeDesk.topic}
           payload={payload}
@@ -2050,6 +2051,7 @@ export function PaperDeskApp({
       {/* Discussion Rail (stays fixed outside vertical desk stack) */}
       {chatOpen && (
         <Discussion
+          taskById={snapshot && taskById}
           openSettings={() => { closeDiscussion(); setSettingsOpen(true); }}
           session={session}
           conversation={conversationId}

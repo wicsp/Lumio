@@ -1,4 +1,5 @@
 // Run via ../serve-discussion-layout.ts. Each same-origin frame is a real CSS viewport.
+import { t } from "../../src/client/i18n.ts";
 import { createSession } from "../../src/client/api.ts";
 import { mountWorkbench } from "../../src/client/desk/frontend.tsx";
 import { DraftStore, useDrafts } from "../../src/client/drafts.ts";
@@ -7,6 +8,10 @@ const app = document.getElementById("app")!;
 const longTitle = "跨语言检索实验 · 第二轮样本筛选与误差分析、复核计划和后续安排";
 const widths = [320, 390, 768, 820, 859, 860, 995, 996, 1024, 1060, 1280, 1440, 1920];
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+const runTitle = "修复 Lumio 示例书桌未显示讨论选项的问题";
+const longRunTitle = longTitle + "X".repeat(110);
+const runCase = new URLSearchParams(location.search).get("run");
 
 function mount(topic: boolean) {
   const session = createSession(undefined, () => {});
@@ -78,6 +83,30 @@ function mount(topic: boolean) {
       answer: { content: "跨页阅读时保留当前讨论。" },
     })) }),
   });
+  if (runCase) {
+    const task = {
+      id: report.task, title: runCase === "long" ? longRunTitle : runTitle,
+      outcome: "open", turn: { holder: "codex", reason: "working" }, references: [], tags: [], blocked_by: [], dependencies: [],
+    };
+    const run = {
+      spec: { id: job, source: { task: task.id, round: 1 }, runtime: "act_00000000000000000000000001",
+        run: { kind: "agent", engine: "codex" }, created: new Date(Date.now() - 600000).toISOString() },
+      status: runCase === "queued" ? "queued" : "running",
+    };
+    Object.assign(session.client, {
+      jobs: async (status: string) => status === run.status ? [run] : [],
+      job: async (id: string) => { app.dataset.opened = id; return run; },
+      jobArtifacts: empty,
+      cancelJob: async (id: string) => { app.dataset.stopped = id; },
+      workTasks: async () => ["missing", "late"].includes(runCase) ? [] : [task],
+      workTask: async (id: string) => {
+        app.dataset.task = id;
+        if (runCase === "missing") throw new Error("missing");
+        if (runCase === "late") await new Promise(resolve => window.addEventListener("release-task", resolve, { once: true }));
+        return { task, comments: [], executions: [], dependents: [], children: [], turns: [] };
+      },
+    });
+  }
   useDrafts(new DraftStore(location.search, sessionStorage));
   mountWorkbench(app, session, ["Demo"], () => {}, async () => false);
 }
@@ -156,6 +185,89 @@ async function verify() {
       assert(Math.abs(hud.left + hud.width / 2 - rail.left / 2) <= 1, "toolbar moved");
       assert(Math.abs(box(".pd-viewport").right - rail.left) <= 1, "paper moved");
     }
+  }
+  // ?verify-runs exercises the discussion card and its actual reference pane without a Hub.
+  if (location.search === "?verify-runs") {
+    for (const width of [320, 390, 1440]) {
+      for (const scenario of ["normal", "long", "queued", "missing", "late"]) {
+        status.textContent = scenario + " " + width;
+        view.width = String(width);
+        view.height = "720";
+        await new Promise<void>(resolve => {
+          view.onload = () => resolve();
+          view.src = "/?run=" + scenario;
+        });
+        const doc = view.contentDocument!;
+        const data = get("#app").dataset;
+        async function waitFor(selector: string, text?: string) {
+          for (let i = 0; i < 180; i++) {
+            const el = doc.querySelector<HTMLElement>(selector);
+            if (el && (!text || el.textContent === text)) return el;
+            await frame();
+          }
+          throw new Error(status.textContent + " missing " + selector + " " + text);
+        }
+        (await waitFor(".pd-whisper-disc-btn")).click();
+        (await waitFor(".pd-disc-tabs button:last-child")).click();
+        const expected = scenario === "long" ? longRunTitle : scenario === "missing" ? t("Task title unavailable") : runTitle;
+        const card = ".pd-activity .pd-job-title";
+        const initial = scenario === "late" ? t("Loading…") : expected;
+        await waitFor(card, initial);
+        const checkWidth = (selector: string) => {
+          const el = get(selector);
+          assert(el.scrollWidth <= el.clientWidth + 1, "overflow in " + selector);
+          assert(!/(task|job|act)_/.test(el.innerText), "visible internal ID");
+        };
+        checkWidth(".pd-activity");
+        reachable(card);
+        if (scenario === "queued") {
+          get(".pd-activity article div:last-child button:last-child").click();
+          await settle();
+        }
+        get(scenario === "queued" ? ".pd-activity article div:last-child button" : card).click();
+        const pane = ".kind-job ";
+        await waitFor(pane + ".pd-front h1", initial);
+        await waitFor(pane + ".pd-job-info");
+        if (scenario === "late") {
+          await frame();
+          view.contentWindow!.dispatchEvent(new Event("release-task"));
+          await waitFor(pane + "h1", expected);
+          if (width === 1440) await waitFor(card, expected);
+        }
+        await settle();
+        checkWidth(pane + ".pd-pane-content");
+        const actions = pane + ".pd-sheet-actions button";
+        const meta = box(pane + ".pd-sheet-meta");
+        const first = box(actions);
+        assert(meta.right <= first.left || meta.bottom <= first.top, "actions overlap");
+        assert(box(pane + ".pd-sheet-bar").bottom <= box(pane + "h1").top, "title overlap");
+        for (let i = 1; i <= 3; i++) reachable(actions + ":nth-child(" + i + ")");
+        get(actions + ":nth-child(2)").click();
+        const raw = JSON.parse((await waitFor(pane + "pre")).textContent!);
+        assert(raw.spec.id === data.opened && raw.spec.runtime.startsWith("act_"), "wrong job");
+        if (scenario === "queued") {
+          const input = get(".pd-whisper-input") as HTMLTextAreaElement;
+          assert(input.value.includes(raw.spec.id), "wrong discussion target");
+        }
+        get(actions + ":nth-child(2)").click();
+        await waitFor(pane + "h1", expected);
+        get(actions).click();
+        await frame();
+        assert(data.stopped === raw.spec.id, "wrong stop target");
+        if (scenario === "normal") {
+          assert(!data.task, "unnecessary task request");
+          get(pane + ".pd-link-btn").click();
+          for (let i = 0; i < 60 && !data.task; i++) await frame();
+          assert(data.task === raw.spec.source.task, "wrong task");
+        } else {
+          get(actions + ":last-child").click();
+          await frame();
+          assert(!doc.querySelector(pane), "close failed");
+        }
+      }
+    }
+    status.textContent = "PASS · 15 run layouts";
+    return;
   }
   // ?preview=1280 leaves the frame open for native pointer dragging and screenshot review.
   const preview = Number(new URLSearchParams(location.search).get("preview"));
@@ -377,5 +489,6 @@ async function verify() {
   status.textContent = "PASS · " + checks + " samples · max center error " + maxError + "px";
 }
 
-if (window === top) void verify().catch(error => { app.prepend(String(error)); });
+if (runCase) mount(true);
+else if (window === top) void verify().catch(error => { app.prepend(String(error)); });
 else mount(location.search.startsWith("?topic") || location.search === "?spread");

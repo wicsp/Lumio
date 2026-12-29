@@ -334,7 +334,7 @@ export function DeskActivityPopover({
   onOpenNewTopic(): void;
   onOpenCmd(): void;
   onShowTask(paper: PaperRef): void;
-  onShowRun(jobId: string, title: string): void;
+  onShowRun(jobId: string, title?: string): void;
   onPullNote(id: string): void;
   onSpeak(text: string): void;
 }) {
@@ -695,7 +695,7 @@ export function DeskActivityPopover({
                         type="button"
                         onClick={() => {
                           onClose();
-                          onShowRun(job.spec.id, label);
+                          onShowRun(job.spec.id, taskTitle);
                         }}
                         className="pd-sum-item"
                       >

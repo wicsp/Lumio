@@ -4,6 +4,8 @@ import { ArrowRight, X } from "lucide-react";
 import { errorText, type Session } from "../api.ts";
 import { artifactPresentation } from "../artifact-row.ts";
 import { answerCommand, newRequestId } from "../commands.ts";
+import { jobExecutor, type TaskIndex, useJobHeading } from "./job-heading.ts";
+import { JOB_LABELS } from "../labels.ts";
 import { ago } from "../format.ts";
 import { t } from "../i18n.ts";
 import { renderMarkdown } from "../utils/markdown.ts";
@@ -209,6 +211,7 @@ function ApprovalSheetBody({
 }
 
 function JobSheetBody({
+  taskById,
   jobId,
   title,
   session,
@@ -221,6 +224,7 @@ function JobSheetBody({
   onRefresh,
   onSpeak,
 }: {
+  taskById: TaskIndex;
   jobId: string;
   title?: string;
   session: Session;
@@ -250,9 +254,8 @@ function JobSheetBody({
 
   const job = detail.data;
   const isLive = job ? job.status === "queued" || job.status === "running" : false;
-  const engineLabel = job
-    ? `${job.spec.run.kind === "agent" ? job.spec.run.engine : "Command"} @ ${job.spec.runtime}`
-    : "";
+  const headingText = useJobHeading(session, taskById, job, title) ?? (detail.error ? t("Execution details") : t("Loading…"));
+  const taskId = job?.spec.source?.task;
 
   async function stopJob() {
     if (!job || stopping) return;
@@ -269,8 +272,6 @@ function JobSheetBody({
     }
   }
 
-  const headingText = title || job?.spec.source?.task || job?.spec.id || jobId;
-
   return (
     <div ref={scrollRef} onScroll={handleScroll} className="pd-pane-content">
       <div className={`pd-sheet-bar pd-paper-actions ${titleScrolledOut && !flipped ? "is-scrolled" : ""}`}>
@@ -278,14 +279,10 @@ function JobSheetBody({
           {titleScrolledOut && !flipped ? (
             <span className="pd-sheet-sticky-title" title={headingText}>{headingText}</span>
           ) : (
-            <>
-              <span className={`pd-tag ${isLive ? "is-sage" : job?.status === "failed" ? "is-crimson" : ""}`}>
-                {isLive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse" />}
-                执行记录 · {job?.status ?? "加载中"}
-              </span>
-              {engineLabel && <span className="pd-mono text-[11.5px]">{engineLabel}</span>}
-              {job?.spec.created && <span className="pd-mono text-[11.5px]">{ago(job.spec.created)}</span>}
-            </>
+            <span className={`pd-tag ${isLive ? "is-sage" : job?.status === "failed" ? "is-crimson" : ""}`}>
+              {isLive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--pd-sage)] animate-pulse" />}
+              {job ? JOB_LABELS[job.status] : t("Execution details")}
+            </span>
           )}
         </div>
         <div className="pd-sheet-actions">
@@ -323,11 +320,18 @@ function JobSheetBody({
             {headingText}
           </h1>
 
-          {job?.spec.source?.task && (
+          {job && (
+            <div className="pd-job-info">
+              <span>{jobExecutor(job)}</span>
+              <span>{ago(job.spec.created)}</span>
+            </div>
+          )}
+
+          {taskId && (
             <div>
               <button
                 type="button"
-                onClick={() => onPullRef({ kind: "task", id: job.spec.source!.task! }, "执行记录")}
+                onClick={() => onPullRef({ kind: "task", id: taskId }, headingText)}
                 className="pd-link-btn"
               >
                 <span>查看所属任务</span>
@@ -347,14 +351,14 @@ function JobSheetBody({
             </div>
           )}
 
-          {job?.result?.report ? (
+          {job && (job.result?.report ? (
             <div
               className="pd-markdown"
               onClick={event => {
                 const targetNote = (event.target as Element).closest<HTMLElement>("[data-note]")?.dataset.note;
                 if (!targetNote) return;
                 event.preventDefault();
-                onPullRef({ kind: "note", id: targetNote }, title ?? "执行记录");
+                onPullRef({ kind: "note", id: targetNote }, headingText);
               }}
               dangerouslySetInnerHTML={{ __html: renderMarkdown(job.result.report) }}
             />
@@ -362,7 +366,7 @@ function JobSheetBody({
             <p className="text-[13.5px] text-[var(--pd-ink-3)]">
               {isLive ? "Agent 正在执行中，产出汇报生成后会实时显示在这里…" : "本次运行未生成文字汇报。"}
             </p>
-          )}
+          ))}
 
           {artifacts.data && artifacts.data.length > 0 && (
             <section className="pt-5 border-t border-[var(--pd-edge)] space-y-2">
@@ -398,6 +402,7 @@ function JobSheetBody({
 }
 
 export function RightSheetBody({
+  taskById,
   topics, sendingTopic,
   payload,
   onResolveReference,
@@ -417,6 +422,7 @@ export function RightSheetBody({
 }: {
   topics: DeskTopic[];
   sendingTopic?: DeskTopic;
+  taskById: TaskIndex;
   payload: RightSheetPayload;
   onResolveReference(paper: PaperRef): void;
   session: Session;
@@ -450,6 +456,8 @@ export function RightSheetBody({
   if (payload.kind === "job") {
     return (
       <JobSheetBody
+        key={payload.jobId}
+        taskById={taskById}
         jobId={payload.jobId}
         title={payload.title}
         session={session}

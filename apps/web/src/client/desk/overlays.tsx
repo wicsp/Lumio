@@ -881,7 +881,7 @@ export function CornerTrayPopover({
                         type="button"
                         onClick={() => {
                           onClose();
-                          onOpenJob(job.spec.id, job.spec.source?.task ?? `${engine} @ ${job.spec.runtime}`);
+                          onOpenJob(job.spec.id);
                         }}
                         className="w-full text-left py-2.5 px-2 -mx-2 rounded-lg space-y-1 hover:bg-[var(--pd-hover)] transition-colors"
                       >
