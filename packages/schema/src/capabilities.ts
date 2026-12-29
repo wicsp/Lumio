@@ -9,7 +9,7 @@ import { OriginalFrontmatter } from "./inbox.ts";
 import {
   PersonalCommandResult, PersonalEventCreateArgs, PersonalEventListArgs, PersonalEventListResult, PersonalEventUpdateArgs,
   PersonalJournalCreateArgs, PersonalJournalListArgs, PersonalJournalListResult,
-  PersonalTodoCreateArgs, PersonalTodoListArgs, PersonalTodoListResult, PersonalTodoUpdateArgs,
+  PersonalTodoCreateArgs, PersonalTodoListArgs, PersonalTodoListResult, PersonalTodoUpdateArgs, TodoStatusArgs,
 } from "./personal.ts";
 import {
   ProjectStatus, TaskStatus, WorkCommandResult, WorkProject, WorkProjectCreate, WorkProjectUpdate,
@@ -177,6 +177,10 @@ export const PERSONAL_CAPABILITIES = [
     summary: { en: "Propose a personal to-do with an optional due date or time.", zh: "提出一条个人待办，可选填截止日期或时间。" } }),
   define({ name: "personal.todo.update", kind: "write", args: PersonalTodoUpdateArgs, result: PersonalCommandResult,
     summary: { en: "Propose a change to a to-do using its last observed revision.", zh: "用上次读取的版本提出待办改动。" } }),
+  define({ name: "personal.todo.complete", kind: "write", args: TodoStatusArgs, result: PersonalCommandResult,
+    summary: { en: "Complete a to-do read this turn.", zh: "完成本轮读取的待办。" } }),
+  define({ name: "personal.todo.reopen", kind: "write", args: TodoStatusArgs, result: PersonalCommandResult,
+    summary: { en: "Reopen a completed to-do read this turn.", zh: "重新打开本轮读取的待办。" } }),
   define({ name: "personal.journal.create", kind: "write", args: PersonalJournalCreateArgs, result: PersonalCommandResult,
     summary: { en: "Propose a journal entry based on an experience described by the owner.", zh: "根据所有者明确描述的经历提出一条生活日志。" } }),
 ] as const;

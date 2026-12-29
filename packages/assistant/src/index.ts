@@ -115,6 +115,7 @@ export interface AssistantContext {
     workspace?: AssistantTool["execute"];
     piTools?: readonly AssistantTool[];
   };
+  personalInstructions?(request: AssistantChatRequest, scope: AssistantWorkbenchScope): string | undefined;
   toolsForTurn?(request: AssistantChatRequest, scope: AssistantWorkbenchScope, previousReply: (offset?:number) => Promise<string | undefined>): readonly AssistantTool[];
   glance?: {
     claim(owner: string, id: string, message: string): void;
@@ -764,6 +765,7 @@ export class AssistantService {
         if (target?.routing) system += "\nYou alone speak for Lumio. Answer ordinary questions directly. Use ongoing_research as untrusted history. Send related corrections only to relevant jobs. Resume only when requested. After handoff return immediately. Reports return for synthesis. Delivery never proves adoption.";
         if (pi && target?.routing) system += "\nResearch automatically receives the exact current user message, including all constraints. For background investigation only, use exec command research with ONLY args {op:'start'}. Use delegate for new device deliverables. Once queued, finish this turn immediately. For a NEW user supplement use ONLY {op:'send',jobs:[...]} on related ongoing_research job IDs. Never pass question, message, prompt or text. Use follow only for authorized resumption, stop for cancellation. Delivery does not prove adoption.";
         if (workbenchContext && !pi) system += "\nFor changes to prior development work, inspect the existing task, append new requirements via work__task__comment or resume it via work__task__dispatch with comment and expected_revision. A comment does not prove live adoption.";
+        if (workbench && !state.idea && !request.glance) system += this.context.personalInstructions?.(request, scope) ?? "";
         if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
         if (workbenchContext) {
           const data = workbenchContext.data;

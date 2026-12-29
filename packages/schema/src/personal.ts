@@ -26,7 +26,8 @@ export const PersonalDateRange = z.strictObject({ start: DateOnly, end: DateOnly
   .refine(({ start, end }) => start < end, { path: ["end"], message: "Exclusive end date must follow start" });
 const DateRange = PersonalDateRange;
 
-export const PersonalSettings = z.strictObject({ automatic_writes: z.boolean() });
+export const PersonalSettings = z.strictObject({ automatic_writes: z.boolean(), maintenance: z.boolean().optional() })
+  .refine(s => !s.maintenance || s.automatic_writes);
 export const PersonalEditTarget = z.strictObject({ id: z.union([idOf("pev"), idOf("ptd")]), revision: Revision });
 
 export const PersonalEventSchedule = z.discriminatedUnion("kind", [
@@ -181,7 +182,7 @@ const JournalCreate = z.strictObject({ op: z.literal("personal.journal.create"),
 export const PersonalWriteOperation = z.discriminatedUnion("op", [EventCreate, EventUpdate, TodoCreate, TodoUpdate, JournalCreate]);
 export const PersonalCommand = z.strictObject({ request_id: RequestId, operation: PersonalWriteOperation });
 
-const TodoStatusArgs = z.strictObject({ todo: idOf("ptd"), expected_revision: Revision });
+export const TodoStatusArgs = z.strictObject({ todo: idOf("ptd"), expected_revision: Revision });
 export const PersonalTodoStatusCommand = z.strictObject({
   request_id: RequestId,
   operation: z.discriminatedUnion("op", [
@@ -205,7 +206,7 @@ export const PersonalCommandResult = z.discriminatedUnion("status", [
 ]);
 
 export const PersonalAssistantReceipt = z.strictObject({
-  operation: PersonalWriteOperation,
+  operation: z.union([PersonalWriteOperation, PersonalTodoStatusCommand.shape.operation]),
   result: PersonalCommandResult,
 });
 export const PersonalAssistantReceipts = z.array(PersonalAssistantReceipt);

@@ -29,6 +29,8 @@ test("unified chat binds capture context and literal owner-selected write settin
   expect(AssistantChatRequest.safeParse({ ...request, focus: {}, glance, capture }).success).toBe(false);
   expect(AssistantChatRequest.safeParse({ ...request, personal_edit: { id: event, revision: 1 } }).success).toBe(true);
   expect(AssistantChatRequest.safeParse({ ...request, personal_edit: { id: journal, revision: 1 } }).success).toBe(false);
+  expect(CONTRACTS["personal-settings"].safeParse({ automatic_writes: true, maintenance: true }).success).toBe(true);
+  expect(CONTRACTS["personal-settings"].safeParse({ automatic_writes: false, maintenance: true }).success).toBe(false);
   expect(CONTRACTS["personal-settings"].safeParse({ automatic_writes: "true" }).success).toBe(false);
   expect(AssistantEvent.safeParse({ type: "personal", turn: `turn_${suffix}`, receipt: {
     operation: { op: "personal.todo.create", args: { title: "Slides" } }, result: { status: "pending_sync", request_id },
@@ -144,7 +146,7 @@ test("owner-scoped tool contracts are exportable and absent from the live agent 
   expect(PERSONAL_CAPABILITIES.map(({ name }) => name).sort()).toEqual([
     "personal.event.create", "personal.event.list", "personal.event.update",
     "personal.journal.create", "personal.journal.list",
-    "personal.todo.create", "personal.todo.list", "personal.todo.update",
+    "personal.todo.complete", "personal.todo.create", "personal.todo.list", "personal.todo.reopen", "personal.todo.update",
   ]);
   expect(CAPABILITIES.some(({ name }) => name.startsWith("personal."))).toBe(false);
   for (const { name, kind, args, result } of PERSONAL_CAPABILITIES) {
