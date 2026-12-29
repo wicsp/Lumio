@@ -1,5 +1,7 @@
 # 任务说明
 
+- [扁平上下文与 iPhone Runtime 架构 v2](flat-context-v2.md)（设计提案，阶段 A 对照实验）
+
 [持续跟进研究的个人助手](continuous-assistant.md) · [阶段 A 对照实验](continuous-assistant-a.md) · 设计讨论稿与合成回放协议。
 
 [临时书桌与长期记录](desks-and-evidence.md) · 工具可靠性、内置 Skill、独立任务、跨设备调用池与可重建笔记。
