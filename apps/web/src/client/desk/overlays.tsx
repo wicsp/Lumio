@@ -1,3 +1,4 @@
+import { PersonalApproval, type PersonalApprovals } from "./personal-approvals.tsx";
 import { InputReceipts, type useInputHistory } from "./input-progress.tsx";
 import { ReadingShelf } from "./reading-shelf.tsx";
 import { useResource } from "./resources.ts";
@@ -471,6 +472,7 @@ export function DeskSwitcherPopover({
 }
 
 export function CornerTrayPopover({
+  personal,
   receipts,
   onChat,
   onFollowReading,
@@ -490,6 +492,7 @@ export function CornerTrayPopover({
   onRefresh,
   onSpeak,
 }: {
+  personal: PersonalApprovals;
   receipts: ReturnType<typeof useInputHistory>;
   onChat(): void;
   onFollowReading(job: string): void;
@@ -510,6 +513,9 @@ export function CornerTrayPopover({
   onSpeak(text: string): void;
 }) {
   const [tab, setTab] = useState<"attention" | "inbox" | "runs">("attention");
+  useEffect(() => {
+    if (!open) setTab("attention");
+  }, [open]);
   const recent = useResource("pd:recent-jobs", revision, () => session.client.executionJobs({ limit: 15 }), open && tab === "runs");
   const history = recent.data ?? jobs;
   const [captures, setCaptures] = useState<Capture[]>([]);
@@ -534,8 +540,10 @@ export function CornerTrayPopover({
 
   if (!open) return null;
 
+  const attentionCount = decisions.length + notices.length + personal.pending.length;
   const recentInputs = (issuesOnly: boolean) => (
     <InputReceipts
+      personal={personal}
       groups={issuesOnly ? receipts.issues : receipts.groups}
       refresh={receipts.refresh}
       session={session}
@@ -654,8 +662,8 @@ export function CornerTrayPopover({
               className="pd-seg-btn"
             >
               <span>待处理</span>
-              {decisions.length + notices.length > 0 && (
-                <span className="pd-mono text-[11px] opacity-75">{decisions.length + notices.length}</span>
+              {attentionCount > 0 && (
+                <span className="pd-mono text-[11px] opacity-75">{attentionCount}</span>
               )}
             </button>
             <button
@@ -664,7 +672,7 @@ export function CornerTrayPopover({
               onClick={() => setTab("inbox")}
               className="pd-seg-btn"
             >
-              <Inbox size={12.5} strokeWidth={1.6} />
+              <Inbox size={12.5} strokeWidth={1.6} className="max-[360px]:hidden" />
               <span>{t("Received material")}</span>
             </button>
             <button
@@ -673,7 +681,7 @@ export function CornerTrayPopover({
               onClick={() => setTab("runs")}
               className="pd-seg-btn"
             >
-              <PlayCircle size={12.5} strokeWidth={1.6} />
+              <PlayCircle size={12.5} strokeWidth={1.6} className="max-[360px]:hidden" />
               <span>运行</span>
               {runningCount > 0 && <span className="pd-mono text-[11px] opacity-75">{runningCount}</span>}
             </button>
@@ -684,10 +692,24 @@ export function CornerTrayPopover({
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
+          {tab !== "runs" && personal.error != null && (
+            <div role="alert" className="text-sm">
+              {t("Unable to load personal activity.")}{" "}
+              <button type="button" className="pd-link-btn" onClick={personal.refresh}>{t("Retry")}</button>
+            </div>
+          )}
+          {tab !== "runs" && personal.message && <p role="status" className="text-sm">{personal.message}</p>}
           {tab === "attention" && (
             <>
+              {personal.pending.length > 0 && (
+                <section aria-label={t("Personal proposals")} className="divide-y divide-[var(--pd-edge)]">
+                  {personal.pending.map(item => (
+                    <PersonalApproval key={item.proposal.id} item={item} approvals={personal} />
+                  ))}
+                </section>
+              )}
               {recentInputs(true)}
-              {decisions.length === 0 && notices.length === 0 && !receipts.issues.length && (
+              {attentionCount === 0 && !receipts.issues.length && !personal.loading && !personal.error && (
                 <p className="py-8 text-center text-[13px] text-[var(--pd-ink-3)]">桌角很安静，暂无待处理事项。</p>
               )}
 

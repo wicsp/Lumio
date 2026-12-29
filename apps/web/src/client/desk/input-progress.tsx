@@ -1,5 +1,4 @@
-import type { PersonalProposal } from "@lumio/schema";
-import { personalDateTime, personalSchedule } from "../personal-format.ts";
+import { PersonalApproval, type PersonalApprovals } from "./personal-approvals.tsx";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, History, Paperclip, X } from "lucide-react";
 import type { InputItem, InputProgress } from "@lumio/schema";
@@ -161,11 +160,14 @@ export function useInputHistory({ client }: Session, revision: number, request: 
     };
   }, [client, revision, request, trayOpen, counter]);
 
-  const issues = groups.filter(g => receiptStatus(g) === "attention");
+  // Individual proposals already have their own controls under Attention.
+  const issues = groups.map(g => ({ ...g, items: g.items.filter(item => !item.proposal) }))
+    .filter(g => receiptStatus(g) === "attention");
   return { groups, issues, saved, refresh: () => reload(v => v + 1) };
 }
 
 export function InputReceipts({
+  personal,
   session,
   groups,
   refresh,
@@ -173,6 +175,7 @@ export function InputReceipts({
   chat,
   notify,
 }: {
+  personal: PersonalApprovals;
   session: Session;
   groups: InputProgress;
   refresh(): void;
@@ -182,30 +185,14 @@ export function InputReceipts({
 }) {
   const { client } = session;
   const [expanded, setExpanded] = useState(false);
-  const [review, setReview] = useState<PersonalProposal>();
-  const [saving, setSaving] = useState(false);
-
-  async function decide(decision: "approve" | "reject") {
-    if (!review || saving || !session.hub.personalDecide) return;
-    setSaving(true);
-    try {
-      await session.hub.personalDecide({ proposal: review.id, decision });
-      setReview(undefined);
-      refresh();
-    } catch (e) {
-      notify(errorText(e));
-    } finally {
-      setSaving(false);
-    }
-  }
+  const [reviewId, setReview] = useState<string>();
+  const review = personal.pending.find(p => p.proposal.id === reviewId);
 
   async function act(id: string, item: InputItem, download = false) {
     try {
-      if (item.proposal && session.hub.personalView) {
-        const pending = (await session.hub.personalView())?.proposals.find(
-          p => p.id === item.proposal && p.status === "pending",
-        );
-        setReview(pending);
+      if (item.proposal) {
+        setReview(item.proposal);
+        personal.refresh();
         document.querySelector(".pd-input-list")?.scrollTo(0, 0);
         refresh();
         return;
@@ -239,8 +226,6 @@ export function InputReceipts({
     }
   }
 
-  const operation = review?.operation.args.operation;
-  const args = operation?.args;
   if (!groups.length) return null;
 
   return (
@@ -268,35 +253,10 @@ export function InputReceipts({
 
       {expanded && (
         <div className="pd-input-list border-t border-[var(--pd-edge)] px-3.5 pb-2.5 overflow-y-auto max-h-[min(32dvh,calc(var(--viewport-height,100dvh)-180px))] divide-y divide-[var(--pd-edge)]">
-          {review && args && (
-            <div className="sticky top-0 bg-[var(--pd-paper)] py-3 space-y-2 border-b border-[var(--pd-edge)]">
-              <strong className="block text-[13px] text-[var(--pd-ink)]">
-                {"title" in args ? args.title : "content" in args ? args.content : operation?.op}
-              </strong>
-              <div className="text-[12px] text-[var(--pd-ink-2)]">
-                {"schedule" in args && args.schedule
-                  ? personalSchedule(args.schedule)
-                  : "due" in args && args.due
-                    ? personalDateTime(args.due)
-                    : ""}
-              </div>
-              <details className="text-[11.5px] text-[var(--pd-ink-3)]">
-                <summary className="cursor-pointer">{t("Details")}</summary>
-                <pre className="mt-1.5 whitespace-pre-wrap break-all rounded-lg bg-[var(--pd-surface-2)] p-2.5 pd-mono text-[11px]">
-                  {JSON.stringify(operation, null, 2)}
-                </pre>
-              </details>
-              <div className="flex items-center gap-2 pt-1">
-                <button type="button" className="pd-btn pd-btn-primary pd-btn-sm" disabled={saving} onClick={() => void decide("approve")}>
-                  {t("Approve")}
-                </button>
-                <button type="button" className="pd-btn pd-btn-danger pd-btn-sm" disabled={saving} onClick={() => void decide("reject")}>
-                  {t("Reject")}
-                </button>
-                <button type="button" className="pd-btn pd-btn-ghost pd-btn-sm" onClick={() => setReview(undefined)}>
-                  {t("Close")}
-                </button>
-              </div>
+          {review && (
+            <div className="pb-2">
+              <PersonalApproval item={review} approvals={personal} />
+              <button type="button" className="pd-link-btn" onClick={() => setReview(undefined)}>{t("Close")}</button>
             </div>
           )}
 
