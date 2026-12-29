@@ -271,6 +271,10 @@ export type PersonalChatResult = z.infer<typeof PersonalChatResult>;
 export const GlassesSession = z.strictObject({
   token: z.string().regex(/^glasses_[A-Za-z0-9_-]{43}$/), expires: Timestamp,
 });
+/** ADR 0150. Only for renewing or dropping a read-only session. */
+export const GlassesGrant = z.strictObject({
+  grant: z.string().regex(/^grefresh_[A-Za-z0-9_-]{43}$/), session: GlassesSession,
+});
 const GlassesKey = z.string().regex(/^[a-f0-9]{64}$/);
 export const GlassesAgenda = z.strictObject({
   timezone: TimeZone,
