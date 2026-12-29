@@ -703,3 +703,25 @@ test("ordinary main keeps sequential web reads and a failed lookup does not supp
     expect(outputs[1].results[0].title).toBe("good");
   } finally { await f.close(); }
 });
+
+test("glasses bound batched recalls and clarify on a malformed final reply without dispatch", async () => {
+  const inputs: AssistantModelRequest[] = [];
+  const f = await fixture({ async complete(input) {
+    inputs.push(input);
+    if (inputs.length === 1) return { content: "", tool_calls: ["one","two","three"].map(query =>
+      ({ id: query, name: "history__recall", args: { query } })) };
+    return { content: "", tool_calls: [{ id: "unwanted", name: "work__delegate", args: {} }] };
+  } });
+  try {
+    const result = AssistantChatResult.parse(await (await f.chat({ message: "Any one of them", keep_running: true,
+      glasses: { sent: "2026-12-29T11:00:00Z", timezone: "Asia/Shanghai" } })).json());
+    expect(result.turn.status).toBe("done");
+    expect(inputs.length).toBe(2);
+    expect(inputs[1]!.tools).toHaveLength(0);
+    expect(inputs[0]!.messages.at(-1)!.content).toContain("without tools");
+    expect(result.messages.at(-1)!.content).toContain("What would you like");
+    expect(f.hub.modules.assistantStore.calls(result.turn.id).map(c => [c.name, c.status])).toEqual([
+      ["history__recall","succeeded"], ["history__recall","succeeded"], ["history__recall","failed"],
+    ]);
+  } finally { await f.close(); }
+});
