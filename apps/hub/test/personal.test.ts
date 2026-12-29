@@ -607,6 +607,16 @@ test("owner main maintains read targets, asks on overlap and runs a single local
       const item = personal.view().todos.find(t => t.title === "提纲")!;
       return { todo: item.id, expected_revision: item.revision };
     };
+    const agenda = GlassesAgenda.parse(await personal.glassesAgenda(new Request("https://fixture.test")).json());
+    const sent = "2026-11-18T08:00:00Z";
+    const keys = agenda.todos.map(todo => todo.key);
+    const hint = (verified_at: string, ids = keys) => personal.instructions(personal.owner, {
+      message: "这一项", request_id: "fixture-glasses", keep_running: true,
+      glasses: { timezone, sent, reminders: { verified_at, keys: ids } },
+    });
+    expect(hint(sent)).toContain(target().todo);
+    expect(hint(sent, [...keys, "a".repeat(64)])).not.toContain(target().todo);
+    expect(hint("2026-11-18T07:40:00Z")).not.toContain(target().todo);
     const list = [tool("personal_todo_list", {})];
     await send("完成", [tool("personal_todo_complete", target())]);
     expect(calendar.writes).toBe(2);

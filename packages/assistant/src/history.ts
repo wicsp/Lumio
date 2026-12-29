@@ -75,10 +75,15 @@ function completePairs(messages: readonly AssistantModelMessage[]): boolean {
 }
 
 /** Input is authorized and ordered by priority (recent turns first). Reserve summaries before upgrading whole turns. */
-export function boundedHistory(entries: readonly HistoryEntry[], limit: number, precedingTurn?: string, restoreTools?: ReadonlySet<number>) {
+export function boundedHistory(entries: readonly HistoryEntry[], limit: number, precedingTurn?: string, restoreTools?: ReadonlySet<number>, voice = false) {
   const selected = entries.map(entry => ({
-    entry, summary: compactTurn(entry, precedingTurn !== undefined && entry.records[0]!.turn === precedingTurn), full: false,
+    entry, summary: compactTurn(entry, !voice && precedingTurn !== undefined && entry.records[0]!.turn === precedingTurn), full: false,
   }));
+  // A lens follow-up needs prior facts, never raw tool payloads or replayed instructions.
+  if (voice) for (const { summary } of selected) {
+    summary.omitted_tool_outcomes += summary.tool_outcomes.length;
+    summary.tool_outcomes = [];
+  }
   const render = () => {
     const chronological = [...selected].sort((a, b) => a.entry.index - b.entry.index);
     return {
@@ -87,6 +92,7 @@ export function boundedHistory(entries: readonly HistoryEntry[], limit: number, 
     };
   };
   while (bytes(render()) > limit && selected.length) selected.pop();
+  if (voice) return { ...render(), included: selected.length };
   for (const item of selected) {
     if (item.entry.status !== "done" || item.entry.calls.some(call => call.status !== "succeeded") || !completePairs(item.entry.messages)) continue;
     // Past public lookups are already reflected in the answer. Keep the

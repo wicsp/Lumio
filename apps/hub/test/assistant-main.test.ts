@@ -568,3 +568,70 @@ test("deployment drains the admitted stream, rejects new generation and preserve
     expect(calls).toBe(1);
   } finally { release.resolve(); await f.close(); }
 });
+
+test("glasses: independent questions see pending speech as facts, recover by exact owner request, preserve ordinary exclusion", async () => {
+  const calls: AssistantModelRequest[] = [];
+  const entered = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const f = await fixture({ async complete(input) {
+    calls.push(input);
+    if (calls.length === 1) { entered.resolve(); await held.promise; }
+    return reply;
+  } });
+  const glasses = { sent: "2026-12-28T17:00:00Z", timezone: "Asia/Shanghai" };
+  const first = { request_id: randomUUID(), glasses, message: "深圳天气", keep_running: true };
+  const lookup = (token?: string) => f.api("/v2/assistant/chat/receipt", "POST", { request_id: first.request_id }, token);
+  try {
+    const pending = f.chat(first);
+    await Promise.race([entered.promise, pending.then(r => { throw new Error(String(r.status)); })]);
+    const running = AssistantChatResult.parse(await (await lookup()).json());
+    expect(running.turn.status).toBe("running");
+    expect((await lookup(f.credential("other").token)).status).toBe(404);
+    expect((await lookup(f.credential("robot", "agent").token)).status).toBe(403);
+    expect((await f.chat({ conversation: running.conversation.id, message: "desktop" })).status).toBe(409);
+    const next = AssistantChatResult.parse(await (await f.chat({ glasses, keep_running: true, message: "明天呢" })).json());
+    expect(next.turn.status).toBe("done");
+    expect(next.conversation.id).toBe(running.conversation.id);
+    const messages = calls[1]!.messages;
+    expect(messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["明天呢"]);
+    expect(JSON.stringify(messages)).toContain("深圳天气");
+    expect(JSON.stringify(messages)).toContain("2026-12-29");
+    expect((await f.chat({ glasses, keep_running: true, message: "另一个问题" })).status).toBe(200);
+    held.resolve();
+    const result = AssistantChatResult.parse(await (await pending).json());
+    expect(AssistantChatResult.parse(await (await lookup()).json()).turn).toEqual(result.turn);
+    expect((await f.chat(first)).status).toBe(200);
+    expect(calls.length).toBe(3);
+  } finally { held.resolve(); await f.close(); }
+});
+
+test("glasses: four active requests maximum, stopping one leaves the other three running", async () => {
+  const gate = Promise.withResolvers<void>();
+  const f = await fixture({ async complete(_, { signal, token }) {
+    token("waiting");
+    await Promise.race([gate.promise, new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }))]);
+    return reply;
+  } });
+  try {
+    const input = { keep_running: true, message: "fixture",
+      glasses: { sent: "2026-12-29T11:00:00Z", timezone: "Asia/Shanghai" } };
+    const ids = Array.from({ length: 4 }, () => randomUUID());
+    const streams = [];
+    for (const request_id of ids) {
+      const response = await f.chat({ ...input, request_id }, "application/x-ndjson");
+      const reader = response.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+      streams.push(reader);
+    }
+    expect((await f.chat(input)).status).toBe(409);
+    const { conversation } = AssistantMain.parse(await (await f.ensure()).json());
+    expect((await f.api("/v2/assistant/chat/stop", "POST", { conversation, request_id: ids[1] })).status).toBe(200);
+    while (!(await streams[1]!.read()).done) { /* stopped */ }
+    for (const request_id of ids.filter(id => id !== ids[1])) {
+      const response = await f.api("/v2/assistant/chat/receipt", "POST", { request_id });
+      expect(AssistantChatResult.parse(await response.json()).turn.status).toBe("running");
+    }
+    gate.resolve();
+    for (const stream of streams) while (!(await stream.read()).done) { /* drain */ }
+  } finally { gate.resolve(); await f.close(); }
+});

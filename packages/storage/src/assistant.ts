@@ -218,7 +218,7 @@ export class SqliteAssistantStore implements AssistantStore {
         (SELECT p.outcome FROM assistant_calls c JOIN assistant_presentations p ON p.tool=c.id
           WHERE c.turn=t.id AND p.outcome IN ('stale','deferred') ORDER BY p.rowid DESC LIMIT 1) AS presentation,
         json_extract(r.input,'$.focus') AS focus,
-        json_extract(r.input,'$.reply_to') AS reply,json_extract(i.input,'$.sent') AS sent,
+        json_extract(r.input,'$.reply_to') AS reply,coalesce(json_extract(i.input,'$.sent'),json_extract(r.input,'$.glasses.sent')) AS sent,
         (SELECT json_extract(c.record,'$.result.id') FROM assistant_calls c WHERE c.turn=t.id
          AND c.status='succeeded' AND json_extract(c.record,'$.name')='topic__manage'
          AND json_extract(c.record,'$.args.op')='open' ORDER BY c.rowid DESC LIMIT 1) AS linked

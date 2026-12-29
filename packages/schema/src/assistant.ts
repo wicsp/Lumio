@@ -315,10 +315,23 @@ export const Utterance=z.strictObject({
 export const DiscussionPage=z.strictObject({utterances:z.array(Utterance).max(40).optional(),work:z.array(WorkReply).max(40).optional(),updates:z.array(ResearchStatus).optional(),items:z.array(DiscussionItem).max(20),before:idOf("turn").optional()});
 export type DiscussionPage=z.infer<typeof DiscussionPage>;
 
+/** ADR 0152. Last verified reminder hashes are evidence about a display, never write authority. */
+const reminderKey = z.string().regex(/^[a-f0-9]{64}$/);
+const glassesScene = z.strictObject({
+  sent: Timestamp,
+  timezone: PersonalDateRange.shape.timezone,
+  displayed_request: RequestId.optional(),
+  reminders: z.strictObject({
+    verified_at: Timestamp,
+    keys: z.array(reminderKey).max(50),
+    selected: reminderKey.optional(),
+  }).refine(r => new Set(r.keys).size === r.keys.length && (!r.selected || r.keys.includes(r.selected))).optional(),
+});
 export const AssistantChatRequest = z.strictObject({
   request_id: RequestId,
   conversation: idOf("conv").optional().describe("缺省时创建新对话"),
   message: z.string().min(1).describe("用户输入"),
+  glasses: glassesScene.optional(),
   reply_to: DiscussionTarget.optional(),
   keep_running: z.literal(true).optional().describe("内置主对话在 HTTP 断开后继续执行"),
   workbench_receipts: z.literal(true).optional(),
@@ -332,7 +345,9 @@ export const AssistantChatRequest = z.strictObject({
   journal_range: PersonalDateRange.optional().describe("所选生活日志范围仅授权本轮"),
   personal_edit: PersonalEditTarget.optional().describe("用户为本轮选定的个人日程或待办修改目标"),
   record_idea: z.literal(true).optional().describe("长按口述，先保存人写的 Idea，再由助手判断是否回答（ADR 0074）"),
-}).refine(v => !v.keep_running || !!v.conversation, { path: ["conversation"] })
+}).refine(v => !v.keep_running || !!v.conversation || !!v.glasses, { path: ["conversation"] })
+  .refine(v => !v.glasses || (v.keep_running && v.message.length <= 2000 && !v.glance && !v.focus &&
+    !v.journal_range && !v.personal_edit && !v.model && !v.profile && !v.effort && !v.reply_to), { path: ["glasses"] })
   .refine(v => v.focus === undefined || v.glance === undefined, { message: "focus 与 glance 不能同时出现", path: ["glance"] })
   .refine(v => !v.capture || (!!v.glance && !v.record_idea), { message: "已收藏的所见需要相应的 glance", path: ["capture"] })
   .refine(v => !v.record_idea || (!!v.conversation && !!v.glance && v.message.length <= 50_000), {

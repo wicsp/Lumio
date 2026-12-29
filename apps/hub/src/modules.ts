@@ -415,6 +415,7 @@ export class BusinessModules {
       coordinate:(turn,call,tool,args,run)=>actions.execute(turn,"fast",call,tool,args,run),
       steer:turn=>this.assistantStore.inputs.deliveries.claim(turn,"fast"),
       delivered:(turn,seq)=>this.assistantStore.inputs.deliveries.move(turn,"fast",seq,"sent","delivered"),
+      allowParallelVoice: owner => !this.native.foreground(owner).session,
       foreground: (owner,turn) => this.native.target(owner,turn),
       native: {
         validate: (conversation, request) => this.native.validate(conversation, request),
