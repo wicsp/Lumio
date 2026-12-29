@@ -221,6 +221,9 @@ async function startHubInstance(config: HubConfig, options: {
           if (route?.operation === "health") identity = store.authenticate(request.headers.get("authorization"), (options.now ?? (() => new Date()))());
           if (route?.operation !== "health" && route?.operation !== "runtime.join" && route?.operation !== "client.join") {
             identity = store.authenticate(request.headers.get("authorization"), (options.now ?? (() => new Date()))());
+            if (!identity && v2?.path === "/v2/personal/glasses" && request.method === "GET") {
+              identity = modules!.personal?.glassesIdentity(request.headers.get("authorization")) ?? null;
+            }
             if (!identity) throw new HubError("UNAUTHENTICATED", { key: "server.a_valid_bearer_token_is_required", args: [] });
           }
           if (lensPath) {
