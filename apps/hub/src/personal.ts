@@ -3,7 +3,7 @@ import type { AssistantTool, AssistantWorkbenchScope } from "@lumio/assistant";
 import { newId } from "@lumio/foundation";
 import { PersonalCommands, PersonalSync, type PersonalCollection, type PersonalScope } from "@lumio/personal";
 import {
-  PERSONAL_CAPABILITIES, PersonalEvent, PersonalSettings, Actor, GlassesSession, GlassesAgenda,
+  PERSONAL_CAPABILITIES, PersonalEvent, PersonalSettings, Actor, GlassesSession, GlassesAgenda, GlassesGrant,
   PersonalEventListArgs, PersonalJournalEntry, PersonalJournalCommand, PersonalJournalListArgs, PersonalProposal, PersonalProposalDecision, PersonalTodo,
   PersonalPromotionRequest, PersonalWorkLink, PersonalTodoListArgs, PersonalTodoStatusCommand, PersonalView, PersonalWriteOperation, idOf,
   type AssistantChatRequest, type PersonalAssistantReceipt, type PersonalChatRequest, type PersonalChatResult, type PersonalDateTime,
@@ -81,6 +81,8 @@ export class Personal {
       owner TEXT NOT NULL, connection TEXT NOT NULL, todo TEXT NOT NULL, task TEXT NOT NULL,
       request TEXT NOT NULL, digest TEXT NOT NULL, project TEXT NOT NULL, summary TEXT NOT NULL,
       PRIMARY KEY(owner,connection,todo), UNIQUE(owner,connection,request))`);
+    db.exec(`CREATE TABLE IF NOT EXISTS personal_glasses_grants(
+      label TEXT PRIMARY KEY, parent_hash TEXT NOT NULL, digest TEXT NOT NULL UNIQUE)`);
     // Cached projections may predate support for alarms on otherwise editable to-dos.
     this.refreshTodoBaseline = this.todos().some(todo => todo.read_only);
     const id = (prefix: "pev" | "ptd" | "jrn") => this.id(prefix);
@@ -185,6 +187,32 @@ export class Personal {
 
   private readonly glassesSessions = new Map<string, { label: string; until: number }>();
 
+  grantGlasses(label: string) {
+    const grant = "grefresh_" + randomBytes(32).toString("base64url");
+    const result = this.db.query(`INSERT INTO personal_glasses_grants(label,parent_hash,digest)
+      SELECT label,hash,? FROM tokens WHERE label=? AND actor_id=? AND revoked IS NULL
+      ON CONFLICT(label) DO UPDATE SET parent_hash=excluded.parent_hash,digest=excluded.digest`)
+      .run(fingerprint(grant), label, this.owner);
+    if (!result.changes) throw new HubError("UNAUTHENTICATED", { key: "server.a_valid_bearer_token_is_required", args: [] });
+    return GlassesGrant.parse({ grant, session: this.openGlasses(label) });
+  }
+
+  grantIdentity(header: string | null) {
+    const token = /^Bearer (grefresh_[A-Za-z0-9_-]{43})$/.exec(header ?? "")?.[1];
+    if (!token) return null;
+    const row = this.db.query<{label:string},[string,string]>(`SELECT t.label FROM personal_glasses_grants g
+      JOIN tokens t ON g.label=t.label AND g.parent_hash=t.hash
+      WHERE g.digest=? AND t.actor_id=? AND t.revoked IS NULL`).get(fingerprint(token), this.owner);
+    return row ? this.glassesOwner(row.label) : null;
+  }
+
+  revokeGlasses(label: string) {
+    this.db.query("DELETE FROM personal_glasses_grants WHERE label=?").run(label);
+    for (const [key, session] of this.glassesSessions) {
+      if (session.label === label) this.glassesSessions.delete(key);
+    }
+  }
+
   openGlasses(label: string) {
     const now = this.now().getTime();
     for (const [key, session] of this.glassesSessions) {
@@ -203,9 +231,13 @@ export class Personal {
     if (!token) return null;
     const session = this.glassesSessions.get(fingerprint(token));
     if (!session || session.until <= this.now().getTime()) return null;
+    return this.glassesOwner(session.label);
+  }
+
+  private glassesOwner(label: string) {
     const row = this.db.query("SELECT a.* FROM actors a JOIN tokens t ON a.id=t.actor_id WHERE t.label=? AND a.id=? AND t.revoked IS NULL AND a.role='human'")
-      .get(session.label, this.owner);
-    return row ? { actor: Actor.parse(row), label: session.label } : null;
+      .get(label, this.owner);
+    return row ? { actor: Actor.parse(row), label } : null;
   }
 
   glassesAgenda(request: Request) {

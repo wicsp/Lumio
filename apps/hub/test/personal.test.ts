@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  GlassesAgenda, GlassesSession, InputProgress, AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
+  GlassesGrant, GlassesAgenda, GlassesSession, InputProgress, AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
   PersonalWorkLink, PersonalView, PersonalChatResult, PersonalProposal, PersonalJournalEntry, PersonalCommandResult, PersonalSettings, WorkCommandResult,
   type AssistantModelRequest, type AssistantModelResponse,
 } from "@lumio/schema";
@@ -540,5 +540,39 @@ test("glasses session is owner-only, route bound, conditional, expiring and revo
     token = await fresh();
     hub.store.revokeToken("owner");
     expect((await get(path)).status).toBe(401);
+  }, () => reply("ok"));
+});
+
+test("glasses grant survives session expiry, only renews or revokes itself, and follows parent revocation", async () => {
+  await setup(async ({ hub, request, now }) => {
+    await hub.modules.personal!.drain();
+    const path = "/v2/personal/glasses", issue = path + "-grant", renew = path + "-renew", revoke = path + "-revoke";
+    const call = (token: string, target: string, method = "POST") =>
+      fetch("http://127.0.0.1:" + hub.server.port + target, { method, headers: { authorization: "Bearer " + token } });
+    const issueGrant = async () => GlassesGrant.parse(await (await request(issue, {})).json());
+    expect((await request(issue, {}, "agent")).status).toBe(403);
+    expect((await request(issue, {}, "stranger")).status).toBe(404);
+    expect((await request(renew, {})).status).toBe(401);
+    const a = await issueGrant();
+    for (const route of [path, "/v2/personal", "/v2/assistant/main", issue, path + "-session", "/v2/personal/todo-status"]) {
+      expect((await call(a.grant, route, route === path || route === "/v2/personal" ? "GET" : "POST")).status).toBe(401);
+    }
+    expect((await call(a.session.token, renew)).status).toBe(401);
+    expect((await call(a.session.token, path, "GET")).status).toBe(200);
+    now("2026-11-22T08:00:00Z");
+    expect((await call(a.session.token, path, "GET")).status).toBe(401);
+    const refreshed = GlassesSession.parse(await (await call(a.grant, renew)).json());
+    expect((await call(refreshed.token, path, "GET")).status).toBe(200);
+    const b = await issueGrant();
+    expect((await call(a.grant, renew)).status).toBe(401);
+    expect((await call(a.grant, revoke)).status).toBe(401);
+    expect((await call(refreshed.token, path, "GET")).status).toBe(401);
+    expect((await call(b.grant, revoke)).status).toBe(204);
+    expect((await call(b.grant, renew)).status).toBe(401);
+    expect((await call(b.session.token, path, "GET")).status).toBe(401);
+    const c = await issueGrant();
+    hub.store.revokeToken("owner");
+    expect((await call(c.grant, renew)).status).toBe(401);
+    expect((await call(c.session.token, path, "GET")).status).toBe(401);
   }, () => reply("ok"));
 });

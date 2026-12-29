@@ -165,3 +165,12 @@ test("glasses snapshots exclude personal diary and raw DAV identifiers", () => {
   expect(contract.safeParse({ ...view, todos: [{ ...row, uid: "raw" }] }).success).toBe(false);
   expect(CONTRACTS["glasses-session"].safeParse({ token: "lumio_" + "x".repeat(43), expires: end }).success).toBe(false);
 });
+
+test("glasses renewal and read-only tokens cannot be interchanged", () => {
+  const token = "glasses_" + "a".repeat(43), grant = "grefresh_" + "b".repeat(43);
+  const schema = CONTRACTS["glasses-grant"];
+  const session = { token, expires: end };
+  expect(schema.safeParse({ grant, session }).success).toBe(true);
+  expect(schema.safeParse({ grant: token, session }).success).toBe(false);
+  expect(schema.safeParse({ grant, session: { token: grant, expires: end } }).success).toBe(false);
+});
