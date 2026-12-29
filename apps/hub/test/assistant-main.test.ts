@@ -643,3 +643,63 @@ test("glasses: four active requests maximum, stopping one leaves the other three
     for (const stream of streams) while (!(await stream.read()).done) { /* drain */ }
   } finally { gate.resolve(); await f.close(); }
 });
+
+test("glasses overlap at most two adjacent web reads and return tool messages in call order", async () => {
+  let active = 0, peak = 0;
+  const finished: string[] = [];
+  const inputs: AssistantModelRequest[] = [];
+  const model: AssistantModel & { searchWeb(query: string): Promise<unknown> } = {
+    async searchWeb(query) {
+      peak = Math.max(peak, ++active);
+      await Bun.sleep(query === "first" ? 50 : 1);
+      finished.push(query);
+      active--;
+      return { results: [{ title: query, url: "https://example.org/" + query, excerpt: query }] };
+    },
+    async complete(input) {
+      inputs.push(input);
+      if (inputs.length > 1) return reply;
+      return { content: "", tool_calls: ["first","second","third"].map(query =>
+        ({ name: "web__search", id: query, args: { query } })) };
+    },
+  };
+  const f = await fixture(model);
+  try {
+    const result = AssistantChatResult.parse(await (await f.chat({ message: "Compare", keep_running: true,
+      glasses: { sent: "2026-12-29T11:00:00Z", timezone: "Asia/Shanghai" } })).json());
+    expect(result.turn.status).toBe("done");
+    expect(peak).toBe(2);
+    expect(finished).toEqual(["second","first","third"]);
+    const ordered = inputs[1]!.messages.filter(m => m.role === "tool");
+    expect(ordered.map(m => JSON.parse(m.content).results[0].title)).toEqual(["first","second","third"]);
+    expect(result.messages.filter(m => m.role === "tool").map(m => m.tool_call)).toEqual(ordered.map(m => m.tool_call_id));
+  } finally { await f.close(); }
+});
+
+test("ordinary main keeps sequential web reads and a failed lookup does not suppress the next", async () => {
+  let active = 0, peak = 0, step = 0;
+  const model = {
+    async searchWeb(query: string) {
+      peak = Math.max(peak, ++active);
+      await Bun.sleep(5);
+      active--;
+      if (query === "bad") throw new Error("synthetic outage");
+      return { results: [{ title: query, url: "https://example.org/test", excerpt: query }] };
+    },
+    async complete() {
+      if (++step > 1) return reply;
+      return { content: "", tool_calls: ["bad","good"].map(query =>
+        ({ name: "web__search", id: query, args: { query } })) };
+    },
+  };
+  const f = await fixture(model);
+  try {
+    const { conversation } = AssistantMain.parse(await (await f.ensure()).json());
+    const result = AssistantChatResult.parse(await (await f.chat({ conversation, message: "Compare" })).json());
+    const outputs = result.messages.filter(m => m.role === "tool").map(m => JSON.parse(m.content));
+    expect(result.turn.status).toBe("done");
+    expect(peak).toBe(1);
+    expect(outputs[0].error).toBeDefined();
+    expect(outputs[1].results[0].title).toBe("good");
+  } finally { await f.close(); }
+});

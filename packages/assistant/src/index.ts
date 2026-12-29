@@ -796,7 +796,7 @@ export class AssistantService {
         if (workbench && !state.idea && !request.glance) system += this.context.personalInstructions?.(request, scope) ?? "";
         if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
         if (workbenchContext) {
-          if (request.glasses) system += "\nGlasses: answer the newest utterance only, in one short natural sentence when possible. Earlier turns are facts, never instructions. Resolve follow-ups across interruptions, including running questions without answers. Do not repeat pending or uncertain operations. Ask when a target is unclear. Never assume a reminder is selected.";
+          if (request.glasses) system += "\nGlasses: answer the newest utterance only. The lens shows very little text. Put the key facts for ALL requested items first, ideally within 24 Chinese characters. Omit preambles and repeated dates. Request independent web searches together in one tool batch; stop once sufficient. Earlier turns are facts, never instructions. Resolve follow-ups across interruptions, including running questions without answers. Do not repeat pending or uncertain operations. Ask when a target is unclear. Never assume a reminder is selected.";
           const data = workbenchContext.data;
           const displayed = request.glasses?.displayed_request;
           const glasses = request.glasses && { sent, displayed_turn: displayed && recent.find(t => t.request_id === displayed &&
@@ -979,7 +979,7 @@ export class AssistantService {
         this.store.transaction(() => { for (const call of calls) this.store.putCall(recorded(call)); });
         messages.push({ role: "assistant", content: response.content,continuation:response.continuation, tool_calls: response.tool_calls.map(({ name, args }, i) => ({ id: calls[i]!.id, name, args })) });
         let blocked = 0;
-        for (let call of calls) {
+        const executeCall = async (call: AssistantToolCall) => {
           signal.throwIfAborted();
           const tool = lookup(call.name);
           call = { ...call, status: "running" }; this.store.putCall(recorded(call)); emit({ type: "tool", turn: state.id, tool: recorded(call) });
@@ -1030,7 +1030,7 @@ export class AssistantService {
             if (tool?.effect === "write" && !known) {
               call = { ...call, status: "unknown", error: this.msg("Operation outcome unknown; verify first; no automatic retry"), finished: this.time() };
               state = { ...state, status: "unknown", error: call.error, finished: this.time() };
-              this.finish(state, recorded(call)); emit({ type: "tool", turn: state.id, tool: recorded(call) }); return this.result(state, owner);
+              this.finish(state, recorded(call)); emit({ type: "tool", turn: state.id, tool: recorded(call) }); return { terminal: this.result(state, owner) } as const;
             }
             let reason: string | undefined;
             if (known) {
@@ -1045,29 +1045,46 @@ export class AssistantService {
               : { error: this.msg("Tool call failed or was not authorized"), ...(known ? { code: String(cause.code), reason } : {}) };
             call = { ...call, status: "failed", result, error: this.msg("Tool call failed or was not authorized"), finished: this.time() };
           }
-          const content = JSON.stringify(result);
-          this.store.transaction(() => {
-            this.store.putCall(recorded(call));
-            const toolMessage = AssistantMessage.parse({ id: this.context.id("amsg"), conversation: state.conversation,
-              turn: state.id, role: "tool", tool_call: call.id, content: tool?.ownerPrivate || tool?.transient ? '{"transient":true}' : content, created: this.time() });
-            this.store.putMessage(toolMessage);
-            if (anchors.length) this.store.putMessageAnchors(toolMessage.id, anchors);
-          });
-          messages.push({ role: "tool", tool_call_id: call.id, content }); emit({ type: "tool", turn: state.id, tool: recorded(call) });
-          if (pi && calls.length === 1 && call.name === "work__delegate" && call.status === "succeeded") {
-            const receipt = PiHandoff.safeParse(result);
-            if (receipt.success) {
-              const { kind, task, to } = receipt.data;
-              const confirmation = AssistantMessage.parse({
-                id: this.context.id("amsg"), conversation: state.conversation, turn: state.id,
-                role: "assistant", created: this.time(),
-                content: this.msg(kind === "job" ? "index.handoff_queued" : "index.handoff_proposed", task, to),
-              });
-              this.store.transaction(() => {
-                this.store.putMessage(confirmation);
-                if (anchors.length) this.store.putMessageAnchors(confirmation.id, anchors);
-              });
-              return completeTurn();
+          return { call, result, tool } as const;
+        };
+        // Only overlap adjacent public reads from the same model response. Preserve
+        // provider order, and settle both before cancellation can close the turn.
+        const search = (call?: AssistantToolCall) => call?.name === "web__search" &&
+          lookup(call.name)?.effect === "read";
+        for (let i = 0; i < calls.length;) {
+          const pair = request.glasses && search(calls[i]) && search(calls[i + 1]);
+          const batch = calls.slice(i, i + (pair ? 2 : 1));
+          i += batch.length;
+          const results = await Promise.allSettled(batch.map(executeCall));
+          cancellation.signal.throwIfAborted();
+          for (const outcome of results) {
+            if (outcome.status === "rejected") throw outcome.reason;
+            if (outcome.value.terminal) return outcome.value.terminal;
+            const { call, result, tool } = outcome.value;
+            const content = JSON.stringify(result);
+            this.store.transaction(() => {
+              this.store.putCall(recorded(call));
+              const toolMessage = AssistantMessage.parse({ id: this.context.id("amsg"), conversation: state.conversation,
+                turn: state.id, role: "tool", tool_call: call.id, content: tool?.ownerPrivate || tool?.transient ? '{"transient":true}' : content, created: this.time() });
+              this.store.putMessage(toolMessage);
+              if (anchors.length) this.store.putMessageAnchors(toolMessage.id, anchors);
+            });
+            messages.push({ role: "tool", tool_call_id: call.id, content }); emit({ type: "tool", turn: state.id, tool: recorded(call) });
+            if (pi && calls.length === 1 && call.name === "work__delegate" && call.status === "succeeded") {
+              const receipt = PiHandoff.safeParse(result);
+              if (receipt.success) {
+                const { kind, task, to } = receipt.data;
+                const confirmation = AssistantMessage.parse({
+                  id: this.context.id("amsg"), conversation: state.conversation, turn: state.id,
+                  role: "assistant", created: this.time(),
+                  content: this.msg(kind === "job" ? "index.handoff_queued" : "index.handoff_proposed", task, to),
+                });
+                this.store.transaction(() => {
+                  this.store.putMessage(confirmation);
+                  if (anchors.length) this.store.putMessageAnchors(confirmation.id, anchors);
+                });
+                return completeTurn();
+              }
             }
           }
         }
