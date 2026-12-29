@@ -593,7 +593,11 @@ test("glasses: independent questions see pending speech as facts, recover by exa
     expect(next.turn.status).toBe("done");
     expect(next.conversation.id).toBe(running.conversation.id);
     const messages = calls[1]!.messages;
-    expect(messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["明天呢"]);
+    const users = messages.filter(m => m.role === "user");
+    expect(users).toHaveLength(1);
+    expect(users[0]!.content).toContain("Respond only to the current utterance");
+    expect(users[0]!.content.endsWith(JSON.stringify("明天呢"))).toBe(true);
+    expect(next.messages[0]!.content).toBe("明天呢");
     expect(JSON.stringify(messages)).toContain("深圳天气");
     expect(JSON.stringify(messages)).toContain("2026-12-29");
     expect((await f.chat({ glasses, keep_running: true, message: "另一个问题" })).status).toBe(200);

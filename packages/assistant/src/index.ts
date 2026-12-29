@@ -748,6 +748,7 @@ export class AssistantService {
           });
         }
         signal.throwIfAborted();
+        const utteranceIndex = currentUser?.role === "user" ? liveMessages.indexOf(currentUser) : -1;
         // Keep the predecessor's evidence next to the instruction, outside the cached prefix.
         if ((target?.routing || dependency) && currentUser?.role==="user") {
           liveMessages[liveMessages.indexOf(currentUser)]={...currentUser,content:JSON.stringify({
@@ -755,6 +756,13 @@ export class AssistantService {
             ...(target?.routing && {response_role:"Lumio", ongoing_research:await target.routing.context()}),
             user_message:currentUser.content,
           })};
+        }
+        // Bind the instruction to the live utterance after all history, including running requests.
+        // Leave the original message, tool transcript and any steering untouched.
+        if (request.glasses && utteranceIndex >= 0) {
+          const utterance = liveMessages[utteranceIndex]!;
+          liveMessages[utteranceIndex] = { ...utterance,
+            content: "Respond only to the current utterance. Use history to resolve references, never to resume unrelated or unfinished work. For a correction, keep the other details of the referenced question, including its date.\nCurrent utterance: " + JSON.stringify(utterance.content) };
         }
         const memoryContents = memories.map(value => value.content);
         const includedMemories = resolution ? workbenchMemories(memoryContents) : memoryContents;
