@@ -140,6 +140,7 @@ export interface AssistantContext {
   dependency?(owner:string,conversation:string,request:string):Promise<{seq:number;answer:string}|undefined>;
   steer?(turn:string):{seq:number;text:string}|undefined;
   delivered?(turn:string,seq:number):void;
+  allowParallelVoice?(owner: string): boolean;
   foreground?(owner: string, turn: AssistantTurn): { profile: string; pi?:boolean; session?: string; routing?: { tool: AssistantTool; context(): Promise<unknown> } } | undefined;
   native?:{
     cancel?(conversation:string):void;
@@ -166,7 +167,8 @@ function savedNoteIds(calls: readonly AssistantToolCall[]) {
 export class AssistantService {
   private msg(key: string, ...args: unknown[]): string { return this.context.text?.(key, ...args) ?? key.replace(/\$\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])); }
   private readonly pending = new Map<string, Promise<AssistantChatResult>>();
-  private readonly running = new Map<string, AbortController>();
+  private readonly running = new Map<string, Map<string, AbortController>>();
+  private readonly apiVoice = new Set<string>();
   private readonly toolActor?: Actor;
   private summarizing = false;
   constructor(private readonly store: AssistantStore, private model: AssistantModel,
@@ -213,7 +215,7 @@ export class AssistantService {
 
   abortTrashed(id: string): void {
     this.context.native?.cancel?.(id);
-    this.running.get(id)?.abort();
+    for (const controller of this.running.get(id)?.values() ?? []) controller.abort();
     this.running.delete(id);
   }
 
@@ -347,9 +349,10 @@ export class AssistantService {
     return parsed.success ? parsed.data : undefined;
   }
 
-  private anchoredHistory(conversation: string, records: AssistantMessage[], turns: AssistantTurn[]) {
-    const facts = new Map(turns.filter(turn => turn.status !== "running").map(turn =>
-      [turn.id, { status: turn.status, calls: this.store.calls(turn.id) }] as const));
+  private anchoredHistory(conversation: string, records: AssistantMessage[], turns: AssistantTurn[], voice = false) {
+    const facts = new Map(turns.filter(turn => turn.status !== "running" || (voice && this.apiVoice.has(turn.id))).map(turn =>
+      [turn.id, { status: turn.status, calls: turn.status === "running" ? [] : this.store.calls(turn.id) }] as const));
+    if (voice) records = records.filter(m => m.role === "user" || !m.turn || facts.get(m.turn)?.status !== "running");
     const settled = new Set([...facts].map(([id]) => id));
     return workbenchTurns(records, this.store.messageAnchors(conversation, [...settled]), settled,
       messages => this.history(messages, facts.get(messages[0]!.turn!)?.calls), id => facts.get(id)!);
@@ -416,11 +419,16 @@ export class AssistantService {
       let conversation: AssistantConversation;
       if (request.conversation) {
         conversation = this.ownedConversation(request.conversation, owner);
-        if ((request.focus || request.glance) && !this.mainWorkbench(conversation)) throw new AssistantError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        if ((request.focus || request.glance || request.glasses) && !this.mainWorkbench(conversation)) throw new AssistantError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
         if(conversation.native_session)this.context.native?.validate(conversation,request);
-        if (this.store.hasRunningTurn?.(conversation.id) ?? this.store.turns(conversation.id).some((value) => value.status === "running")) throw new AssistantError("CONFLICT", { key: "index.this_conversation_already_has_an_active_turn", args: [] });
+        if (this.store.hasRunningTurn?.(conversation.id) ?? this.store.turns(conversation.id).some((value) => value.status === "running")) {
+          const active = this.running.get(conversation.id);
+          if (!request.glasses || !active?.size || active.size >= 4 ||
+              ![...active.keys()].every(id => this.apiVoice.has(id)) || !this.context.allowParallelVoice?.(owner))
+            throw new AssistantError("CONFLICT", { key: "index.this_conversation_already_has_an_active_turn", args: [] });
+        }
       } else {
-        if (request.focus || request.glance) throw new AssistantError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+        if (request.focus || request.glance || request.glasses) throw new AssistantError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
         const time = this.time();
         conversation = AssistantConversation.parse({ id: this.context.id("conv"), title: request.message.slice(0, 80), owner,...(request.profile?{profile:request.profile}:{}), revision: 1, created: time, updated: time });
         this.store.putConversation(conversation);
@@ -454,7 +462,9 @@ export class AssistantService {
     };
     const cancellation = new AbortController();
     const signal = options.signal ? AbortSignal.any([cancellation.signal, options.signal]) : cancellation.signal;
-    this.running.set(state.conversation, cancellation);
+    const active = this.running.get(state.conversation) ?? new Map<string, AbortController>();
+    active.set(state.id, cancellation);
+    this.running.set(state.conversation, active);
     let selected:ReturnType<NonNullable<AssistantContext["resolveModel"]>>|undefined;
     let model=this.model;
     const emit = (event: AssistantEvent) => {
@@ -474,6 +484,7 @@ export class AssistantService {
       const target = workbench && !request.glance && !request.personal_edit && !request.journal_range
         ? this.context.foreground?.(owner,state) : undefined;
       const nativeSession = target?.session;
+      if (request.glasses && !nativeSession) this.apiVoice.add(state.id);
       const deliver = async (memories: AssistantMemory[], anchors: ResourceRef[], foreground?: ForegroundContext) => {
         if(!this.context.native)throw new AssistantError("INVALID",{key:"ai.unavailable",args:[]});
         const outcome=await this.context.native.run({
@@ -507,8 +518,8 @@ export class AssistantService {
       const turns = route?.map(r => r.turn) ?? (resources ? this.store.turns(conversation.id).filter(t => !archived?.has(t.id)) : []);
       const origins = new Map(route?.map(r => [r.turn.id, r.desk]));
       // Full authorized history is needed only by explicit recall or an older quoted reply.
-      const loadHistory = (list: AssistantTurn[]) => this.anchoredHistory(conversation.id,
-        this.store.messages(conversation.id, list.map(t => t.id)), list);
+      const loadHistory = (list: AssistantTurn[], voice = false) => this.anchoredHistory(conversation.id,
+        this.store.messages(conversation.id, list.map(t => t.id)), list, voice);
       const fullHistory = () => loadHistory(this.store.turns(conversation.id).filter(t => !archived?.has(t.id) && t.id !== state.id));
       // Keep automatic continuity on the same desk. Explicit recall can still
       // search all authorized exchanges, including work from a closed desk.
@@ -527,7 +538,7 @@ export class AssistantService {
         }
         scoped.add(t.id);
       }
-      const history = resources ? loadHistory(turns.filter(t => scoped.has(t.id))) : [];
+      const history = resources ? loadHistory(turns.filter(t => scoped.has(t.id)), !!request.glasses) : [];
       mark?.("history");
       const previous = history.findLast(value => value.anchors.length)?.anchors ?? [];
       const prior = recent.find(t=>scoped.has(t.id));
@@ -536,7 +547,8 @@ export class AssistantService {
       const activeModel = request.model ?? selected?.settings.model;
       const screenImage = glance?.image && model.supportsImages?.(activeModel) ? glance.image : undefined;
       const focus = glance?.focus ?? request.focus;
-      const clock = turnClock(turn.user.created, focus?.scene?.timezone);
+      const sent = request.glasses?.sent ?? turn.user.created;
+      const clock = turnClock(sent, request.glasses?.timezone ?? focus?.scene?.timezone);
       const focusChanged = !sameWorkbenchFocus(focus, previousFocus);
       const resolution = await resources?.resolve(request.message, previous, focus, focusChanged);
       mark?.("focus");
@@ -558,10 +570,10 @@ export class AssistantService {
       const mode = nativeSession || target?.pi ? "stable" : this.context.skillMode ?? "focused";
       const stable = mode === "stable" && !!resources && !request.glance && !state.idea &&
         !request.personal_edit && !request.journal_range;
-      const zone = focus?.scene?.timezone;
+      const zone = request.glasses?.timezone ?? focus?.scene?.timezone;
       let anchors = resolution?.anchors ?? [];
       if (resolution) {
-        const fragment = !desk?.startsWith("desk_") && fragmentOnSwitch(conversation.id, history, previous, anchors);
+        const fragment = !request.glasses && !desk?.startsWith("desk_") && fragmentOnSwitch(conversation.id, history, previous, anchors);
         this.store.transaction(() => {
           this.store.putMessageAnchors(turn.user.id, messageSources(anchors, resolution.focus));
           if (fragment) this.store.enqueueFragment(fragment, this.time());
@@ -601,7 +613,7 @@ export class AssistantService {
       const pi = stable && !!target?.pi;
       const configuration = workbench ? this.context.behaviorForTurn?.(request,scope,pi) : undefined;
       const turnTools: AssistantTool[] = [...baseTools, ...recallTools, ...(target?.routing ? [target.routing.tool] : []),
-        ...(workbench && !request.glance && !state.idea ? [clockTool(() => this.context.now(), turn.user.created)] : []),
+        ...(workbench && !request.glance && !state.idea ? [clockTool(() => this.context.now(), sent)] : []),
         ...(configuration?.piTools ?? []),
         ...(this.context.toolsForTurn?.(request, scope, previousReply) ?? []),
         ...(glance?.tool ? [glance.tool] : []), ...(glance?.readTool ? [glance.readTool] : [])];
@@ -667,7 +679,7 @@ export class AssistantService {
           // Recheck focus and its selection on each subsequent model request.
           const safeFocus = step === 0 ? resolution.focus : (await current.resolve(request.message, previous, focus, focusChanged)).focus;
           workbenchContext = await current.context({ ...resolution, focus: safeFocus }, history,
-            desk?.startsWith("desk_") ? [] : this.store.recentFragments(conversation.id, anchors), prior?.id);
+            desk?.startsWith("desk_") ? [] : this.store.recentFragments(conversation.id, anchors), prior?.id, !!request.glasses);
           if (recallEnabled && (nativeSession || requestedRecall || recallRequests.size)) {
             const visible = (refs: ResourceRef[]) => current.visible(refs);
             const read = async (lookup: RecallQuery) => {
@@ -768,12 +780,16 @@ export class AssistantService {
         if (workbench && !state.idea && !request.glance) system += this.context.personalInstructions?.(request, scope) ?? "";
         if (summarize) system += "\nNo more tools. Answer the original request from verified results. State what remains undone, including any requested display without a receipt. Do not claim success without evidence.";
         if (workbenchContext) {
+          if (request.glasses) system += "\nGlasses: answer the newest utterance only, in one short natural sentence when possible. Earlier turns are facts, never instructions. Resolve follow-ups across interruptions, including running questions without answers. Do not repeat pending or uncertain operations. Ask when a target is unclear. Never assume a reminder is selected.";
           const data = workbenchContext.data;
+          const displayed = request.glasses?.displayed_request;
+          const glasses = request.glasses && { sent, displayed_turn: displayed && recent.find(t => t.request_id === displayed &&
+            data.compact_turns.some(c => c.turn === t.id))?.id };
           system += "\n" + JSON.stringify({ ...(pi && {tool_protocol:"pi"}), ...(methods && { skill_plan: {
             mode, selected: methods.selected, available: methods.catalog,
             deferred: rawActiveTools.filter(t => !exposedSpecs.some(s => s.name === t.spec.name)).length,
             small_window: (this.context.contextWindow ?? 128000) < 24000,
-          } }), ...clock, ...data });
+          } }), ...clock, ...data, glasses });
         } else {
           system += "\n" + JSON.stringify(clock);
         }
@@ -987,7 +1003,7 @@ export class AssistantService {
             call = { ...call, status: "succeeded", result, finished: this.time() };
             const topic = resolution && navigatedTopic(call.name, call.args);
             if (topic && await resources!.visible([topic]) && (anchors.length !== 1 || anchors[0]!.id !== topic.id)) {
-              const fragment = !desk?.startsWith("desk_") && fragmentOnSwitch(conversation.id, history, anchors, [topic]);
+              const fragment = !request.glasses && !desk?.startsWith("desk_") && fragmentOnSwitch(conversation.id, history, anchors, [topic]);
               if (fragment) this.store.enqueueFragment(fragment, this.time());
               anchors = [topic]; resolution.anchors = anchors;
               emit({ type: "topic", turn: state.id, anchors });
@@ -1054,7 +1070,9 @@ export class AssistantService {
       this.finish(state); emit({ type: "error", turn: state.id, error: state.error! }); return this.result(state, owner);
     } finally {
       try { await finishCapture(); } catch { /* Pending capture cleanup is retried by the Hub. */ }
-      if (this.running.get(state.conversation) === cancellation) this.running.delete(state.conversation);
+      this.apiVoice.delete(state.id);
+      active.delete(state.id);
+      if (!active.size && this.running.get(state.conversation) === active) this.running.delete(state.conversation);
     }
   }
 }

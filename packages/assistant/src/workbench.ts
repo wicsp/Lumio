@@ -381,7 +381,7 @@ export class WorkbenchResources {
     return { anchors: clarify ? [] : anchors, focus: safeFocus, clarify };
   }
 
-  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string) {
+  async context(resolution: Resolution, history: readonly HistoricalTurn[], fragments: readonly AssistantFragment[], precedingTurn?: string, voice = false) {
     const anchors = [];
     const related = [];
     const contentLimit = Math.min(budgets.anchorContentBytes, Math.floor(budgets.anchorBytes / Math.max(1, resolution.anchors.length)) - 900);
@@ -416,7 +416,7 @@ export class WorkbenchResources {
     const summaries = takeWithin(summarized, budgets.summaryBytes);
     const byRecency = history.map((turn, index) => ({ turn, index })).reverse();
     const recent = [...byRecency.filter(({turn}) => turn.status === "unknown").slice(0,1),
-      ...byRecency.slice(0, budgets.recentTurns)];
+      ...byRecency.slice(0, voice ? 10 : budgets.recentTurns)];
     const matching = active.size === 0 ? [] : byRecency.filter(({ turn, index }) => matches(discussedRefs(turn)) &&
       !summaries.some(summary => summary.start <= index && index <= summary.end)).slice(0, budgets.anchorTurns);
     const eligible = [];
@@ -426,7 +426,7 @@ export class WorkbenchResources {
     }
     // Restore older evidence only when returning to an anchor outside the recent window.
     const restore = new Set(matching.filter(({ index }) => index < history.length - budgets.recentTurns).map(({ index }) => index));
-    const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn, restore);
+    const included = boundedHistory(eligible, budgets.historyBytes, precedingTurn, restore, voice);
     const precedingAvailable = precedingTurn !== undefined && eligible.some(entry => entry.records[0]!.turn === precedingTurn);
     const notices = active.size
       ? await this.adapter.pendingNotices?.(this.scope.owner, this.actor, this.signal, this.scope) ?? [] : [];

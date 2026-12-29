@@ -10,7 +10,7 @@ import { readDeskBrief, briefInputsFor, briefFingerprint, buildHeuristicBrief, g
 import { routeInboxIntent } from "./inbox-intent.ts";
 import { text as msg } from "./messages.ts";
 import { Id, KnowledgeBodyCommand, KnowledgeAiNoteCommand, KnowledgeAiNoteResult, ResourceSummary, KnowledgeGraph, KnowledgeGraphArgs, AgentInfo, AgentTokenRequest, AgentRevokeRequest, AssistantChatRequest, WorkCommandRequest, ExecutionRoutineCommandRequest, RequestId, AssistantToolCall, capability, ExecutionRoutine, PlanTemplate, WorkCommandResult, AssistantEvent, KnowledgeDeleteRequest, AssistantConversationDeleteRequest, TrashListArgs, TrashPurgeRequest, TrashRestoreRequest } from "@lumio/schema";
-import { AssistantChatStopRequest, AssistantTurn, AssistantMessagePage, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
+import { AssistantChatResult, AssistantChatStopRequest, AssistantTurn, AssistantMessagePage, AssistantMainEnsure, AssistantMessagePageQuery, PersonalChatRequest, PersonalChatResult } from "@lumio/schema";
 import { newId } from "@lumio/foundation";
 import { randomBytes } from "node:crypto";
 import { AssistantError } from "@lumio/assistant";
@@ -155,6 +155,7 @@ export const V2_ROUTES = [
   { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/typst$/, path:"/v2/assistant/typst" },
   { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/discussion$/, path:"/v2/assistant/discussion" },
   { operation: "assistant.main", method:"POST", pattern:/^\/v2\/assistant\/inputs$/, path:"/v2/assistant/inputs" },
+  { operation: "assistant.main", method: "POST", pattern: /^\/v2\/assistant\/chat\/receipt$/, path: "/v2/assistant/chat/receipt" },
   { operation: "assistant.stop", method: "POST", pattern: /^\/v2\/assistant\/readings\/subscription$/, path: "/v2/assistant/readings/subscription" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings$/, path: "/v2/assistant/readings" },
   { operation: "assistant.read", method: "GET", pattern: /^\/v2\/assistant\/readings\/(job_[0-9A-HJKMNP-TV-Z]{26})$/, path: "/v2/assistant/readings/<job>" },
@@ -747,8 +748,20 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     if (route.operation === "assistant.read") return Response.json(id ? modules.assistant.detail(id, identity.actor.id) : modules.assistant.conversations(identity.actor.id));
     if (route.operation === "assistant.main") {
       if (identity.actor.role !== "human") throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
-      if (!AssistantMainEnsure.safeParse(await json(request)).success)
+      const lookup = AssistantMainEnsure.safeParse(await json(request));
+      if (!lookup.success)
         throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
+      if (route.path === "/v2/assistant/chat/receipt") {
+        const owner = identity.actor.id;
+        const receipt = modules.assistantStore.receipt(owner, lookup.data.request_id);
+        const turn = receipt && modules.assistantStore.turn(receipt.turn);
+        if (!receipt || !turn || !modules.assistantMain.isMain(owner, turn.conversation) ||
+            !AssistantChatRequest.safeParse(JSON.parse(receipt.input)).data?.glasses)
+          throw new HubError("NOT_FOUND", { key: "index.conversation_not_found", args: [] });
+        const conversation = modules.assistant.ownedConversation(turn.conversation, owner);
+        const messages = modules.assistantStore.messages(turn.conversation, [turn.id]);
+        return Response.json(AssistantChatResult.parse({ conversation, turn, messages }), { headers: { "Cache-Control": "no-store" } });
+      }
       const main = store.db.transaction(() => {
         const main = ensureMain();
         store.audit(identity, route.operation, decision.result, undefined, "applied");
@@ -774,7 +787,12 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
     const parsed = AssistantChatRequest.safeParse(await json(request));
     if (!parsed.success) throw new HubError("INVALID", { key: "v2.invalid_assistant_request_parameters", args: [] });
     const owner = identity.actor.id;
-    const conversation = parsed.data.conversation && modules.assistant.detail(parsed.data.conversation, owner).conversation;
+    if (parsed.data.glasses) {
+      if (identity.actor.role !== "human" || decide(identity.actor, { operation: "assistant.main" }).result !== "allow")
+        throw new HubError("FORBIDDEN", { key: "server.request_not_authorized", args: [] });
+      parsed.data.conversation ??= ensureMain().conversation;
+    }
+    const conversation = parsed.data.conversation && modules.assistant.ownedConversation(parsed.data.conversation, owner);
     const native = conversation ? conversation.native_session : undefined;
     const main = !!conversation && !native && modules.assistantMain.isMain(owner, conversation.id);
     if ((parsed.data.reply_to || parsed.data.keep_running || parsed.data.focus || parsed.data.glance || parsed.data.journal_range || parsed.data.personal_edit) && !main)
