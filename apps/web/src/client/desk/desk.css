@@ -1065,6 +1065,39 @@
 .pd-pane.reference.kind-job::after { background: var(--pd-sage) !important; }
 
 /* ── Paper Body, Sticky Sheet Header & Centered Editorial Reading Measure ── */
+.pd-job-title {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--pd-ink);
+}
+.pd-job-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 14px;
+  color: var(--pd-ink-3);
+  overflow-wrap: anywhere;
+}
+.kind-job .pd-sheet-bar,
+.kind-job .pd-sheet-actions {
+  flex-wrap: wrap;
+}
+.kind-job .pd-sheet-actions {
+  max-width: 100%;
+}
+.kind-job .pd-sheet-meta {
+  flex: 1 1 88px;
+}
+.kind-job .pd-sheet-title {
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
 .pd-pane-content {
   flex: 1;
   min-width: 0;
