@@ -32,6 +32,18 @@ export interface ComposerTargetOption {
   related?: PaperRef;
 }
 
+function fitDraft(field: HTMLTextAreaElement) {
+  if (!CSS.supports("field-sizing", "content")) {
+    field.style.height = "auto";
+    if (field.value) field.style.height = field.scrollHeight + "px";
+  }
+  // A shrinking visual viewport can hide the last line without a keystroke.
+  // Leave middle edits and ranges to the browser's native caret scrolling.
+  if (field === document.activeElement && field.selectionStart === field.value.length) {
+    field.scrollTop = field.scrollHeight;
+  }
+}
+
 export function WhisperBar({
   session,
   focus,
@@ -271,6 +283,17 @@ export function WhisperBar({
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [chatOpen, connected]);
+
+  const editor = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (editor.current) fitDraft(editor.current);
+  }, [input]);
+  useLayoutEffect(() => {
+    const field = editor.current!;
+    const observer = new ResizeObserver(() => fitDraft(field));
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, []);
 
   const wrap = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -973,8 +996,16 @@ export function WhisperBar({
             </div>
           );
         })()}
-        <input
+        <textarea
+          ref={editor}
+          rows={1}
           value={input}
+          onKeyDown={e => {
+            // Leave line breaks and IME candidate selection to the native editor.
+            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            if (!e.repeat) e.currentTarget.form?.requestSubmit();
+          }}
           onChange={e => {
             const text = e.target.value;
             if (!text) setPin(undefined);
