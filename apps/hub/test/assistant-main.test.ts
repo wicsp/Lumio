@@ -725,3 +725,26 @@ test("glasses bound batched recalls and clarify on a malformed final reply witho
     ]);
   } finally { await f.close(); }
 });
+
+test("glasses check proposed delegation against only the current speech before dispatch", async () => {
+  for (const verdict of ["UNCLEAR", "DIRECT", ""]) {
+    const inputs: AssistantModelRequest[] = [];
+    const f = await fixture({ async complete(input) {
+      inputs.push(input);
+      if (inputs.length === 1) return { content: "", tool_calls: [{ id: "job", name: "work__delegate",
+        args: { title: "Inspect the browser", brief: "unrelated history", to: "codex@test" } }] };
+      return inputs.length === 2 ? { content: verdict, tool_calls: [] } : reply;
+    } });
+    try {
+      const message = verdict === "DIRECT" ? "Inspect the browser" : "It froze";
+      const result = AssistantChatResult.parse(await (await f.chat({ message, keep_running: true,
+        glasses: { sent: "2026-12-29T11:00:00Z", timezone: "Asia/Shanghai" } })).json());
+      expect(result.turn.status).toBe("done");
+      expect(inputs[1]!.tools).toEqual([]);
+      expect(inputs[1]!.messages).toHaveLength(2);
+      expect(JSON.parse(inputs[1]!.messages[1]!.content)).toEqual({utterance: message, proposed_title: "Inspect the browser"});
+      expect(f.hub.modules.assistantStore.calls(result.turn.id)).toHaveLength(verdict === "DIRECT" ? 1 : 0);
+      if (verdict !== "DIRECT") expect(result.messages.at(-1)!.content).toContain("didn’t start");
+    } finally { await f.close(); }
+  }
+});
