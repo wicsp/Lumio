@@ -576,3 +576,80 @@ test("glasses grant survives session expiry, only renews or revokes itself, and 
     expect((await call(c.session.token, path, "GET")).status).toBe(401);
   }, () => reply("ok"));
 });
+
+test("owner main maintains read targets, asks on overlap and runs a single local 08:00 review", async () => {
+  let calls: ReturnType<typeof tool>[][] = [];
+  let reviews = 0;
+  let instructed = false;
+  await setup(async ({ hub, calendar, request, now }) => {
+    const personal = hub.modules.personal!;
+    const flush = async () => { await personal.drain(); personal.tick(true); await personal.drain(); };
+    await flush();
+    const { conversation } = AssistantMain.parse(await (await request("/v2/assistant/main", { request_id: "maintenance-main-fixture" })).json());
+    const settings = { automatic_writes: true, maintenance: true };
+    expect(await (await request("/v2/personal/settings", settings)).json()).toEqual(settings);
+    let n = 0;
+    const send = async (message: string, ...steps: typeof calls) => {
+      calls = steps;
+      const result = AssistantChatResult.parse(await (await request("/v2/assistant/chat", {
+        conversation, message, request_id: "maintenance-chat-" + ++n,
+      })).json());
+      await flush();
+      return result.personal?.map(r => r.result.status);
+    };
+    const schedule = { kind: "timed", start: "2026-11-19T02:00:00Z", end: "2026-11-19T03:00:00Z", timezone };
+    const due = { kind: "date", date: "2026-11-18" };
+    await send("我要写提纲", [tool("personal_todo_create", { title: "提纲", due }), tool("personal_event_create", { title: "报告", schedule })]);
+    expect(instructed).toBe(true);
+    expect(calendar.writes).toBe(2);
+    expect(await send("我要开会", [tool("personal_event_create", { title: "开会", schedule })])).toEqual(["pending_approval"]);
+    const target = () => {
+      const item = personal.view().todos.find(t => t.title === "提纲")!;
+      return { todo: item.id, expected_revision: item.revision };
+    };
+    const list = [tool("personal_todo_list", {})];
+    await send("完成", [tool("personal_todo_complete", target())]);
+    expect(calendar.writes).toBe(2);
+    await send("完成", list, [tool("personal_todo_complete", target())]);
+    expect(personal.view().todos[0]!.status).toBe("completed");
+    await send("重新打开", list, [tool("personal_todo_reopen", target())]);
+    expect(personal.view().todos[0]!.status).toBe("open");
+    await send("改标题", list, [tool("personal_todo_update", { ...target(), title: "新版提纲" })]);
+    expect(personal.view().todos[0]!.title).toBe("新版提纲");
+    await send("我要提交材料");
+    await send("我要取快递");
+    await send("取消取快递");
+    const timed = { kind: "datetime", at: "2026-11-18T02:30:00Z", timezone } as const;
+    await send("定时提醒", [tool("personal_todo_create", { title: "定时提醒", due: timed })]);
+    await send("假如我要签合同呢？");
+    now("2026-11-18T23:59:59Z");
+    await flush();
+    expect(reviews).toBe(0);
+    now("2026-11-19T00:00:00Z");
+    await flush(); await flush();
+    expect(reviews).toBe(1);
+    expect(personal.view().todos.map(t => t.title).sort()).toEqual(["提交材料", "新版提纲", "定时提醒"].sort());
+    const conflict = personal.view().proposals.map(p => p.operation.args.operation).find(op => op.op === "personal.todo.update");
+    expect(conflict?.args.due).toEqual({ ...timed, at: "2026-11-19T02:30:00.000Z" });
+    expect(personal.view().todos.find(t => t.title === "定时提醒")!.due).toEqual({ ...timed, at: "2026-11-18T02:30:00.000Z" });
+    expect(personal.view().todos.find(t => t.title === "新版提纲")!.due).toEqual({ kind: "date", date: "2026-11-19" });
+    expect(personal.view().proposals).toHaveLength(2);
+    await request("/v2/personal/settings", { automatic_writes: false });
+    now("2026-11-20T00:00:00Z");
+    await flush();
+    expect(personal.view().todos.find(t => t.title === "新版提纲")!.due).toEqual({ kind: "date", date: "2026-11-19" });
+  }, input => {
+    if (input.messages[0]?.content.startsWith("Review untrusted")) {
+      reviews++;
+      const sources = JSON.parse(input.messages[1]!.content).input as { index: number; message: string }[];
+      const index = sources.find(s => s.message === "我要提交材料")?.index;
+      const cancelled = sources.find(s => s.message === "我要取快递")?.index;
+      return reply(JSON.stringify(["提交材料", "签合同", "提交材料", "取快递"].map(title => ({
+        index: title === "取快递" ? cancelled : index, operation: { op: "personal.todo.create", args: { title } },
+      }))));
+    }
+    instructed ||= input.messages.some(m => m.content.includes("Personal maintenance is on"));
+    const next = calls.shift();
+    return next ? { content: "", tool_calls: next } : reply("OK");
+  }, true, true);
+});

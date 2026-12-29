@@ -296,7 +296,15 @@ export class BusinessModules {
       const personal = config.personal;
       this.personal = new Personal(store.db, personal,
         () => !!(options.assistantModel || this.ai.defaultAssistantProfile(personal.owner) || config.assistantModel),
-        id => !!this.workStore.task(id), now, this.signal);
+        id => !!this.workStore.task(id), now, this.signal, {
+          main: () => this.assistantMain.mainConversation(personal.owner),
+          archived: () => this.deskStore.archivedTurns(personal.owner),
+          model: () => {
+            if (options.assistantModel) return options.assistantModel;
+            const profile = this.ai.defaultAssistantProfile(personal.owner);
+            return profile ? this.ai.model(personal.owner, profile).model : configuredModel(config.assistantModel);
+          },
+        });
     }
     this.decisionGate = new DecisionGate(this.ai.decisionGate, {
       signal: this.signal,
@@ -396,6 +404,8 @@ export class BusinessModules {
         : process.env.LUMIO_ASSISTANT_SKILLS === "examples" ? "examples"
         : process.env.LUMIO_ASSISTANT_SKILLS === "focused" ? "focused" : "stable",
       workbench: new AssistantWorkbenchAnchors(this, store, this.assistantMain, this.notices),
+      personalInstructions: (input, scope) => this.assistantMain.isMain(scope.owner, scope.conversation)
+        ? this.personal?.instructions(scope.owner, input) : undefined,
       toolsForTurn: (input, scope, previousReply) =>
         this.assistantMain.isMain(scope.owner, scope.conversation) ? [this.delivery.tool(scope.owner,scope.conversation), ...this.readings.tools(input, scope), ...topicTools(this,store,options.authorize??authorize,now,input,scope), ...writingTools(config,store,this,options.authorize??authorize,now,input,scope,previousReply),...(this.personal?.tools(input, scope) ?? [])] : [],
       archivedTurns: owner => this.deskStore.archivedTurns(owner),

@@ -1081,6 +1081,40 @@ export function DeskOverview({
   );
 }
 
+function PersonalMaintenance({ hub }: Pick<Session, "hub">) {
+  const [mode, setMode] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void hub.personalSettings?.().then(settings => {
+      if (active && settings) setMode(settings.maintenance ? "daily" : settings.automatic_writes ? "basic" : "ask");
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [hub]);
+  if (!hub.setPersonalSettings || (!mode && !error)) return null;
+  const change = async (next: string) => {
+    setError(false);
+    setSaving(true);
+    try {
+      const settings = await hub.setPersonalSettings!({ automatic_writes: next !== "ask", maintenance: next === "daily" });
+      setMode(settings.maintenance ? "daily" : settings.automatic_writes ? "basic" : "ask");
+    } catch { setError(true); }
+    finally { setSaving(false); }
+  };
+  return (
+    <label className="block space-y-2 text-sm text-[var(--pd-ink-2)]">
+      <span className="block">{t("Personal calendar and to-dos")}</span>
+      {mode && <select className="pd-select w-full" value={mode} disabled={saving} onChange={e => void change(e.target.value)}>
+        <option value="ask">{t("Ask before writing")}</option>
+        <option value="basic">{t("Auto-create and edit selected items")}</option>
+        <option value="daily">{t("Auto · 08:00 review · Ask on conflicts")}</option>
+      </select>}
+      {error && <span role="alert">{t("Unable to update personal settings.")}</span>}
+    </label>
+  );
+}
+
 export function DeskQuickSettings({
   session,
   open,
@@ -1155,6 +1189,7 @@ export function DeskQuickSettings({
             </div>
           </div>
 
+          <PersonalMaintenance hub={session.hub} />
           {/* Language */}
           <div className="flex items-center justify-between gap-3">
             <span className="text-[12.5px] font-medium text-[var(--pd-ink-2)]">{t("Language")}</span>
