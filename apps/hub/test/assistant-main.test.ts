@@ -596,6 +596,8 @@ test("glasses: independent questions see pending speech as facts, recover by exa
     const users = messages.filter(m => m.role === "user");
     expect(users).toHaveLength(1);
     expect(users[0]!.content).toContain("Respond only to the current utterance");
+    expect(users[0]!.content).toContain("Earlier unanswered utterances");
+    expect(users[0]!.content).toContain("深圳天气");
     expect(users[0]!.content.endsWith(JSON.stringify("明天呢"))).toBe(true);
     expect(next.messages[0]!.content).toBe("明天呢");
     expect(JSON.stringify(messages)).toContain("深圳天气");
@@ -606,6 +608,8 @@ test("glasses: independent questions see pending speech as facts, recover by exa
     expect(AssistantChatResult.parse(await (await lookup()).json()).turn).toEqual(result.turn);
     expect((await f.chat(first)).status).toBe(200);
     expect(calls.length).toBe(3);
+    expect((await f.chat({ glasses, keep_running: true, message: "你好" })).status).toBe(200);
+    expect(calls[3]!.messages.at(-1)!.content).not.toContain("Earlier unanswered utterances");
   } finally { held.resolve(); await f.close(); }
 });
 

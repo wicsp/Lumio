@@ -761,8 +761,16 @@ export class AssistantService {
         // Leave the original message, tool transcript and any steering untouched.
         if (request.glasses && utteranceIndex >= 0) {
           const utterance = liveMessages[utteranceIndex]!;
+          // A completed reply can be older than the user's last correction. Surface only
+          // already authorized, bounded excerpts. No guess about which task they belong to.
+          const pending = workbenchContext?.data.compact_turns.filter(t => t.status === "running")
+            .map(t => t.user).slice(-3) ?? [];
+          const continuity = pending.length
+            ? "Earlier unanswered utterances in order (context only): " + JSON.stringify(pending) +
+              "\nFor a follow-up, apply relevant changes cumulatively in user order, including unanswered ones. The last completed answer may be out of date.\n"
+            : "";
           liveMessages[utteranceIndex] = { ...utterance,
-            content: "Respond only to the current utterance. Use history to resolve references, never to resume unrelated or unfinished work. For a correction, keep the other details of the referenced question, including its date.\nCurrent utterance: " + JSON.stringify(utterance.content) };
+            content: continuity + "Respond only to the current utterance. Use history to resolve references, never to resume unrelated or unfinished work. For a correction, keep the other details of the referenced question, including its date.\nCurrent utterance: " + JSON.stringify(utterance.content) };
         }
         const memoryContents = memories.map(value => value.content);
         const includedMemories = resolution ? workbenchMemories(memoryContents) : memoryContents;
