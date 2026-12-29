@@ -34,6 +34,8 @@ export class MainChatRecovery {
   private pending?: string;
   private stream?: AbortController;
   private last?: string;
+  private localResult?: string;
+  private checking = false;
   private misses = 0;
 
   constructor(private client: Reader,
@@ -60,7 +62,6 @@ export class MainChatRecovery {
   begin(request: string, stream: AbortController) {
     this.invalidate();
     this.stream = stream;
-    this.last = undefined;
     this.remember(request);
   }
 
@@ -68,11 +69,35 @@ export class MainChatRecovery {
     if (this.closed || this.stream !== stream) return;
     this.invalidate();
     this.stream = undefined;
-    if (terminal) this.remember();
+    if (terminal) {
+      // The local stream already rendered tool cards that history cannot reconstruct.
+      this.localResult = this.pending;
+      this.remember();
+    }
     else {
       if (this.pending) this.state?.("checking", this.pending);
       this.resume();
     }
+  }
+
+  /** Visible idle chat only. Inspect one row before loading a changed page.
+   * A local stream, recovery or a newer foreground read always takes priority. */
+  async checkLatest(visible: () => boolean) {
+    const idle = () => !this.closed && !this.pending && !this.stream &&
+      globalThis.document?.visibilityState !== "hidden" && visible();
+    if (this.checking || !idle()) return;
+    const generation = this.generation;
+    this.checking = true;
+    try {
+      const { latest_turn: turn } = await this.client.conversationMessages(this.conversation,
+        { limit: 1, include_latest_turn: true });
+      if (!turn || turn.conversation !== this.conversation || generation !== this.generation || !idle() ||
+        turn.request_id === this.localResult || turn.id + ":" + turn.status === this.last) return;
+      const page = await this.client.conversationMessages(this.conversation, { include_latest_turn: true });
+      if (generation !== this.generation || !idle() || page.latest_turn?.conversation !== this.conversation) return;
+      this.accept(page);
+    } catch { /* Keep the visible thread intact. The next foreground tick retries reads only. */ }
+    finally { this.checking = false; }
   }
 
   async stop() {

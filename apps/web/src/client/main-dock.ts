@@ -156,6 +156,11 @@ export class MainDock {
 
   get busy(): boolean { return !!this.controller || this.recovering; }
 
+  checkLatest(): void {
+    void this.recovery?.checkLatest(() => !this.disposed && !this.element.hidden && !this.busy &&
+      this.scroller.scrollHeight - this.scroller.clientHeight - this.scroller.scrollTop < 160);
+  }
+
   setOpen(open: boolean, remember = true): void {
     this.element.hidden = !open;
     this.launcher.hidden = open;

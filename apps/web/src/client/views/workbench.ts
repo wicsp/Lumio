@@ -124,6 +124,7 @@ export class WorkbenchView {
     if (document.visibilityState !== "visible") return;
     if (!force && Date.now() - this.lastRefresh < 2000) return;
     this.lastRefresh = Date.now();
+    this.dock.checkLatest();
     void this.refreshCounts();
     if (document.querySelector("dialog[open]")) this.refreshAfterDialog = true;
     else this.current?.pane.liveRefresh?.();

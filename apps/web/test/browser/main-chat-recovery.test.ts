@@ -174,3 +174,86 @@ test("an interrupted foreground can continue without certifying previous effects
   expect(replyFailure("native.write_uncertain",true,true).text).toContain("继续聊天");
   expect(replyFailure("native.unknown",true,true).review).toBe(true);
 });
+
+test("an idle foreground chat picks up another device's turn once and follows it to completion", async () => {
+  useDrafts(new DraftStore("foreground-remote"));
+  let page: AssistantMessagePage = { latest_turn: turn, messages: [] };
+  const shown: string[] = [], limits: (number | undefined)[] = [];
+  const recovery = new MainChatRecovery({
+    async conversationMessages(id, query) {
+      expect(id).toBe(conversation);
+      expect(query?.include_latest_turn).toBe(true);
+      limits.push(query?.limit);
+      return page;
+    },
+    async stopAssistantChat() { throw new Error("unexpected write"); },
+  }, conversation, saved => shown.push(saved.latest_turn!.status), error => { throw error; });
+  try {
+    await recovery.checkLatest(() => false);
+    expect(limits).toEqual([]);
+    await recovery.checkLatest(() => true);
+    expect(shown).toEqual(["running"]);
+    expect(recovery.requestId).toBe(request_id);
+    await recovery.checkLatest(() => true);
+    expect(limits).toEqual([1, undefined]);
+    page = done;
+    recovery.resume();
+    await Bun.sleep(0);
+    expect(shown).toEqual(["running", "done"]);
+    expect(recovery.requestId).toBeUndefined();
+    await recovery.checkLatest(() => true);
+    expect(limits).toEqual([1, undefined, undefined, 1]);
+    expect(shown).toEqual(["running", "done"]);
+  } finally { recovery.close(); useDrafts(); }
+});
+
+test("foreground checks preserve stream cards, coalesce reads and drop late responses", async () => {
+  const probe = Promise.withResolvers<AssistantMessagePage>();
+  const displayed: AssistantMessagePage[] = [];
+  let reads = 0;
+  const recovery = new MainChatRecovery({
+    async conversationMessages() { return ++reads === 1 ? probe.promise : done; },
+    async stopAssistantChat() { throw new Error("unexpected write"); },
+  }, conversation, page => displayed.push(page), error => { throw error; });
+  try {
+    const checking = recovery.checkLatest(() => true);
+    await recovery.checkLatest(() => true);
+    const stream = new AbortController();
+    recovery.begin(request_id, stream);
+    probe.resolve(done);
+    await checking;
+    await recovery.checkLatest(() => true);
+    expect(reads).toBe(1);
+    expect(stream.signal.aborted).toBe(false);
+    recovery.finish(stream, true);
+    await recovery.checkLatest(() => true);
+    expect(reads).toBe(2);
+    expect(displayed).toEqual([]);
+    recovery.close();
+    await recovery.checkLatest(() => true);
+    expect(reads).toBe(2);
+  } finally { recovery.close(); }
+});
+
+test("a remote answer completed between ticks refreshes once, only while still visible", async () => {
+  const displayed: AssistantMessagePage[] = [];
+  let reads = 0, visible = true;
+  const recovery = new MainChatRecovery({
+    async conversationMessages() {
+      if (++reads === 1) throw new Error("offline");
+      if (reads === 3) visible = false;
+      return done;
+    },
+    async stopAssistantChat() { throw new Error("unexpected write"); },
+  }, conversation, page => displayed.push(page), error => { throw error; });
+  try {
+    await recovery.checkLatest(() => visible);
+    await recovery.checkLatest(() => visible);
+    expect(displayed).toEqual([]);
+    visible = true;
+    await recovery.checkLatest(() => visible);
+    await recovery.checkLatest(() => visible);
+    expect(displayed).toEqual([done]);
+    expect(reads).toBe(6);
+  } finally { recovery.close(); }
+});
