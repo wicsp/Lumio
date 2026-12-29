@@ -1,4 +1,6 @@
 // Run via ../serve-discussion-layout.ts. Each same-origin frame is a real CSS viewport.
+import { PersonalProposal, PersonalProposalDecision, PersonalView } from "@lumio/schema";
+import { deskApprovalFixtures } from "./desk-approval-fixtures.ts";
 import { createSession } from "../../src/client/api.ts";
 import { mountWorkbench } from "../../src/client/desk/frontend.tsx";
 import { DraftStore, useDrafts } from "../../src/client/drafts.ts";
@@ -43,6 +45,18 @@ function mount(topic: boolean) {
   const utterance = { id: job, job, request_id: report.request_id, created: report.finished, content: "Lumio **已核实**。" };
   const empty = async () => [];
   session.hub.attention = empty;
+  const proposals = spread ? deskApprovalFixtures() : [];
+  if (spread) session.hub.personalView = async () => PersonalView.parse({
+    timezone: "Asia/Singapore", model_ready: true, sync_ok: true, events: [], todos: [], journal: [], proposals,
+  });
+  if (spread) session.hub.personalDecide = async input => {
+    const { proposal, decision } = PersonalProposalDecision.parse(input);
+    const item = proposals.find(p => p.id === proposal && p.status === "pending");
+    if (!item) throw Error("Duplicate or unknown decision");
+    item.status = decision === "approve" ? "approved" : "rejected";
+    app.dataset.decisions = proposals.map(p => p.status).join(",");
+    return PersonalProposal.parse(item);
+  };
   Object.assign(session.client, {
     executionOverview: async () => ({ standalone_attention: { total: 0 } }), jobAttention: empty,
     supportsTopics: () => true, supportsSharedInput: () => true,
@@ -136,6 +150,9 @@ async function verify() {
     reachable(selector + " bdi");
   }
   async function verifyOpen(width: number, preferred: number) {
+    // The toolbar animates its inset when the discussion opens or resizes.
+    await frame();
+    await Promise.all(get(".pd-top-center").getAnimations().map(animation => animation.finished));
     await settle();
     checkDesk(get(".pd-topbar .pd-current-desk bdi").textContent!);
     const rail = box(".pd-discussion");
@@ -298,6 +315,19 @@ async function verify() {
   await settle();
   const tray = get('aside[aria-label="桌角托盘"]');
   const tabs = tray.querySelectorAll<HTMLButtonElement>(".pd-seg-btn");
+  const count = () => doc.querySelector('[aria-label="桌角"] .pd-hud-count')?.textContent;
+  assert(!doc.getElementById("app")!.dataset.decisions && count() === "2", "missing personal approvals");
+  assert(tray.innerText.includes("Design review") && tray.innerText.includes("Send meeting agenda"), "missing titles");
+  get("aside article summary").click();
+  await settle();
+  assert(tray.innerText.includes("personal.event.create"), "missing proposed operation");
+  for (const [action, remaining] of [["primary", "1"], ["danger", undefined]] as const) {
+    get("aside article .pd-btn-" + action).click();
+    await settle();
+    assert(count() === remaining, "stale personal approval count");
+  }
+  assert(doc.getElementById("app")!.dataset.decisions === "approved,rejected" &&
+    !tray.querySelector("article") && tray.innerText.includes("暂无待处理事项"), "stale approval actions");
   tabs[1]!.click();
   await settle();
   get('[title="最近接收"]').click();

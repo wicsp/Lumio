@@ -1,3 +1,4 @@
+import { usePersonalApprovals } from "./personal-approvals.tsx";
 import { prefersReducedMotion, useDeskGlide } from "./desk-glide.ts";
 import { useInputHistory } from "./input-progress.tsx";
 import { refreshTargets, useResource } from "./resources.ts";
@@ -201,6 +202,7 @@ export function PaperDeskApp({
   const [liveChat, setLiveChat] = useState<LiveAnswer>();
   const [chatVersion, setChatVersion] = useState(0);
   const receipts = useInputHistory(session, chatVersion, liveChat?.input.request_id, trayOpen);
+  const personal = usePersonalApprovals(session.hub, revision, trayOpen, receipts.refresh);
   const workVersion = JSON.stringify([chatVersion, jobs.filter(j => j.spec.source?.task).map(j => [j.spec.id, j.status])]);
   const research = useResearch(session, conversationId, workVersion, liveChat?.input.request_id, arrived);
   const seenKey = "discussion.work." + conversationId;
@@ -1293,7 +1295,8 @@ export function PaperDeskApp({
     ),
   ];
   const notices = pendingNotices((snapshot && settled(snapshot.notices)) || []);
-  const cornerCount = (snapshot ? needsYouCount(snapshot) : 0) + notices.length;
+  const cornerCount = (snapshot ? needsYouCount(snapshot) : 0) + notices.length + personal.pending.length;
+  const needsDecision = decisions.length + personal.pending.length > 0;
   const globalRunningCount = useMemo(
     () => jobs.filter(j => j.status === "running" || j.status === "queued").length,
     [jobs],
@@ -1798,11 +1801,11 @@ export function PaperDeskApp({
               {(cornerCount > 0 || globalRunningCount > 0 || receipts.issues.length > 0) && (
                 <span
                   className={`absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full ${
-                    globalRunningCount > 0 && decisions.length === 0 ? "animate-pulse" : ""
+                    globalRunningCount > 0 && !needsDecision ? "animate-pulse" : ""
                   }`}
                   style={{
                     background:
-                      decisions.length > 0
+                      needsDecision
                         ? "var(--pd-crimson)"
                         : globalRunningCount > 0
                           ? "var(--pd-sage)"
@@ -1813,7 +1816,7 @@ export function PaperDeskApp({
             </span>
             <span className="pd-hud-label-sm" aria-live="polite">{receipts.saved ? t("Saved") : "桌角"}</span>
             {cornerCount > 0 ? (
-              <span className={`pd-hud-count pd-hud-detail ${decisions.length > 0 ? "is-crimson" : ""}`}>
+              <span className={`pd-hud-count pd-hud-detail ${needsDecision ? "is-crimson" : ""}`}>
                 {cornerCount}
               </span>
             ) : globalRunningCount > 0 ? (
@@ -1995,6 +1998,7 @@ export function PaperDeskApp({
       />
 
       <CornerTrayPopover
+        personal={personal}
         receipts={receipts}
         onChat={() => {
           setOpenAt(undefined);
