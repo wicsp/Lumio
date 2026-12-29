@@ -264,6 +264,14 @@ export function WhisperBar({
     };
   }, [client, ensureMain]);
 
+  useEffect(() => {
+    if (!chatOpen || !connected) return;
+    const timer = window.setInterval(() => {
+      void recovery.current?.checkLatest(() => showing.current && !streamRef.current);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [chatOpen, connected]);
+
   const wrap = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const bar = wrap.current;
