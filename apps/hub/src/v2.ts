@@ -35,6 +35,8 @@ import { updateRuntime } from "./runtime-updates.ts";
 
 export const V2_ROUTES = [
   ...INBOX_ROUTES,
+  { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal\/glasses$/, path: "/v2/personal/glasses" },
+  { operation: "personal.command", method: "POST", pattern: /^\/v2\/personal\/glasses-session$/, path: "/v2/personal/glasses-session" },
   ...COLLECTION_ROUTES,
   { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal$/, path: "/v2/personal" },
   { operation: "personal.read", method: "GET", pattern: /^\/v2\/personal\/settings$/, path: "/v2/personal/settings" },
@@ -324,6 +326,8 @@ export async function handleV2(request: Request, server: Pick<Bun.Server<undefin
         throw new HubError("NOT_FOUND", { key: "personal.unavailable", args: [] });
       }
       const response = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+      if (route.path === "/v2/personal/glasses-session") return response(personal.openGlasses(identity.label));
+      if (route.path === "/v2/personal/glasses") return personal.glassesAgenda(request);
       if (route.path === "/v2/personal") return response(personal.view(new URL(request.url).searchParams.get("work_links") === "1"));
       if (route.path === "/v2/personal/receipts") return response(personal.recentAutomaticReceipts());
       if (route.path === "/v2/personal/settings" && request.method === "GET") return response(personal.settings());

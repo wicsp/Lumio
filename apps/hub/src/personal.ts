@@ -3,7 +3,7 @@ import type { AssistantTool, AssistantWorkbenchScope } from "@lumio/assistant";
 import { newId } from "@lumio/foundation";
 import { PersonalCommands, PersonalSync, type PersonalCollection, type PersonalScope } from "@lumio/personal";
 import {
-  PERSONAL_CAPABILITIES, PersonalEvent, PersonalSettings,
+  PERSONAL_CAPABILITIES, PersonalEvent, PersonalSettings, Actor, GlassesSession, GlassesAgenda,
   PersonalEventListArgs, PersonalJournalEntry, PersonalJournalCommand, PersonalJournalListArgs, PersonalProposal, PersonalProposalDecision, PersonalTodo,
   PersonalPromotionRequest, PersonalWorkLink, PersonalTodoListArgs, PersonalTodoStatusCommand, PersonalView, PersonalWriteOperation, idOf,
   type AssistantChatRequest, type PersonalAssistantReceipt, type PersonalChatRequest, type PersonalChatResult, type PersonalDateTime,
@@ -181,6 +181,65 @@ export class Personal {
         .run(owner, connection, todo, task, request_id, digest, project, summary);
       return PersonalWorkLink.parse({ todo, task });
     }).immediate();
+  }
+
+  private readonly glassesSessions = new Map<string, { label: string; until: number }>();
+
+  openGlasses(label: string) {
+    const now = this.now().getTime();
+    for (const [key, session] of this.glassesSessions) {
+      if (session.until <= now || session.label === label) this.glassesSessions.delete(key);
+    }
+    const token = "glasses_" + randomBytes(32).toString("base64url");
+    const until = now + 86_400_000;
+    this.glassesSessions.set(fingerprint(token), { label, until });
+    return GlassesSession.parse({ token, expires: new Date(until).toISOString() });
+  }
+
+  // Called exclusively for the read-only glasses route. The regular bearer
+  // parser rejects this namespace, including for session issuance itself.
+  glassesIdentity(header: string | null) {
+    const token = /^Bearer (glasses_[A-Za-z0-9_-]{43})$/.exec(header ?? "")?.[1];
+    if (!token) return null;
+    const session = this.glassesSessions.get(fingerprint(token));
+    if (!session || session.until <= this.now().getTime()) return null;
+    const row = this.db.query("SELECT a.* FROM actors a JOIN tokens t ON a.id=t.actor_id WHERE t.label=? AND a.id=? AND t.revoked IS NULL AND a.role='human'")
+      .get(session.label, this.owner);
+    return row ? { actor: Actor.parse(row), label: session.label } : null;
+  }
+
+  glassesAgenda(request: Request) {
+    const headers = new Headers({ "Cache-Control": "private, no-store", Vary: "Authorization" });
+    if (!this.syncOk) return new Response(null, { status: 503, headers });
+    const timezone = this.config.timezone;
+    const now = this.now();
+    const end = localInstant(Date.parse(bump(day(now.toISOString(), timezone), 2)), timezone);
+    const key = (uid: string) => createHash("sha256").update(uid).digest("hex");
+    const events = this.store.projections(this.scope, collections.event).flatMap(row => {
+      if (!row.value || row.recurrence) return [];
+      const event = PersonalEvent.parse(row.value);
+      const range = this.eventRange(event);
+      const start = Date.parse(range.start);
+      return start < end && Date.parse(range.end) > now.getTime()
+        ? [{ key: key(row.uid), title: event.title, schedule: event.schedule, start }] : [];
+    }).sort((a, b) => a.start - b.start || a.key.localeCompare(b.key));
+    const tasks = this.store.projections(this.scope, collections.todo).flatMap(row =>
+      row.value && !row.recurrence ? [{ ...PersonalTodo.parse(row.value), key: key(row.uid) }] : []);
+    const dueDay = (todo: typeof tasks[number]) => todo.due ? dateOf(todo.due, timezone) : "9999";
+    const body = GlassesAgenda.parse({
+      timezone,
+      events: events.slice(0, 50).map(({ key, title, schedule }) => ({ key, title, schedule })),
+      todos: tasks.filter(t => t.status === "open")
+        .sort((a, b) => dueDay(a).localeCompare(dueDay(b)) || a.key.localeCompare(b.key))
+        .slice(0, 50).map(({ key, title, due }) => ({ key, title, due })),
+      completed: tasks.filter(t => t.status === "completed")
+        .sort((a, b) => (b.completed_at ?? "").localeCompare(a.completed_at ?? "") || a.key.localeCompare(b.key))
+        .slice(0, 100).map(t => t.key),
+    });
+    const etag = '"' + fingerprint(body) + '"';
+    headers.set("ETag", etag);
+    return request.headers.get("If-None-Match") === etag
+      ? new Response(null, { status: 304, headers }) : Response.json(body, { headers });
   }
 
   view(withWork = false) {

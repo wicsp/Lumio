@@ -80,7 +80,7 @@ import { CliConfig, ClientInvite, ClientInviteRequest, ClientJoin, ClientJoinReq
 import { ApprovalSummaryRequest, ApprovalSummaryResult, Proposal } from "./proposal.ts";
 import {
   PersonalAssistantReceipts, PersonalCommand, PersonalCommandProposal, PersonalCommandResult, PersonalEvent, PersonalJournalEntry, PersonalSettings,
-  PersonalTodo, PersonalPromotionRequest, PersonalWorkLink, PersonalTodoStatusCommand, PersonalProposal, PersonalProposalDecision, PersonalChatRequest, PersonalChatResult, PersonalView, PersonalJournalCommand,
+  PersonalTodo, PersonalPromotionRequest, PersonalWorkLink, PersonalTodoStatusCommand, PersonalProposal, PersonalProposalDecision, PersonalChatRequest, PersonalChatResult, PersonalView, PersonalJournalCommand, GlassesSession, GlassesAgenda,
 } from "./personal.ts";
 import { CheckResult, LinksResult, NoteDetail, ResourceSummary, SearchResult } from "./query.ts";
 
@@ -240,6 +240,8 @@ export const CONTRACTS = {
   "personal-chat-request": PersonalChatRequest,
   "personal-chat-result": PersonalChatResult,
   "personal-view": PersonalView,
+  "glasses-session": GlassesSession,
+  "glasses-agenda": GlassesAgenda,
   "personal-journal-command": PersonalJournalCommand,
   "work-project": WorkProject,
   "work-task": WorkTask,

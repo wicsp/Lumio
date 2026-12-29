@@ -30,3 +30,7 @@
 在 Hub 服务环境配置 `LUMIO_PERSONAL_OWNER`（所有者的 `act_…` ID）、`LUMIO_PERSONAL_EVENTS_URL`、`LUMIO_PERSONAL_TODOS_URL`、`LUMIO_PERSONAL_USERNAME`、`LUMIO_PERSONAL_PASSWORD` 与 `LUMIO_PERSONAL_TIMEZONE`。时区缺省为 `UTC`。省略账户配置时关闭个人入口的数据和 Agent 工具。通过服务的私密配置渠道设置口令。
 
 两个集合分别只接受 `VEVENT` 和 `VTODO`，同属受信任 HTTPS 下的 Lumio 专用账户。Apple 客户端添加同一个账户的发现地址。上线前用合成日程和待办做端到端验证，再启用真实账户。备份 Hub 数据与 CalDAV 专用账户数据，恢复后从两端当前版本对账。
+
+## 眼镜只读同步（ADR 0149）
+
+本人客户端通过 POST `/v2/personal/glasses-session` 取得内存中的限时只读凭据，仅能访问 GET `/v2/personal/glasses`。每次读取复查原令牌和个人模块所有者。会话最长 24 小时，重启后失效。快照按个人时区取今明尚未结束的日程、按到期排序的开放待办，各最多 50 条，附最近完成项的标识摘要（最多 100 条）。只返回显示和合并需要的字段。仅以成功对账的投影生成条件响应，版本一致返回 304。客户端保留系统日历路径，拒绝把省略条目解释成删除。

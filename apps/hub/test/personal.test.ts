@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  InputProgress, AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
+  GlassesAgenda, GlassesSession, InputProgress, AssistantChatResult, AssistantEvent, AssistantMain, CaptureCreateResult, Glance, GlanceCreate,
   PersonalWorkLink, PersonalView, PersonalChatResult, PersonalProposal, PersonalJournalEntry, PersonalCommandResult, PersonalSettings, WorkCommandResult,
   type AssistantModelRequest, type AssistantModelResponse,
 } from "@lumio/schema";
@@ -176,6 +176,10 @@ test("owner chat proposes, explicit approval writes, and Apple transitions appen
     expect(initial.events[0]).toMatchObject({ title: "跑步", schedule: { timezone, start: "2026-11-19T10:00:00.000Z", end: "2026-11-19T10:45:00.000Z" } });
     expect(initial.todos[0]).toMatchObject({ title: "报销", due: { kind: "date", date: "2026-11-20" }, status: "open" });
     expect(initial.journal).toEqual([]);
+    const glasses = GlassesAgenda.parse(await (await request("/v2/personal/glasses")).json());
+    expect(glasses.events.map(e => e.title)).toEqual(["跑步"]);
+    expect(glasses.todos.map(t => t.title)).toEqual(["报销"]);
+    expect(JSON.stringify(glasses)).not.toContain(initial.todos[0]!.id);
     const project = WorkCommandResult.parse(await (await request("/v2/work/commands", { request_id: "create-test-project-0094",
       operation: { op: "work.project.create", args: { title: "Shared work" } } })).json());
     if (project.kind !== "project") throw Error("expected project");
@@ -209,6 +213,10 @@ test("owner chat proposes, explicit approval writes, and Apple transitions appen
     calendar.update(href, withAlarm.replace("STATUS:NEEDS-ACTION", "STATUS:COMPLETED\r\nCOMPLETED:20261118T081630Z\r\nPERCENT-COMPLETE:100"));
     personal.tick(true);
     await personal.drain();
+    const completed = GlassesAgenda.parse(await (await request("/v2/personal/glasses")).json());
+    expect(completed.todos).toEqual([]);
+    expect(completed.completed).toEqual([glasses.todos[0]!.key]);
+    expect(JSON.stringify(completed)).not.toContain("报销");
     personal.tick(true);
     await personal.drain();
     expect((await view()).journal).toEqual([expect.objectContaining({
@@ -503,4 +511,34 @@ test("same-turn import is limited to returned paper URLs and rejects duplicate s
     expect(result.turn.status).toBe("done");
     expect(hub.modules.assistantStore.calls(result.turn.id).map(c => c.status)).toEqual(["succeeded","failed","succeeded","succeeded","failed"]);
   }, () => reply("unused"), false, true);
+});
+
+test("glasses session is owner-only, route bound, conditional, expiring and revocable", async () => {
+  await setup(async ({ hub, request, now }) => {
+    await hub.modules.personal!.drain();
+    const path = "/v2/personal/glasses", issue = path + "-session";
+    expect((await request(issue, {}, "stranger")).status).toBe(404);
+    expect((await request(issue, {}, "agent")).status).toBe(403);
+    const fresh = async () => GlassesSession.parse(await (await request(issue, {})).json()).token;
+    let token = await fresh();
+    const get = (target: string, method = "GET", tag = "") => fetch(`http://127.0.0.1:${hub.server.port}${target}`, {
+      method, headers: { authorization: "Bearer " + token, "If-None-Match": tag },
+    });
+    const first = await get(path);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toContain("no-store");
+    expect(GlassesAgenda.parse(await first.json())).toEqual({ timezone, events: [], todos: [], completed: [] });
+    expect((await get(path, "GET", first.headers.get("etag")!)).status).toBe(304);
+    expect((await get(issue, "POST")).status).toBe(401);
+    expect((await get("/v2/personal")).status).toBe(401);
+    expect((await get("/v2/personal/todo-status", "POST")).status).toBe(401);
+    const replacement = await fresh();
+    expect((await get(path)).status).toBe(401);
+    token = replacement;
+    now("2026-11-19T08:00:00Z");
+    expect((await get(path)).status).toBe(401);
+    token = await fresh();
+    hub.store.revokeToken("owner");
+    expect((await get(path)).status).toBe(401);
+  }, () => reply("ok"));
 });

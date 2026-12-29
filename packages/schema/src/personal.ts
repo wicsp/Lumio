@@ -266,3 +266,15 @@ export type PersonalCommandResult = z.infer<typeof PersonalCommandResult>;
 export type PersonalProposal = z.infer<typeof PersonalProposal>;
 export type PersonalChatRequest = z.infer<typeof PersonalChatRequest>;
 export type PersonalChatResult = z.infer<typeof PersonalChatResult>;
+
+/** ADR 0149. Expiring bearer for one read-only route, never a client login. */
+export const GlassesSession = z.strictObject({
+  token: z.string().regex(/^glasses_[A-Za-z0-9_-]{43}$/), expires: Timestamp,
+});
+const GlassesKey = z.string().regex(/^[a-f0-9]{64}$/);
+export const GlassesAgenda = z.strictObject({
+  timezone: TimeZone,
+  events: z.array(z.strictObject({ key: GlassesKey, title: Title, schedule: PersonalEventSchedule })).max(50),
+  todos: z.array(z.strictObject({ key: GlassesKey, title: Title, due: PersonalDateTime.optional() })).max(50),
+  completed: z.array(GlassesKey).max(100),
+});
