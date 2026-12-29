@@ -155,3 +155,13 @@ test("owner-scoped tool contracts are exportable and absent from the live agent 
   }
   expect(CONTRACTS["personal-command-proposal"]).toBe(PersonalCommandProposal);
 });
+
+test("glasses snapshots exclude personal diary and raw DAV identifiers", () => {
+  const row = { key: "a".repeat(64), title: "sample" };
+  const view = { timezone, events: [], todos: [row], completed: [] };
+  const contract = CONTRACTS["glasses-agenda"];
+  expect(contract.safeParse(view).success).toBe(true);
+  expect(contract.safeParse({ ...view, journal: [] }).success).toBe(false);
+  expect(contract.safeParse({ ...view, todos: [{ ...row, uid: "raw" }] }).success).toBe(false);
+  expect(CONTRACTS["glasses-session"].safeParse({ token: "lumio_" + "x".repeat(43), expires: end }).success).toBe(false);
+});

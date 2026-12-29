@@ -1950,6 +1950,7 @@ export const ZH: Record<string, string> = {
   "Task description": "任务内容",
   "Task description unavailable.": "暂时无法读取任务内容。",
   "Task round {0}": "任务第 {0} 轮",
+  "Task title unavailable": "暂时无法获取任务标题",
   "Task title": "任务标题",
   "Tasks": "任务",
   "The assistant is still replying. Leaving stops this page from receiving it; you can find what was saved in the history later. Leave anyway?": "助手仍在回复。离开会停止本页接收，之后可以在历史里查看已保存的内容。确定离开吗？",

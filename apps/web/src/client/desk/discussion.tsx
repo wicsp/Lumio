@@ -1,3 +1,5 @@
+import { ago } from "../format.ts";
+import { jobExecutor, type TaskIndex, useJobHeading } from "./job-heading.ts";
 import { openLens } from "../lens.ts";
 import { replyFailure } from "./reply-failure.ts";
 import { CurrentDesk } from "./current-desk.tsx";
@@ -34,6 +36,7 @@ interface Props {
   desks: DeskModel[];
   reference?: PaperRef;
   jobs: Job[];
+  taskById: TaskIndex;
   research: import("@lumio/schema").ResearchStatus[];
   decisions: DeskDecision[];
   view: DiscussionView;
@@ -51,7 +54,7 @@ interface Props {
   openDocument(id: string): void;
   openRef(paper: PaperRef, source: string): void;
   openDecision(d: DeskDecision): void;
-  openJob(id: string, title: string): void;
+  openJob(id: string, title?: string): void;
   followJob(id: string): void;
 }
 
@@ -153,6 +156,32 @@ function steer(p: Props, request_id: string, label: string) {
   );
 }
 
+function ActiveJob({ job, p }: { job: Job; p: Props }) {
+  const heading = useJobHeading(p.session, p.taskById, job);
+  const open = () => p.openJob(job.spec.id, heading);
+  return (
+    <article>
+      <button type="button" className="pd-link-btn pd-job-title" onClick={open}>
+        <span>{heading ?? t("Loading…")}</span>
+        <ChevronRight size={14} strokeWidth={1.6} className="shrink-0" />
+      </button>
+      <div className="pd-job-info">
+        <span className="text-[var(--pd-sage)]">
+          {job.status === "running" ? t("Running in background") : t("Queued")}
+        </span>
+        <span>{jobExecutor(job)}</span>
+        <span>{ago(job.spec.created)}</span>
+      </div>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className="pd-link-btn" onClick={open}>{t("Execution details")}</button>
+        <button type="button" className="pd-link-btn" onClick={() => p.followJob(job.spec.id)}>
+          {t("Discuss this run")}
+        </button>
+      </div>
+    </article>
+  );
+}
+
 function Activity({ p, items }: { p: Props; items: MainInputReceipt[] }) {
   const pending = p.research.filter(studying);
   const jobs = p.jobs.filter(
@@ -215,33 +244,7 @@ function Activity({ p, items }: { p: Props; items: MainInputReceipt[] }) {
           </button>
         </article>
       ))}
-      {jobs.map(job => {
-        const title = job.spec.source?.task ?? t("Agent run");
-        return (
-          <article key={job.spec.id}>
-            <small className="!text-[var(--pd-sage)]">
-              {job.status === "running" ? t("Running in background") : t("Queued")}
-            </small>
-            <button
-              type="button"
-              className="pd-link-btn text-[13.5px] !text-[var(--pd-ink)] hover:!text-[var(--pd-accent)]"
-              onClick={() => p.openJob(job.spec.id, title)}
-            >
-              <span>{title}</span>
-              <ChevronRight size={14} strokeWidth={1.6} />
-            </button>
-            <details>
-              <summary>{t("Execution details")}</summary>
-              <div className="mt-1 pd-mono text-[11.5px] text-[var(--pd-ink-3)]">
-                {job.spec.runtime} · {job.spec.run.kind === "agent" ? job.spec.run.engine : "Command"}
-              </div>
-            </details>
-            <button type="button" className="pd-link-btn" onClick={() => p.followJob(job.spec.id)}>
-              {t("Discuss this run")}
-            </button>
-          </article>
-        );
-      })}
+      {jobs.map(job => <ActiveJob key={job.spec.id} job={job} p={p} />)}
     </div>
   );
 }
