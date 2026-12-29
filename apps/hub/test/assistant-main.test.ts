@@ -727,11 +727,14 @@ test("glasses bound batched recalls and clarify on a malformed final reply witho
 });
 
 test("glasses check proposed delegation against only the current speech before dispatch", async () => {
-  for (const verdict of ["UNCLEAR", "DIRECT", ""]) {
+  for (const [action, verdict] of [
+    ["work__delegate", "UNCLEAR"], ["work__delegate", "DIRECT"], ["work__delegate", ""],
+    ["work__task__dispatch", "UNCLEAR"], ["writing__save", "UNCLEAR"],
+  ] as const) {
     const inputs: AssistantModelRequest[] = [];
     const f = await fixture({ async complete(input) {
       inputs.push(input);
-      if (inputs.length === 1) return { content: "", tool_calls: [{ id: "job", name: "work__delegate",
+      if (inputs.length === 1) return { content: "", tool_calls: [{ id: "job", name: action,
         args: { title: "Inspect the browser", brief: "unrelated history", to: "codex@test" } }] };
       return inputs.length === 2 ? { content: verdict, tool_calls: [] } : reply;
     } });
@@ -742,9 +745,11 @@ test("glasses check proposed delegation against only the current speech before d
       expect(result.turn.status).toBe("done");
       expect(inputs[1]!.tools).toEqual([]);
       expect(inputs[1]!.messages).toHaveLength(2);
-      expect(JSON.parse(inputs[1]!.messages[1]!.content)).toEqual({utterance: message, proposed_title: "Inspect the browser"});
+      expect(JSON.parse(inputs[1]!.messages[1]!.content)).toEqual({
+        utterance: message, actions: [action === "work__delegate" ? {name: action, title: "Inspect the browser"} : {name:action}],
+      });
       expect(f.hub.modules.assistantStore.calls(result.turn.id)).toHaveLength(verdict === "DIRECT" ? 1 : 0);
-      if (verdict !== "DIRECT") expect(result.messages.at(-1)!.content).toContain("didn’t start");
+      if (verdict !== "DIRECT") expect(result.messages.at(-1)!.content).toContain("Which item");
     } finally { await f.close(); }
   }
 });
