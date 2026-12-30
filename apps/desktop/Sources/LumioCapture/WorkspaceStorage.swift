@@ -12,6 +12,29 @@ struct DeskSession: Codable {
     var outbox: [WorkInput] = []
     var submitted: Set<String> = []
     var discussion = true
+    var sidebar = true
+    var sidebarWidth: Double = 236
+    var discussionWidth: Double = 376
+    var noteDrafts: [String: String] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selected = try c.decodeIfPresent(String.self, forKey: .selected) ?? ""
+        visible = try c.decodeIfPresent([String: [WorkRef]].self, forKey: .visible) ?? [:]
+        focused = try c.decodeIfPresent([String: String].self, forKey: .focused) ?? [:]
+        offsets = try c.decodeIfPresent([String: Double].self, forKey: .offsets) ?? [:]
+        drafts = try c.decodeIfPresent([String: String].self, forKey: .drafts) ?? [:]
+        draftFocus = try c.decodeIfPresent([String: String].self, forKey: .draftFocus) ?? [:]
+        outbox = try c.decodeIfPresent([WorkInput].self, forKey: .outbox) ?? []
+        submitted = try c.decodeIfPresent(Set<String>.self, forKey: .submitted) ?? []
+        discussion = try c.decodeIfPresent(Bool.self, forKey: .discussion) ?? true
+        sidebar = try c.decodeIfPresent(Bool.self, forKey: .sidebar) ?? true
+        sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? 236
+        discussionWidth = try c.decodeIfPresent(Double.self, forKey: .discussionWidth) ?? 376
+        noteDrafts = try c.decodeIfPresent([String: String].self, forKey: .noteDrafts) ?? [:]
+    }
 
     mutating func visit(_ id: String, in layout: WorkLayout) {
         guard let desk = layout.desks.first(where: { $0.id == id }) else { return }

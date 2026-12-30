@@ -60,8 +60,16 @@ enum Connection: Equatable {
     private var sound: Bool { !settings.bool(forKey: "mute") }
     private var processSavedCapture: Bool { settings.bool(forKey: "processSavedCapture") }
 
+    private var cachedToken: String?
+    private var tokenLoaded = false
+
     private var hub: Hub? {
-        guard let raw = settings.string(forKey: "origin"), let origin = try? Hub.origin(from: raw), let token = CredentialStore.read() else { return nil }
+        guard let raw = settings.string(forKey: "origin"), let origin = try? Hub.origin(from: raw) else { return nil }
+        if !tokenLoaded {
+            cachedToken = CredentialStore.read()
+            tokenLoaded = true
+        }
+        guard let token = cachedToken else { return nil }
         return Hub(origin: origin, token: token)
     }
 
@@ -75,6 +83,7 @@ enum Connection: Equatable {
         hotKey.onPress = { [weak self] in self?.begin(at: $0) }
         hotKey.onRelease = { [weak self] in self?.finish() }
         hotKey.onCancel = { [weak self] in self?.cancel() }
+        panel.onOpenURL = { [weak self] url in self?.openNativeURL(url) ?? false }
         installEditingMenu()
         startBrowserBridge()
         refresh()
@@ -244,6 +253,14 @@ enum Connection: Equatable {
     @objc private func openLumio() {
         if workspace == nil, let hub { workspace = WorkspaceWindow(hub: hub) }
         workspace?.show()
+    }
+
+    private func openNativeURL(_ url: URL) -> Bool {
+        guard let hub, url.host == hub.origin.host, url.port == hub.origin.port else { return false }
+        openLumio()
+        workspace?.model.handleDeepLink(url)
+        Task { await workspace?.model.refresh() }
+        return true
     }
 
     @objc private func openWeb() {
@@ -503,6 +520,8 @@ enum Connection: Equatable {
                 let token = try await Hub(origin: origin, token: nil).pair(code: code.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
                 let previous = hub
                 try CredentialStore.write(token)
+                cachedToken = token
+                tokenLoaded = true
                 workspace?.invalidate()
                 if let previous { WorkspaceStorage(hub: previous).erase() }
                 workspace = nil
@@ -518,6 +537,8 @@ enum Connection: Equatable {
         do {
             let previous = hub
             try CredentialStore.remove()
+            cachedToken = nil
+            tokenLoaded = true
             workspace?.invalidate()
             workspace = nil
             if let previous { WorkspaceStorage(hub: previous).erase() }

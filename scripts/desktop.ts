@@ -10,8 +10,13 @@ const appName = "Lumio.app";
 const legacyName = "Lumio Capture.app";
 const identityName = "Lumio Capture Development";
 
-function command(argv: string[], options: { quiet?: boolean; stdin?: Uint8Array } = {}): string {
-  const result = Bun.spawnSync(argv, { stdout: options.quiet ? "pipe" : "inherit", stderr: "pipe", ...(options.stdin ? { stdin: options.stdin } : {}) });
+function command(argv: string[], options: { quiet?: boolean; stdin?: Uint8Array; env?: NodeJS.ProcessEnv } = {}): string {
+  const result = Bun.spawnSync(argv, {
+    stdout: options.quiet ? "pipe" : "inherit",
+    stderr: "pipe",
+    ...(options.stdin ? { stdin: options.stdin } : {}),
+    ...(options.env ? { env: options.env } : {}),
+  });
   if (!result.success) throw new Error(`${argv[0]} failed: ${result.stderr.toString().trim() || result.exitCode}`);
   if (!options.quiet && result.stderr.length) process.stderr.write(result.stderr);
   return options.quiet ? result.stdout?.toString().trim() ?? "" : "";
@@ -80,6 +85,42 @@ function assembleIcon(work: string, contents: string) {
   return path;
 }
 
+function assemblePaperEditor(contents: string) {
+  const editorDir = fileURLToPath(new URL("../apps/desktop/editor/", import.meta.url));
+  const webNodeModules = fileURLToPath(new URL("../apps/web/node_modules", import.meta.url));
+  const katexDir = join(webNodeModules, "katex", "dist");
+  const target = join(contents, "Resources", "paper-editor");
+  mkdirSync(target, { recursive: true });
+  command(
+    [
+      process.execPath, "build",
+      join(editorDir, "paper-editor.ts"),
+      "--target=browser",
+      "--minify",
+      "--outfile", join(target, "paper-editor.js"),
+    ],
+    { env: { ...process.env, NODE_PATH: webNodeModules } }
+  );
+  command(
+    [
+      process.execPath, "build",
+      join(editorDir, "discussion-view.ts"),
+      "--target=browser",
+      "--minify",
+      "--outfile", join(target, "discussion-view.js"),
+    ],
+    { env: { ...process.env, NODE_PATH: webNodeModules } }
+  );
+  command(["cp", join(editorDir, "index.html"), join(target, "index.html")]);
+  command(["cp", join(editorDir, "discussion.html"), join(target, "discussion.html")]);
+  if (existsSync(join(katexDir, "katex.min.css"))) {
+    command(["cp", join(katexDir, "katex.min.css"), join(target, "katex.min.css")]);
+  }
+  if (existsSync(join(katexDir, "fonts"))) {
+    command(["ditto", join(katexDir, "fonts"), join(target, "fonts")]);
+  }
+}
+
 function assemble(work: string, signing: string): string {
   const release = ["-c", "release"];
   swift("build", join(work, "swift"), release);
@@ -87,6 +128,7 @@ function assemble(work: string, signing: string): string {
   const app = join(work, appName), contents = join(app, "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   assembleIcon(work, contents);
+  assemblePaperEditor(contents);
   command(["cp", join(root, "Info.plist"), join(contents, "Info.plist")]);
   command(["cp", join(binaryDir, "LumioCapture"), join(contents, "MacOS", "Lumio")]);
   const helper = join(contents, "MacOS", "lumio-register-github");

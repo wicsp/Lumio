@@ -1,0 +1,214 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="katex.min.css">
+<style>
+  :root {
+    --bg: #FCFBF9;
+    --fg: #1D2024;
+    --fg-muted: #6B7280;
+    --fg-dim: #9CA3AF;
+    --accent: #0E746B;
+    --accent-soft: rgba(14, 116, 107, 0.11);
+    --code-bg: #F1EFE9;
+    --border: rgba(0, 0, 0, 0.09);
+    --table-head: rgba(0, 0, 0, 0.035);
+    --table-zebra: rgba(0, 0, 0, 0.014);
+    --selection: rgba(14, 116, 107, 0.18);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1C1E22;
+      --fg: #ECEEF2;
+      --fg-muted: #9CA3AF;
+      --fg-dim: #6B7280;
+      --accent: #4FD1C5;
+      --accent-soft: rgba(79, 209, 197, 0.15);
+      --code-bg: #262930;
+      --border: rgba(255, 255, 255, 0.10);
+      --table-head: rgba(255, 255, 255, 0.055);
+      --table-zebra: rgba(255, 255, 255, 0.022);
+      --selection: rgba(79, 209, 197, 0.24);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body, #editor {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .cm-editor {
+    height: 100%;
+    background: transparent;
+    font-size: 15px;
+    line-height: 1.65;
+  }
+  .cm-editor.cm-focused { outline: none; }
+  .cm-scroller {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 18px 34px 72px 34px;
+    font-family: inherit;
+    scrollbar-width: none;
+  }
+  .cm-scroller::-webkit-scrollbar { display: none; }
+  .cm-content { caret-color: var(--accent); padding: 0; }
+  .cm-line { padding: 1px 0; }
+  .cm-selectionBackground, ::selection { background: var(--selection) !important; }
+  .cm-cursor { border-left-color: var(--accent) !important; border-left-width: 1.5px !important; }
+
+  /* Headings */
+  .cm-h1 { font-size: 21px; font-weight: 650; line-height: 1.35; letter-spacing: -0.02em; padding-top: 10px; padding-bottom: 4px; }
+  .cm-h2 { font-size: 17.5px; font-weight: 650; line-height: 1.4; color: var(--accent); padding-top: 14px; padding-bottom: 3px; }
+  .cm-h3 { font-size: 15.5px; font-weight: 620; line-height: 1.45; padding-top: 10px; padding-bottom: 2px; }
+  .cm-h4 { font-size: 14.5px; font-weight: 600; color: var(--fg-muted); padding-top: 8px; }
+
+  /* Inline */
+  .cm-strong { font-weight: 650; }
+  .cm-em { font-style: italic; }
+  .cm-syntax-dim { color: var(--fg-dim); font-weight: 400; }
+  .cm-inline-code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13.5px;
+    background: var(--code-bg);
+    padding: 1.5px 5px;
+    border-radius: 5px;
+  }
+
+  /* Links */
+  .cm-live-link {
+    color: var(--accent);
+    text-decoration: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    cursor: pointer;
+    transition: background 0.12s ease;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+  .cm-live-link:hover { background: var(--accent-soft); }
+  .cm-link-editing { color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 0 2px; }
+
+  /* Quotes & Lists & HR */
+  .cm-quote-line {
+    border-left: 3px solid var(--accent);
+    padding-left: 12px !important;
+    color: var(--fg-muted);
+  }
+  .cm-list-bullet { color: var(--accent); font-weight: 700; margin-right: 2px; }
+  .cm-task-checkbox { accent-color: var(--accent); margin-right: 6px; vertical-align: middle; cursor: pointer; }
+  .cm-hr-line { border-bottom: 1px solid var(--border); color: transparent; line-height: 0.6; margin: 10px 0; }
+
+  /* Fenced Code */
+  .cm-code-line {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 13.5px;
+    line-height: 1.5;
+    background: var(--code-bg);
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+  .cm-fence-dim { color: var(--fg-dim); font-size: 11px; }
+
+  /* KaTeX Math */
+  .cm-math-block {
+    display: block;
+    text-align: center;
+    padding: 10px 8px;
+    margin: 6px 0;
+    overflow-x: auto;
+    cursor: pointer;
+  }
+  .cm-math-inline {
+    display: inline-block;
+    vertical-align: baseline;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+
+  /* Real HTML Tables */
+  .cm-table-wrap {
+    margin: 10px 0 14px 0;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+  .cm-table-wrap table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  .cm-table-wrap th {
+    text-align: left;
+    font-weight: 620;
+    color: var(--accent);
+    background: var(--table-head);
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .cm-table-wrap td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .cm-table-wrap tr:last-child td { border-bottom: none; }
+  .cm-table-wrap tbody tr:nth-child(even) { background: var(--table-zebra); }
+  .cm-table-wrap th + th, .cm-table-wrap td + td { border-left: 1px solid var(--border); }
+  .cm-table-wrap code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12.5px;
+    background: var(--code-bg);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
+  /* Autocomplete popup & Selection "Ask Lumio" floating pill */
+  .cm-tooltip-autocomplete {
+    border: 1px solid var(--border) !important;
+    border-radius: 9px !important;
+    background: var(--bg) !important;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.16) !important;
+    overflow: hidden;
+    padding: 4px;
+  }
+  .cm-tooltip-autocomplete ul li {
+    padding: 5px 10px !important;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .cm-tooltip-autocomplete ul li[aria-selected] {
+    background: var(--accent-soft) !important;
+    color: var(--accent) !important;
+  }
+  #ask-lumio-pill {
+    position: fixed;
+    z-index: 50;
+    border: 0.75px solid var(--border);
+    background: var(--bg);
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.16);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+  #ask-lumio-pill.visible { opacity: 1; pointer-events: auto; }
+  #ask-lumio-pill:hover { background: var(--accent-soft); }
+</style>
+</head>
+<body>
+<div id="editor"></div>
+<script src="paper-editor.js"></script>
+</body>
+</html>

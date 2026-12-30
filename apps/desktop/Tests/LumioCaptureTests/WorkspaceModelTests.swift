@@ -94,10 +94,15 @@ final class WorkspaceModelTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         func collect(_ item: NSView) -> [NSView] { [item] + item.subviews.flatMap(collect) }
         let strip = try XCTUnwrap(collect(host).compactMap { $0 as? ReaderStrip }.first)
-        XCTAssertGreaterThan(strip.bounds.width, 800)
+        XCTAssertGreaterThan(strip.bounds.width, 650)
         let texts = collect(host).compactMap { ($0 as? NSTextView)?.string }.joined()
         XCTAssertTrue(texts.contains("第二轮观察"))
         XCTAssertTrue(texts.contains("练习前的分数"))
+        model.session.sidebar = false
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(strip.bounds.width, 800)
         window.setContentSize(NSSize(width: 800, height: 550))
         host.layoutSubtreeIfNeeded()
         XCTAssertLessThan(strip.bounds.width, 600)
@@ -141,5 +146,214 @@ final class WorkspaceModelTests: XCTestCase {
         host.rootView = DiscussionLog(lines: rows, link: { _ in })
         try await settle()
         XCTAssertTrue(text.visibleRect.contains(NSPoint(x: 10, y: text.bounds.maxY - 1)), "The end of the discussion must be visible, including during initial reflow")
+    }
+
+    @MainActor func testRedesignedNavigationFocusModeAndPinning() async throws {
+        seed()
+        let model = WorkspaceModel(hub: hub, root: root)
+        XCTAssertTrue(model.session.sidebar)
+        XCTAssertTrue(model.session.discussion)
+        XCTAssertEqual(model.focus, a.id)
+
+        // Step papers horizontally with bounds clamping
+        model.stepPaper(1)
+        XCTAssertEqual(model.focus, b.id)
+        model.stepPaper(1)
+        XCTAssertEqual(model.focus, b.id)
+        model.stepPaper(-1)
+        XCTAssertEqual(model.focus, a.id)
+
+        // Toggle focus mode collapses both sidebars and restores previous state
+        model.toggleFocusMode()
+        XCTAssertTrue(model.isFocusMode)
+        XCTAssertFalse(model.session.sidebar)
+        XCTAssertFalse(model.session.discussion)
+        model.toggleFocusMode()
+        XCTAssertFalse(model.isFocusMode)
+        XCTAssertTrue(model.session.sidebar)
+        XCTAssertTrue(model.session.discussion)
+
+        // Pinning a paper opens discussion and attaches context chip
+        model.session.discussion = false
+        model.pinToDiscussion(b.id)
+        XCTAssertTrue(model.session.discussion)
+        XCTAssertEqual(model.draftTitle, b.title)
+        model.clearDraftFocus()
+        XCTAssertNil(model.draftTitle)
+
+        // Visiting a paper from sidebar switches desk and focuses it
+        model.step(1)
+        XCTAssertEqual(model.session.selected, "free")
+        model.visitPaper(deskID: "desk_00000000000000000000000001", paperID: b.id)
+        XCTAssertEqual(model.session.selected, "desk_00000000000000000000000001")
+        XCTAssertEqual(model.focus, b.id)
+
+        // Legacy DeskSession JSON without `sidebar` decodes cleanly
+        let legacyJSON = Data(#"{"selected":"free","discussion":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(DeskSession.self, from: legacyJSON)
+        XCTAssertEqual(decoded.selected, "free")
+        XCTAssertFalse(decoded.discussion)
+        XCTAssertTrue(decoded.sidebar)
+
+        model.invalidate()
+    }
+
+    @MainActor func testPhase2And3InlineEditBacklinksApprovalsReadingsAndRuntimes() async throws {
+        var acceptedProposal = false
+        var savedBody: String?
+        let mockHub = Hub(origin: host, token: "fixture") { request in
+            let url = try XCTUnwrap(request.url)
+            let path = url.path
+            func ok(_ json: String) -> (Data, URLResponse) {
+                (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path.hasSuffix("/document"), request.httpMethod == "PUT" {
+                let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+                savedBody = obj?["body"] as? String
+                return ok("""
+                {"request_id":"req_1","revision":"rev_2","document":{"note":{"id":"\(self.a.id)","title":"新标题","path":"ideas/a.md"},"body":"更新后的正文","revision":"rev_2"}}
+                """)
+            }
+            if path.hasSuffix("/links") {
+                return ok("""
+                {"incoming":[{"note":{"id":"\(self.b.id)","title":"\(self.b.title)","path":"ideas/b.md"}}],"work_incoming":[{"task":{"id":"task_01J00000000000000000000001","title":"验证实验"}}]}
+                """)
+            }
+            if path.hasSuffix("/v2/approval/proposals") {
+                if acceptedProposal { return ok("[]") }
+                return ok("""
+                [{"id":"prop_01J00000000000000000000001","operation":{"op":"exec.privileged","args":{"runtime":"act_01J00000000000000000000001","job":"job_01J00000000000000000000001","argv":["pytest","tests/kv.py"]}},"reason":"运行基准测试","created":"2026-12-30T12:00:00Z"}]
+                """)
+            }
+            if path.hasSuffix("/accept"), request.httpMethod == "POST" {
+                acceptedProposal = true
+                return ok("{}")
+            }
+            if path.hasSuffix("/v2/assistant/readings/feed") {
+                return ok("""
+                {"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","items":[{"job":"job_01J00000000000000000000002","question":"总结实验结论","status":"done","runtime":"macsp","model":"codex","sources":["\(self.a.id)"],"subscribed":true,"event":"job_01J00000000000000000000002:done","report":{"answer":"效果提升显著","evidence":[{"source":"\(self.a.id)","quote":"主动提取保留率更高"}]},"created":"2026-12-30T12:00:00Z"}]}
+                """)
+            }
+            if path.hasSuffix("/v2/execution/runtimes") {
+                return ok("""
+                [{"actor":"act_01J00000000000000000000001","online":true,"last_seen":"2026-12-30T12:00:00Z","registration":{"name":"macsp","engines":[{"name":"codex","version":"0.166.0"}],"tags":["gpu:1"],"max_concurrent":2}}]
+                """)
+            }
+            throw URLError(.badURL)
+        }
+
+        let dir = WorkspaceStorage(hub: mockHub, root: root)
+        dir.store(ReadingCopy(layout: layout, conversation: c, messages: [], synced: Date()))
+        dir.store(WorkNote(id: a.id, title: a.title, body: "初始正文", revision: "rev_1", artifacts: []))
+
+        let model = WorkspaceModel(hub: mockHub, root: root)
+        XCTAssertEqual(model.pages.first?.editable, true)
+        model.updateNoteBody(a.id, body: "更新后的正文")
+        XCTAssertEqual(model.session.noteDrafts[a.id], "更新后的正文")
+        await model.saveNoteNow(a.id)
+        XCTAssertEqual(savedBody, "更新后的正文")
+        XCTAssertEqual(model.focusedNote?.revision, "rev_2")
+        XCTAssertNil(model.session.noteDrafts[a.id])
+
+        // Backlinks
+        let links = try await mockHub.workLinks(a.id)
+        XCTAssertEqual(links.incoming.count, 1)
+        XCTAssertEqual(links.taskIncoming.count, 1)
+
+        // Phase 3 operations: proposals + readings + runtimes
+        await model.refreshOperations()
+        XCTAssertEqual(model.proposals.count, 1)
+        XCTAssertEqual(model.proposals.first?.command, "pytest tests/kv.py")
+        XCTAssertEqual(model.readings.count, 1)
+        XCTAssertEqual(model.runtimes.count, 1)
+        XCTAssertEqual(model.onlineRuntimeCount, 1)
+        XCTAssertEqual(model.inboxCount, 2) // 1 proposal + 1 unread reading
+
+        await model.decideProposal("prop_01J00000000000000000000001", accept: true)
+        XCTAssertTrue(acceptedProposal)
+        XCTAssertTrue(model.proposals.isEmpty)
+        XCTAssertEqual(model.inboxCount, 1)
+
+        model.invalidate()
+    }
+
+    @MainActor func testFeatures1To4DeskNoteChatStopTasksPersonalAndDeepLink() async throws {
+        var stoppedRequest: String?
+        var toggledTodo = false
+        var dispatchedTask = false
+        let mockHub = Hub(origin: host, token: "fixture") { request in
+            let url = try XCTUnwrap(request.url)
+            let path = url.path
+            func ok(_ json: String) -> (Data, URLResponse) {
+                (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/v2/assistant/chat/stop", request.httpMethod == "POST" {
+                let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+                stoppedRequest = obj?["request_id"] as? String
+                return ok("{}")
+            }
+            if path.hasSuffix("/tools") {
+                return ok(#"[{"id":"tool_01J00000000000000000000001","turn":"turn_01J00000000000000000000001","name":"knowledge__search","status":"succeeded","created":"2026-12-30T12:00:00Z"}]"#)
+            }
+            if path == "/v2/work/tasks" {
+                return ok("""
+                [
+                  {"id":"task_01J00000000000000000000001","title":"开放任务","description":"可委派","revision":2,"outcome":"open","turn":{"kind":"human"},"blocked_by":[],"next_target":{"target":"codex@macsp"},"tags":["ui"],"updated":"2026-12-30T12:00:00Z"},
+                  {"id":"task_01J00000000000000000000002","title":"受阻任务","description":"等前置","revision":1,"outcome":"open","turn":{"kind":"human"},"blocked_by":["task_01J00000000000000000000001"],"tags":[],"updated":"2026-12-30T12:00:00Z"}
+                ]
+                """)
+            }
+            if path == "/v2/work/commands", request.httpMethod == "POST" {
+                dispatchedTask = true
+                return ok("{}")
+            }
+            if path == "/v2/personal" {
+                return ok("""
+                {"timezone":"Asia/Shanghai","sync_ok":true,"events":[{"id":"pev_01J00000000000000000000001","title":"组会","schedule":{"kind":"timed","start":"2026-12-30T14:00:00+08:00","end":"2026-12-30T15:00:00+08:00"}}],"todos":[{"id":"ptd_01J00000000000000000000001","revision":1,"title":"买咖啡","status":"open","read_only":false}],"proposals":[]}
+                """)
+            }
+            if path == "/v2/personal/todo-status", request.httpMethod == "POST" {
+                toggledTodo = true
+                return ok("{}")
+            }
+            throw URLError(.badURL)
+        }
+
+        let dir = WorkspaceStorage(hub: mockHub, root: root)
+        let runningMsg = [WorkMessage(id: "m1", requestID: "req_running", role: "user", content: "测试", status: "running", desk: nil)]
+        dir.store(ReadingCopy(layout: layout, conversation: c, messages: runningMsg, synced: Date()))
+        let model = WorkspaceModel(hub: mockHub, root: root)
+
+        // Feature 2: stopActiveChat & toolCalls
+        XCTAssertEqual(model.activeTurnRequestID, "req_running")
+        await model.stopActiveChat()
+        XCTAssertEqual(stoppedRequest, "req_running")
+
+        // Feature 4: tasks + blocked delegation guard + personal todos
+        await model.refreshOperations()
+        XCTAssertEqual(model.toolCalls.count, 1)
+        XCTAssertEqual(model.tasks.count, 2)
+        XCTAssertEqual(model.openHumanTaskCount, 1) // blocked task excluded
+        let blocked = try XCTUnwrap(model.tasks.first(where: \.isBlocked))
+        await model.dispatchTask(blocked)
+        XCTAssertFalse(dispatchedTask)
+        let ready = try XCTUnwrap(model.tasks.first(where: \.isHumanTurn))
+        await model.dispatchTask(ready)
+        XCTAssertTrue(dispatchedTask)
+
+        XCTAssertEqual(model.personal?.events.count, 1)
+        XCTAssertEqual(model.openPersonalTodoCount, 1)
+        let todo = try XCTUnwrap(model.personal?.todos.first)
+        await model.togglePersonalTodo(todo)
+        XCTAssertTrue(toggledTodo)
+
+        // Feature 3: deep link routing from F18 capture panel
+        model.handleDeepLink(URL(string: "https://example.org/#/tasks/task_01J00000000000000000000001")!)
+        XCTAssertTrue(model.showTasks)
+        model.handleDeepLink(URL(string: "https://example.org/#/notes/\(a.id)")!)
+        XCTAssertFalse(model.showTasks)
+        XCTAssertEqual(model.focus, a.id)
+
+        model.invalidate()
     }
 }
