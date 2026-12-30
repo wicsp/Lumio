@@ -734,7 +734,16 @@ struct DiscussionColumn: View {
                 .lineLimit(2...7)
                 .focused($editing)
                 .onChange(of: model.composerFocusToken) { _, _ in
-                    DispatchQueue.main.async { editing = true }
+                    DispatchQueue.main.async {
+                        editing = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                                let end = (editor.string as NSString).length
+                                editor.setSelectedRange(NSRange(location: end, length: 0))
+                                editor.scrollRangeToVisible(NSRange(location: end, length: 0))
+                            }
+                        }
+                    }
                 }
                 .onSubmit {
                     pinBottom = true
