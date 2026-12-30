@@ -92,12 +92,18 @@ struct WorkspaceView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(model.inbox ? "Agent 收件箱" : (model.overview ? "书桌总览" : (model.desk?.title ?? "书桌")))
+                    Text(
+                        model.showTasks ? "任务"
+                            : model.showPersonal ? "日程与待办"
+                            : model.inbox ? "Agent 收件箱"
+                            : model.overview ? "书桌总览"
+                            : (model.desk?.title ?? "书桌")
+                    )
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if !model.overview && !model.inbox, let i = deskIndex {
+                    if model.isCenterShowingDesk, let i = deskIndex {
                         Text("\(i + 1)/\(model.desks.count)")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -136,7 +142,7 @@ struct WorkspaceView: View {
 
             Spacer(minLength: 8)
 
-            if !model.overview && !model.inbox && model.canEditFocusedNote && !model.isEditing {
+            if model.isCenterShowingDesk && model.canEditFocusedNote && !model.isEditing {
                 Button {
                     model.beginEditingFocusedNote()
                 } label: {
@@ -155,7 +161,13 @@ struct WorkspaceView: View {
                 .help("内联编辑笔记 ⌘E")
             }
 
-            if !model.overview && !model.inbox && model.canTogglePDF {
+            if model.isCenterShowingDesk && !model.isEditing {
+                ToolbarIconButton(systemImage: "square.and.pencil", help: "新建笔记 ⌘N") {
+                    model.showNewNoteSheet = true
+                }
+            }
+
+            if model.isCenterShowingDesk && model.canTogglePDF {
                 Button {
                     model.toggleSource()
                 } label: {
@@ -233,7 +245,13 @@ struct WorkspaceView: View {
                     }
 
                     ZStack {
-                        if model.inbox {
+                        if model.showTasks {
+                            WorkspaceTasksView(model: model)
+                                .transition(.opacity)
+                        } else if model.showPersonal {
+                            WorkspacePersonalView(model: model)
+                                .transition(.opacity)
+                        } else if model.inbox {
                             WorkspaceInboxView(model: model)
                                 .transition(.opacity)
                         } else if model.overview {
@@ -277,7 +295,7 @@ struct WorkspaceView: View {
                         }
 
                         // Floating Paper Rail at bottom center
-                        if !model.overview && !model.inbox && !model.isEditing && !model.pages.isEmpty {
+                        if model.isCenterShowingDesk && !model.isEditing && !model.pages.isEmpty {
                             VStack {
                                 Spacer()
                                 PaperRailView(
@@ -341,6 +359,8 @@ struct WorkspaceView: View {
         .animation(.easeOut(duration: 0.15), value: model.search)
         .tint(WorkspaceTheme.accent)
         .ignoresSafeArea(.container, edges: .top)
+        .sheet(isPresented: $model.showNewDeskSheet) { NewDeskSheet(model: model) }
+        .sheet(isPresented: $model.showNewNoteSheet) { NewNoteSheet(model: model) }
     }
 
     private func noticeBanner(_ text: String) -> some View {
@@ -442,10 +462,16 @@ struct WorkspaceView: View {
                 .keyboardShortcut("l", modifiers: [.command, .shift])
             Button("") { withAnimation(.easeOut(duration: 0.18)) { model.toggleFocusMode() } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.16)) { model.inbox = false; model.overview.toggle() } }
+            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.overview { model.clearSecondaryViews() } else { model.showView("overview") } } }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.16)) { model.overview = false; model.editingNoteID = nil; model.inbox.toggle() } }
+            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.inbox { model.clearSecondaryViews() } else { model.showView("inbox") } } }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
+            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.showTasks { model.clearSecondaryViews() } else { model.showView("tasks") } } }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.showPersonal { model.clearSecondaryViews() } else { model.showView("personal") } } }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("") { model.showNewNoteSheet = true }
+                .keyboardShortcut("n", modifiers: .command)
             Button("") {
                 if model.isEditing {
                     Task {
@@ -805,5 +831,83 @@ private struct WorkspaceCommandPalette: View {
             selectedIndex = max(0, selectedIndex - 1)
             return .handled
         }
+    }
+}
+
+private struct NewDeskSheet: View {
+    @ObservedObject var model: WorkspaceModel
+    @State private var title = ""
+    @State private var scope = ""
+    @State private var creating = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("新建书桌")
+                .font(.system(size: 16, weight: .semibold))
+            TextField("书桌主题，例如：Transformer 稀疏注意力", text: $title)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+            TextField("可选：这张书桌当前关注的问题或范围", text: $scope, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(2...4)
+            HStack {
+                Spacer()
+                Button("取消") { model.showNewDeskSheet = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("创建") {
+                    guard !creating else { return }
+                    creating = true
+                    Task {
+                        await model.createDesk(title: title, scope: scope)
+                        creating = false
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(creating || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 420)
+        .onAppear { focused = true }
+    }
+}
+
+private struct NewNoteSheet: View {
+    @ObservedObject var model: WorkspaceModel
+    @State private var title = ""
+    @State private var bodyText = ""
+    @State private var creating = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("新建笔记")
+                .font(.system(size: 16, weight: .semibold))
+            TextField("笔记标题", text: $title)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+            TextField("可选：先写几句想法（创建后会直接铺上当前书桌）", text: $bodyText, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(3...6)
+            HStack {
+                Spacer()
+                Button("取消") { model.showNewNoteSheet = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("创建并打开") {
+                    guard !creating else { return }
+                    creating = true
+                    Task {
+                        await model.createNote(title: title, body: bodyText)
+                        creating = false
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(creating || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 440)
+        .onAppear { focused = true }
     }
 }

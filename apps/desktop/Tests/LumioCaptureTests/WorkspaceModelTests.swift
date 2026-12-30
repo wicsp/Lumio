@@ -280,4 +280,94 @@ final class WorkspaceModelTests: XCTestCase {
 
         model.invalidate()
     }
+
+    @MainActor func testFeatures1To4DeskNoteChatStopTasksPersonalAndDeepLink() async throws {
+        var stoppedRequest: String?
+        var createdNoteTitle: String?
+        var toggledTodo = false
+        var dispatchedTask = false
+        let mockHub = Hub(origin: host, token: "fixture") { request in
+            let url = try XCTUnwrap(request.url)
+            let path = url.path
+            func ok(_ json: String) -> (Data, URLResponse) {
+                (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/v2/knowledge/notes", request.httpMethod == "POST" {
+                let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+                createdNoteTitle = (obj?["note"] as? [String: Any])?["title"] as? String
+                return ok(#"{"id":"idea_01J00000000000000000000009","path":"ideas/new.md"}"#)
+            }
+            if path == "/v2/assistant/chat/stop", request.httpMethod == "POST" {
+                let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+                stoppedRequest = obj?["request_id"] as? String
+                return ok("{}")
+            }
+            if path.hasSuffix("/tools") {
+                return ok(#"[{"id":"tool_01J00000000000000000000001","turn":"turn_01J00000000000000000000001","name":"knowledge__search","status":"succeeded","created":"2026-12-30T12:00:00Z"}]"#)
+            }
+            if path == "/v2/work/tasks" {
+                return ok("""
+                [
+                  {"id":"task_01J00000000000000000000001","title":"开放任务","description":"可委派","revision":2,"outcome":"open","turn":{"kind":"human"},"blocked_by":[],"next_target":{"target":"codex@macsp"},"tags":["ui"],"updated":"2026-12-30T12:00:00Z"},
+                  {"id":"task_01J00000000000000000000002","title":"受阻任务","description":"等前置","revision":1,"outcome":"open","turn":{"kind":"human"},"blocked_by":["task_01J00000000000000000000001"],"tags":[],"updated":"2026-12-30T12:00:00Z"}
+                ]
+                """)
+            }
+            if path == "/v2/work/commands", request.httpMethod == "POST" {
+                dispatchedTask = true
+                return ok("{}")
+            }
+            if path == "/v2/personal" {
+                return ok("""
+                {"timezone":"Asia/Shanghai","sync_ok":true,"events":[{"id":"pev_01J00000000000000000000001","title":"组会","schedule":{"kind":"timed","start":"2026-12-30T14:00:00+08:00","end":"2026-12-30T15:00:00+08:00"}}],"todos":[{"id":"ptd_01J00000000000000000000001","revision":1,"title":"买咖啡","status":"open","read_only":false}],"proposals":[]}
+                """)
+            }
+            if path == "/v2/personal/todo-status", request.httpMethod == "POST" {
+                toggledTodo = true
+                return ok("{}")
+            }
+            throw URLError(.badURL)
+        }
+
+        let dir = WorkspaceStorage(hub: mockHub, root: root)
+        let runningMsg = [WorkMessage(id: "m1", requestID: "req_running", role: "user", content: "测试", status: "running", desk: nil)]
+        dir.store(ReadingCopy(layout: layout, conversation: c, messages: runningMsg, synced: Date()))
+        let model = WorkspaceModel(hub: mockHub, root: root)
+
+        // Feature 1: createNote
+        await model.createNote(title: "新灵感", body: "正文")
+        XCTAssertEqual(createdNoteTitle, "新灵感")
+
+        // Feature 2: stopActiveChat & toolCalls
+        XCTAssertEqual(model.activeTurnRequestID, "req_running")
+        await model.stopActiveChat()
+        XCTAssertEqual(stoppedRequest, "req_running")
+
+        // Feature 4: tasks + blocked delegation guard + personal todos
+        await model.refreshOperations()
+        XCTAssertEqual(model.toolCalls.count, 1)
+        XCTAssertEqual(model.tasks.count, 2)
+        XCTAssertEqual(model.openHumanTaskCount, 1) // blocked task excluded
+        let blocked = try XCTUnwrap(model.tasks.first(where: \.isBlocked))
+        await model.dispatchTask(blocked)
+        XCTAssertFalse(dispatchedTask)
+        let ready = try XCTUnwrap(model.tasks.first(where: \.isHumanTurn))
+        await model.dispatchTask(ready)
+        XCTAssertTrue(dispatchedTask)
+
+        XCTAssertEqual(model.personal?.events.count, 1)
+        XCTAssertEqual(model.openPersonalTodoCount, 1)
+        let todo = try XCTUnwrap(model.personal?.todos.first)
+        await model.togglePersonalTodo(todo)
+        XCTAssertTrue(toggledTodo)
+
+        // Feature 3: deep link routing from F18 capture panel
+        model.handleDeepLink(URL(string: "https://example.org/#/tasks/task_01J00000000000000000000001")!)
+        XCTAssertTrue(model.showTasks)
+        model.handleDeepLink(URL(string: "https://example.org/#/notes/\(a.id)")!)
+        XCTAssertFalse(model.showTasks)
+        XCTAssertEqual(model.focus, a.id)
+
+        model.invalidate()
+    }
 }

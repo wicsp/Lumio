@@ -75,6 +75,7 @@ enum Connection: Equatable {
         hotKey.onPress = { [weak self] in self?.begin(at: $0) }
         hotKey.onRelease = { [weak self] in self?.finish() }
         hotKey.onCancel = { [weak self] in self?.cancel() }
+        panel.onOpenURL = { [weak self] url in self?.openNativeURL(url) ?? false }
         installEditingMenu()
         startBrowserBridge()
         refresh()
@@ -244,6 +245,14 @@ enum Connection: Equatable {
     @objc private func openLumio() {
         if workspace == nil, let hub { workspace = WorkspaceWindow(hub: hub) }
         workspace?.show()
+    }
+
+    private func openNativeURL(_ url: URL) -> Bool {
+        guard let hub, url.host == hub.origin.host, url.port == hub.origin.port else { return false }
+        openLumio()
+        workspace?.model.handleDeepLink(url)
+        Task { await workspace?.model.refresh() }
+        return true
     }
 
     @objc private func openWeb() {

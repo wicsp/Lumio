@@ -5,6 +5,21 @@ import SwiftUI
 /// and collapsible Backlinks bar.
 struct InlineNoteEditorView: View {
     @ObservedObject var model: WorkspaceModel
+    @State private var wikiHits: [WorkRef] = []
+
+    /// Detect an unclosed `[[query` at the end of the editor text for instant wikilink autocomplete.
+    private var openWikiQuery: String? {
+        guard let open = model.editBody.range(of: "[[", options: .backwards) else { return nil }
+        let tail = String(model.editBody[open.upperBound...])
+        guard !tail.contains("]]"), !tail.contains("\n"), tail.count <= 40 else { return nil }
+        return tail
+    }
+
+    private func insertWikiLink(_ ref: WorkRef) {
+        guard let open = model.editBody.range(of: "[[", options: .backwards) else { return }
+        model.editBody.replaceSubrange(open.lowerBound..<model.editBody.endIndex, with: "[[\(ref.title)]]")
+        wikiHits = []
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -92,12 +107,44 @@ struct InlineNoteEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(WorkspaceTheme.paper)
 
+            // Feature 1: Live [[ Wikilink Autocomplete Bar
+            if openWikiQuery != nil && !wikiHits.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("双链补全")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(WorkspaceTheme.accent)
+                        ForEach(wikiHits.prefix(6)) { hit in
+                            Button { insertWikiLink(hit) } label: {
+                                Label(hit.title, systemImage: "link")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(WorkspaceTheme.accentSoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                }
+                .background(WorkspaceTheme.paperDim)
+                .overlay(alignment: .top) { Rectangle().fill(WorkspaceTheme.borderSubtle).frame(height: 1) }
+            }
+
             if let links = model.focusedBacklinks, !links.isEmpty {
                 BacklinksStrip(links: links, onOpen: { id in
                     model.cancelEditing()
                     model.openLink("lumio:" + id)
                 })
             }
+        }
+        .task(id: openWikiQuery) {
+            guard let query = openWikiQuery else { wikiHits = []; return }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            wikiHits = (try? await model.hub.workSearch(query)) ?? []
         }
         .background(WorkspaceTheme.paper)
         .clipShape(RoundedRectangle(cornerRadius: WorkspaceTheme.paperCornerRadius, style: .continuous))

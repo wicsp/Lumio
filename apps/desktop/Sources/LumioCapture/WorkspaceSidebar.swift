@@ -40,8 +40,34 @@ struct WorkspaceSidebar: View {
                     // Quick Command / Search trigger
                     quickSearchTrigger
 
-                    // Phase 3: Agent Inbox Entry
-                    inboxEntryRow
+                    // Phase 3 & Feature 4: Primary Workspace Views
+                    VStack(spacing: 2) {
+                        inboxEntryRow
+                        sidebarNavRow(
+                            title: "任务",
+                            icon: "checklist",
+                            active: model.showTasks,
+                            badge: model.openHumanTaskCount,
+                            badgeAccent: WorkspaceTheme.accent,
+                            help: "数据库任务 ⌘⇧T"
+                        ) {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                if model.showTasks { model.clearSecondaryViews() } else { model.showView("tasks") }
+                            }
+                        }
+                        sidebarNavRow(
+                            title: "日程与待办",
+                            icon: "calendar",
+                            active: model.showPersonal,
+                            badge: model.openPersonalTodoCount,
+                            badgeAccent: WorkspaceTheme.accent,
+                            help: "个人日程与待办 ⌘⇧P"
+                        ) {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                if model.showPersonal { model.clearSecondaryViews() } else { model.showView("personal") }
+                            }
+                        }
+                    }
 
                     // Desks Section
                     desksSection
@@ -163,8 +189,19 @@ struct WorkspaceSidebar: View {
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
                 Spacer()
+                Button { model.showNewDeskSheet = true } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("新建书桌")
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) { model.overview.toggle() }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        if model.overview { model.clearSecondaryViews() } else { model.showView("overview") }
+                    }
                 } label: {
                     Text(model.overview ? "返回" : "总览")
                         .font(.system(size: 11, weight: .medium))
@@ -178,7 +215,7 @@ struct WorkspaceSidebar: View {
             ForEach(model.desks) { desk in
                 DeskTreeRow(
                     desk: desk,
-                    isSelected: !model.overview && !model.inbox && model.session.selected == desk.id,
+                    isSelected: model.isCenterShowingDesk && model.session.selected == desk.id,
                     isExpanded: expanded.contains(desk.id),
                     papers: model.visibleRefs(for: desk.id),
                     focusedPaperID: model.session.focused[desk.id],
@@ -194,48 +231,72 @@ struct WorkspaceSidebar: View {
                         model.visitPaper(deskID: desk.id, paperID: paperID)
                     }
                 )
+                .contextMenu {
+                    if desk.id != "free" {
+                        Button(role: .destructive) {
+                            Task { await model.closeDesk(desk.id) }
+                        } label: {
+                            Label("关闭书桌", systemImage: "xmark.circle")
+                        }
+                    }
+                }
             }
         }
     }
 
     private var inboxEntryRow: some View {
-        Button {
+        sidebarNavRow(
+            title: "待处理",
+            icon: model.proposals.isEmpty ? "tray" : "tray.full.fill",
+            active: model.inbox,
+            badge: model.inboxCount,
+            badgeAccent: model.proposals.isEmpty ? WorkspaceTheme.accent : WorkspaceTheme.approval,
+            help: "Agent 收件箱（审批与后台精读） ⌘⇧I"
+        ) {
             withAnimation(.easeOut(duration: 0.16)) {
-                model.overview = false
-                model.editingNoteID = nil
-                model.inbox.toggle()
+                if model.inbox { model.clearSecondaryViews() } else { model.showView("inbox") }
             }
-        } label: {
+        }
+    }
+
+    private func sidebarNavRow(
+        title: String,
+        icon: String,
+        active: Bool,
+        badge: Int,
+        badgeAccent: Color,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: model.proposals.isEmpty ? "tray" : "tray.full.fill")
+                Image(systemName: icon)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(model.inbox ? WorkspaceTheme.accent : (model.proposals.isEmpty ? Color.secondary : WorkspaceTheme.approval))
-                Text("待处理")
-                    .font(.system(size: 12.5, weight: model.inbox ? .semibold : .medium))
-                    .foregroundStyle(model.inbox ? Color.primary : Color.primary.opacity(0.85))
+                    .foregroundStyle(active ? WorkspaceTheme.accent : (badge > 0 ? badgeAccent : Color.secondary))
+                    .frame(width: 16)
+                Text(title)
+                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.85))
                 Spacer()
-                if model.inboxCount > 0 {
-                    Text("\(model.inboxCount)")
+                if badge > 0 {
+                    Text("\(badge)")
                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(model.proposals.isEmpty ? WorkspaceTheme.accent : WorkspaceTheme.approval)
+                        .foregroundStyle(badgeAccent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(
-                            (model.proposals.isEmpty ? WorkspaceTheme.accentSoft : WorkspaceTheme.approval.opacity(0.16)),
-                            in: Capsule()
-                        )
+                        .background(badgeAccent.opacity(0.15), in: Capsule())
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 6.5)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(model.inbox ? WorkspaceTheme.accentSoft : Color.clear)
+                    .fill(active ? WorkspaceTheme.accentSoft : Color.clear)
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("Agent 收件箱（审批与后台精读） ⌘⇧I")
+        .help(help)
     }
 
     private var executionAndDevicesSection: some View {

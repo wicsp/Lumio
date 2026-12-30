@@ -10,6 +10,7 @@ import AppKit
     private var taskLinks: [(title: String, url: URL)] = []
     private var fullText = ""
     private var hide: Task<Void, Never>?
+    var onOpenURL: ((URL) -> Bool)?
 
     override init() {
         super.init()
@@ -93,12 +94,20 @@ import AppKit
             }
             menu.popUp(positioning: nil, at: .zero, in: open)
         } else if let url = taskLinks.first?.url ?? targetURL {
-            NSWorkspace.shared.open(url)
+            openResolved(url)
         }
     }
 
     @objc private func openTask(_ item: NSMenuItem) {
-        if let url = item.representedObject as? URL { NSWorkspace.shared.open(url) }
+        if let url = item.representedObject as? URL { openResolved(url) }
+    }
+
+    private func openResolved(_ url: URL) {
+        if onOpenURL?(url) == true {
+            panel.orderOut(nil)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func expand() {

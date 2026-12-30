@@ -26,6 +26,10 @@ final class WorkspaceModel: ObservableObject {
     @Published var deskTransitionDirection = 0
     @Published var overview = false
     @Published var inbox = false
+    @Published var showTasks = false
+    @Published var showPersonal = false
+    @Published var showNewDeskSheet = false
+    @Published var showNewNoteSheet = false
     // Phase 2: Inline Editing & Backlinks
     @Published var editingNoteID: String?
     @Published var editTitle = ""
@@ -34,11 +38,17 @@ final class WorkspaceModel: ObservableObject {
     @Published var editStatus: String?
     @Published private(set) var backlinks: [String: WorkNoteLinks] = [:]
     @Published var showBacklinks = false
-    // Phase 3: Agent Inbox, Readings Feed & Runtimes
+    // Phase 3 & Features 1-4: Inbox, Readings, Runtimes, Tools, Tasks, Personal
     @Published private(set) var proposals: [WorkProposal] = []
     @Published private(set) var readings: [WorkReadingItem] = []
     @Published private(set) var runtimes: [WorkRuntime] = []
+    @Published private(set) var toolCalls: [WorkToolCall] = []
+    @Published private(set) var tasks: [WorkTaskItem] = []
+    @Published private(set) var personal: WorkPersonalSnapshot?
     @Published var decidingProposals: Set<String> = []
+    @Published var stoppingChat = false
+    @Published var dispatchingTasks: Set<String> = []
+    @Published var togglingTodos: Set<String> = []
     private var hudJob: Task<Void, Never>?
     private var savedChrome: (sidebar: Bool, discussion: Bool)?
     @Published private var notes: [String: WorkNote] = [:]
@@ -147,6 +157,132 @@ final class WorkspaceModel: ObservableObject {
     var onlineRuntimeCount: Int {
         runtimes.filter(\.online).count
     }
+    var openHumanTaskCount: Int {
+        tasks.filter(\.isHumanTurn).count
+    }
+    var openPersonalTodoCount: Int {
+        personal?.todos.filter { !$0.completed }.count ?? 0
+    }
+    var activeTurnRequestID: String? {
+        if let sending { return sending }
+        return messages.last(where: { $0.role == "user" && $0.status == "running" })?.requestID
+    }
+    var isCenterShowingDesk: Bool {
+        !overview && !inbox && !showTasks && !showPersonal
+    }
+    func clearSecondaryViews() {
+        overview = false
+        inbox = false
+        showTasks = false
+        showPersonal = false
+    }
+    func showView(_ target: String) {
+        editingNoteID = nil
+        clearSecondaryViews()
+        switch target {
+        case "overview": overview = true
+        case "inbox": inbox = true
+        case "tasks": showTasks = true
+        case "personal": showPersonal = true
+        default: break
+        }
+    }
+    func createDesk(title: String, scope: String) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let revision = layout?.revision else { return }
+        do {
+            try await hub.workOpenDesk(title: trimmed, scope: scope, expectedRevision: revision)
+            showNewDeskSheet = false
+            await refresh()
+            if let created = desks.first(where: { $0.title == trimmed }) {
+                visit(created.id, showHUD: true)
+            }
+        } catch {
+            notice = "创建书桌失败：\(error.localizedDescription)"
+        }
+    }
+    func closeDesk(_ id: String) async {
+        guard id != "free", let revision = layout?.revision else { return }
+        do {
+            try await hub.workCloseDesk(id: id, expectedRevision: revision)
+            await refresh()
+        } catch {
+            notice = "关闭书桌失败：\(error.localizedDescription)"
+        }
+    }
+    func createNote(title: String, body: String) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let ref = try await hub.workCreateIdea(title: trimmed, body: body)
+            showNewNoteSheet = false
+            clearSecondaryViews()
+            open(ref)
+            if let loaded = try? await hub.workNote(ref.id) {
+                notes[ref.id] = loaded
+                storage.store(loaded)
+                beginEditingFocusedNote()
+            }
+        } catch {
+            notice = "新建笔记失败：\(error.localizedDescription)"
+        }
+    }
+    func stopActiveChat() async {
+        guard let conversation, let reqID = activeTurnRequestID, !stoppingChat else { return }
+        stoppingChat = true
+        defer { stoppingChat = false }
+        do {
+            try await hub.workStopChat(conversation: conversation, requestID: reqID)
+            await history()
+        } catch {
+            notice = "停止回复失败，请稍后刷新核对"
+        }
+    }
+    func dispatchTask(_ task: WorkTaskItem, to target: String? = nil) async {
+        guard !task.isBlocked, dispatchingTasks.insert(task.id).inserted else { return }
+        defer { dispatchingTasks.remove(task.id) }
+        do {
+            try await hub.workDispatchTask(taskID: task.id, expectedRevision: task.revision, to: target)
+            notice = "已委派任务「\(task.title)」"
+            await refreshOperations()
+        } catch {
+            notice = "委派任务失败：\(error.localizedDescription)"
+        }
+    }
+    func togglePersonalTodo(_ todo: WorkPersonalTodo) async {
+        guard !todo.readOnly, togglingTodos.insert(todo.id).inserted else { return }
+        defer { togglingTodos.remove(todo.id) }
+        do {
+            try await hub.workTogglePersonalTodo(id: todo.id, revision: todo.revision, complete: !todo.completed)
+            await refreshOperations()
+        } catch {
+            notice = "更新待办状态失败"
+        }
+    }
+    func decidePersonalProposal(_ id: String, approve: Bool) async {
+        do {
+            try await hub.workDecidePersonalProposal(id: id, approve: approve)
+            await refreshOperations()
+        } catch {
+            notice = "处理个人提议失败"
+        }
+    }
+    func handleDeepLink(_ url: URL) {
+        let combined = url.path + " " + (url.fragment ?? "") + " " + (url.query ?? "")
+        let notePattern = #"(?:idea|pap|src|exp|post)_[0-9A-HJKMNP-TV-Z]{26}"#
+        if let range = combined.range(of: notePattern, options: .regularExpression) {
+            let noteID = String(combined[range])
+            clearSecondaryViews()
+            editingNoteID = nil
+            openLink("lumio:" + noteID)
+            return
+        }
+        if combined.contains("/tasks") || combined.contains("task_") {
+            showView("tasks")
+            return
+        }
+        if !session.discussion { session.discussion = true }
+    }
     var activeContextTitle: String? {
         draftTitle ?? focusedTitle
     }
@@ -199,14 +335,21 @@ final class WorkspaceModel: ObservableObject {
     }
     func refreshOperations() async {
         guard !invalidated else { return }
+        let conv = conversation
         async let fetchedProposals: [WorkProposal]? = try? hub.workProposals()
         async let fetchedFeed: WorkReadingFeed? = try? hub.workReadingsFeed()
         async let fetchedRuntimes: [WorkRuntime]? = try? hub.workRuntimes()
-        let (p, f, r) = await (fetchedProposals, fetchedFeed, fetchedRuntimes)
+        async let fetchedTasks: [WorkTaskItem]? = try? hub.workTasks()
+        async let fetchedPersonal: WorkPersonalSnapshot? = try? hub.workPersonalView()
+        async let fetchedTools: [WorkToolCall]? = conv == nil ? nil : (try? hub.workAssistantTools(conversation: conv!))
+        let (p, f, r, t, pers, tl) = await (fetchedProposals, fetchedFeed, fetchedRuntimes, fetchedTasks, fetchedPersonal, fetchedTools)
         guard !invalidated else { return }
         if let p { proposals = p }
         if let f { readings = f.items }
         if let r { runtimes = r }
+        if let t { tasks = t }
+        if let pers { personal = pers }
+        if let tl { toolCalls = tl }
     }
     func decideProposal(_ id: String, accept: Bool) async {
         guard decidingProposals.insert(id).inserted else { return }
@@ -327,8 +470,7 @@ final class WorkspaceModel: ObservableObject {
             deskTransitionDirection = newIndex > oldIndex ? 1 : -1
             deskTransitionToken += 1
         }
-        overview = false
-        inbox = false
+        clearSecondaryViews()
         editingNoteID = nil
         session.visit(id, in: layout)
         restore()

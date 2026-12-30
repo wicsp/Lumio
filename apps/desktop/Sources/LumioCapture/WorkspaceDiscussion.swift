@@ -347,9 +347,46 @@ struct DiscussionColumn: View {
     @ObservedObject var model: WorkspaceModel
     @FocusState private var editing: Bool
     @State private var pinBottom = true
+    @State private var showTools = false
 
     private var canSubmit: Bool {
         model.conversation != nil && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var isSlashMode: Bool {
+        model.draft.hasPrefix("/") && !model.draft.contains("\n") && model.draft.count <= 16
+    }
+
+    private var openMentionQuery: String? {
+        guard let at = model.draft.range(of: "@", options: .backwards) else { return nil }
+        let tail = String(model.draft[at.upperBound...])
+        guard !tail.contains(" "), !tail.contains("\n"), tail.count <= 24 else { return nil }
+        return tail
+    }
+
+    private var slashSuggestions: [(cmd: String, label: String, template: String)] {
+        let all: [(String, String, String)] = [
+            ("/精读", "对当前论文发起后台精读", "请对当前论文发起后台精读，重点梳理方法与实验结论："),
+            ("/总结", "总结当前书桌核心进展", "请基于当前书桌上的笔记，总结目前的核心结论与待验证问题。"),
+            ("/对比", "对比桌上打开的多份资料", "请对比当前书桌上打开的资料，列出它们在假设、方法和结果上的异同。"),
+            ("/任务", "整理成可执行任务", "请把我们刚才的讨论整理成一个明确的任务，并说明验收条件："),
+        ]
+        let q = model.draft.lowercased()
+        return all.filter { $0.0.lowercased().hasPrefix(q) || q == "/" }
+    }
+
+    private var mentionSuggestions: [(label: String, icon: String, insert: String)] {
+        guard let q = openMentionQuery else { return [] }
+        let papers = model.refs.map { ($0.title, "doc.text", "[[\($0.title)]] ") }
+        let devices = model.runtimes.map { ($0.name + ($0.online ? " (在线)" : " (离线)"), "desktopcomputer", "@\($0.name) ") }
+        let all = papers + devices
+        if q.isEmpty { return Array(all.prefix(6)) }
+        return Array(all.filter { $0.0.localizedCaseInsensitiveContains(q) }.prefix(6))
+    }
+
+    private func insertMention(_ text: String) {
+        guard let at = model.draft.range(of: "@", options: .backwards) else { return }
+        model.draft.replaceSubrange(at.lowerBound..<model.draft.endIndex, with: text)
     }
 
     var body: some View {
@@ -364,6 +401,24 @@ struct DiscussionColumn: View {
                         .font(.system(size: 13.5, weight: .semibold))
                 }
                 Spacer()
+                if !model.toolCalls.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { showTools.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "wrench.and.screwdriver")
+                                .font(.system(size: 10))
+                            Text("\(model.toolCalls.count)")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        }
+                        .foregroundStyle(showTools ? WorkspaceTheme.accent : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(showTools ? WorkspaceTheme.accentSoft : Color.primary.opacity(0.05), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("展开/收起最近工具调用轨迹")
+                }
                 if model.before != nil {
                     Button {
                         pinBottom = false
@@ -392,6 +447,35 @@ struct DiscussionColumn: View {
             Rectangle()
                 .fill(WorkspaceTheme.borderSubtle)
                 .frame(height: 1)
+
+            // Feature 2: Collapsible Tool Calls Drawer
+            if showTools && !model.toolCalls.isEmpty {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(model.toolCalls.suffix(12).reversed()) { tool in
+                            HStack(spacing: 7) {
+                                Circle()
+                                    .fill(tool.status == "succeeded" ? WorkspaceTheme.success : (tool.status == "failed" ? WorkspaceTheme.danger : WorkspaceTheme.accent))
+                                    .frame(width: 6, height: 6)
+                                Text(tool.name)
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(tool.status)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                    }
+                    .padding(10)
+                }
+                .frame(maxHeight: 160)
+                .background(WorkspaceTheme.paperDim)
+                Rectangle().fill(WorkspaceTheme.borderSubtle).frame(height: 1)
+            }
 
             // Message Stream
             ScrollViewReader { proxy in
@@ -469,6 +553,63 @@ struct DiscussionColumn: View {
                 .padding(.top, 6)
             }
 
+            // Feature 2: Floating / Slash Command or @ Mention Menu
+            if isSlashMode && !slashSuggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(slashSuggestions, id: \.cmd) { item in
+                        Button {
+                            model.draft = item.template
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(item.cmd)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(WorkspaceTheme.accent)
+                                Text(item.label)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(6)
+                .background(WorkspaceTheme.composer, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(WorkspaceTheme.borderSubtle, lineWidth: 1))
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+            } else if openMentionQuery != nil && !mentionSuggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(mentionSuggestions.enumerated()), id: \.offset) { _, item in
+                        Button {
+                            insertMention(item.insert)
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(WorkspaceTheme.accent)
+                                Text(item.label)
+                                    .font(.system(size: 12))
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(6)
+                .background(WorkspaceTheme.composer, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(WorkspaceTheme.borderSubtle, lineWidth: 1))
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+            }
+
             // Modern Floating Composer Dock
             composerDock
                 .padding(.horizontal, 12)
@@ -542,10 +683,24 @@ struct DiscussionColumn: View {
                 }
 
             HStack(spacing: 8) {
-                Text("⌘↩ 发送")
+                Text("/ 指令 · @ 引用 · ⌘↩ 发送")
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
                 Spacer()
+                if model.activeTurnRequestID != nil {
+                    Button {
+                        Task { await model.stopActiveChat() }
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(WorkspaceTheme.danger))
+                    }
+                    .buttonStyle(.plain)
+                    .help("停止当前回复")
+                    .disabled(model.stoppingChat)
+                }
                 Button {
                     pinBottom = true
                     model.submit()
