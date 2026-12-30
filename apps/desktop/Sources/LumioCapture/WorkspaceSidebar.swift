@@ -13,27 +13,14 @@ struct WorkspaceSidebar: View {
             HStack(spacing: 6) {
                 Spacer(minLength: 74)
                 ToolbarIconButton(
-                    systemImage: "square.grid.2x2",
-                    help: "书桌总览 ⌘⇧O",
-                    active: model.overview
-                ) {
-                    withAnimation(.easeOut(duration: 0.16)) { model.overview.toggle() }
-                }
-                ToolbarIconButton(
                     systemImage: "sidebar.left",
                     help: "收起侧栏 ⌘\\"
                 ) {
-                    withAnimation(.easeOut(duration: 0.18)) { model.session.sidebar = false }
+                    model.session.sidebar = false
                 }
             }
             .padding(.horizontal, 10)
             .frame(height: WorkspaceTheme.topBarHeight)
-
-            // Hub Connection & Sync Pill
-            hubStatusPill
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 10)
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -83,23 +70,18 @@ struct WorkspaceSidebar: View {
 
             Divider().opacity(0.45)
 
-            // Footer utility bar
+            // Footer utility bar: Lumio mark + single green/amber connection light
             HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: "sun.horizon.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(WorkspaceTheme.accent)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(model.offline ? WorkspaceTheme.approval : WorkspaceTheme.success)
+                        .frame(width: 7, height: 7)
+                        .help(model.offline ? "离线阅读" : "已连接 \(model.hubHostLabel)")
                     Text("Lumio")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let synced = model.synced, !model.offline {
-                    Text(synced.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                        .help("最近同步时间")
-                }
                 ToolbarIconButton(
                     systemImage: "arrow.clockwise",
                     help: "刷新 ⌘R",
@@ -118,39 +100,6 @@ struct WorkspaceSidebar: View {
         .onChange(of: model.session.selected) { _, next in
             if !next.isEmpty { expanded.insert(next) }
         }
-    }
-
-    private var hubStatusPill: some View {
-        HStack(spacing: 7) {
-            Circle()
-                .fill(model.offline ? WorkspaceTheme.approval : WorkspaceTheme.success)
-                .frame(width: 7, height: 7)
-            Text(model.offline ? "离线阅读" : model.hubHostLabel)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.85))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            if !model.runtimes.isEmpty {
-                Text("\(model.onlineRuntimeCount)/\(model.runtimes.count) 机")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("\(model.desks.count) 桌")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(WorkspaceTheme.borderSubtle, lineWidth: 0.75)
-        )
     }
 
     private var quickSearchTrigger: some View {
@@ -330,11 +279,7 @@ struct WorkspaceSidebar: View {
 
             ForEach(model.activeReadings.prefix(2)) { reading in
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        model.overview = false
-                        model.editingNoteID = nil
-                        model.inbox = true
-                    }
+                    model.showView("inbox")
                 } label: {
                     HStack(spacing: 7) {
                         ProgressView().controlSize(.mini)

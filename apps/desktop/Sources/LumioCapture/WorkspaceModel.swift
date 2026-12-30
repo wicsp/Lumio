@@ -4,14 +4,11 @@ import SwiftUI
 @MainActor
 final class WorkspaceModel: ObservableObject {
     let hub: Hub
+    let discussionStore = DiscussionStore()
+    let operationsStore = OperationsStore()
     private let storage: WorkspaceStorage
     @Published private(set) var layout: WorkLayout?
     @Published var session: DeskSession { didSet { scheduleSave() } }
-    @Published private(set) var conversation: String?
-    @Published private(set) var messages: [WorkMessage] = []
-    @Published private(set) var before: String?
-    @Published private(set) var partial = ""
-    @Published private(set) var sending: String?
     @Published private(set) var synced: Date?
     @Published var notice: String?
     @Published var offline = false
@@ -20,36 +17,18 @@ final class WorkspaceModel: ObservableObject {
     @Published var results: [WorkRef] = []
     @Published var searching = false
     private var resolvingLink = false
-    @Published var loadingHistory = false
     @Published var deskHUD: String?
-    @Published var deskTransitionToken = 0
-    @Published var deskTransitionDirection = 0
     @Published var overview = false
     @Published var inbox = false
     @Published var showTasks = false
     @Published var showPersonal = false
     @Published var showNewDeskSheet = false
-    @Published var showNewNoteSheet = false
-    // Phase 2: Inline Editing & Backlinks
-    @Published var editingNoteID: String?
-    @Published var editTitle = ""
-    @Published var editBody = ""
-    @Published var savingNote = false
-    @Published var editStatus: String?
+    // Inline live-editing save status per note ID (no separate read/edit mode)
+    @Published private(set) var noteSaveStatus: [String: String] = [:]
     @Published private(set) var backlinks: [String: WorkNoteLinks] = [:]
-    @Published var showBacklinks = false
-    // Phase 3 & Features 1-4: Inbox, Readings, Runtimes, Tools, Tasks, Personal
-    @Published private(set) var proposals: [WorkProposal] = []
-    @Published private(set) var readings: [WorkReadingItem] = []
-    @Published private(set) var runtimes: [WorkRuntime] = []
-    @Published private(set) var toolCalls: [WorkToolCall] = []
-    @Published private(set) var tasks: [WorkTaskItem] = []
-    @Published private(set) var personal: WorkPersonalSnapshot?
-    @Published var decidingProposals: Set<String> = []
-    @Published var stoppingChat = false
-    @Published var dispatchingTasks: Set<String> = []
-    @Published var togglingTodos: Set<String> = []
+    private var noteSaveJobs: [String: Task<Void, Never>] = [:]
     private var hudJob: Task<Void, Never>?
+    private var readingFeedJob: Task<Void, Never>?
     private var savedChrome: (sidebar: Bool, discussion: Bool)?
     @Published private var notes: [String: WorkNote] = [:]
     @Published private var pdfs: [String: Data] = [:]
@@ -62,6 +41,72 @@ final class WorkspaceModel: ObservableObject {
     private var invalidated = false
     private var refreshing = false
     private var paused = false
+
+    // Forwarded properties into granular @Observable stores (preserves clean API & tests)
+    var conversation: String? {
+        get { discussionStore.conversation }
+        set { discussionStore.conversation = newValue }
+    }
+    var messages: [WorkMessage] {
+        get { discussionStore.messages }
+        set { discussionStore.messages = newValue }
+    }
+    var before: String? {
+        get { discussionStore.before }
+        set { discussionStore.before = newValue }
+    }
+    var partial: String {
+        get { discussionStore.partial }
+        set { discussionStore.partial = newValue }
+    }
+    var sending: String? {
+        get { discussionStore.sending }
+        set { discussionStore.sending = newValue }
+    }
+    var loadingHistory: Bool {
+        get { discussionStore.loadingHistory }
+        set { discussionStore.loadingHistory = newValue }
+    }
+    var stoppingChat: Bool {
+        get { discussionStore.stoppingChat }
+        set { discussionStore.stoppingChat = newValue }
+    }
+    var toolCalls: [WorkToolCall] {
+        get { discussionStore.toolCalls }
+        set { discussionStore.toolCalls = newValue }
+    }
+    var proposals: [WorkProposal] {
+        get { operationsStore.proposals }
+        set { operationsStore.proposals = newValue }
+    }
+    var readings: [WorkReadingItem] {
+        get { operationsStore.readings }
+        set { operationsStore.readings = newValue }
+    }
+    var runtimes: [WorkRuntime] {
+        get { operationsStore.runtimes }
+        set { operationsStore.runtimes = newValue }
+    }
+    var tasks: [WorkTaskItem] {
+        get { operationsStore.tasks }
+        set { operationsStore.tasks = newValue }
+    }
+    var personal: WorkPersonalSnapshot? {
+        get { operationsStore.personal }
+        set { operationsStore.personal = newValue }
+    }
+    var decidingProposals: Set<String> {
+        get { operationsStore.decidingProposals }
+        set { operationsStore.decidingProposals = newValue }
+    }
+    var dispatchingTasks: Set<String> {
+        get { operationsStore.dispatchingTasks }
+        set { operationsStore.dispatchingTasks = newValue }
+    }
+    var togglingTodos: Set<String> {
+        get { operationsStore.togglingTodos }
+        set { operationsStore.togglingTodos = newValue }
+    }
 
     init(hub: Hub, root: URL? = nil) {
         self.hub = hub
@@ -96,7 +141,33 @@ final class WorkspaceModel: ObservableObject {
         sendJob?.cancel()
         acceptJob?.cancel()
         hudJob?.cancel()
+        readingFeedJob?.cancel()
+        for job in noteSaveJobs.values { job.cancel() }
+        noteSaveJobs.removeAll()
         storage.erase()
+    }
+    func startReadingFeedLoop() {
+        guard readingFeedJob == nil, !invalidated else { return }
+        readingFeedJob = Task { [weak self] in
+            while let self, !Task.isCancelled, !self.invalidated {
+                do {
+                    if let feed = try await self.hub.workReadingsFeed(revision: self.operationsStore.readingRevision) {
+                        guard !self.invalidated else { return }
+                        self.operationsStore.readingRevision = feed.revision
+                        self.operationsStore.readings = feed.items
+                    } else {
+                        return // Hub doesn't support readings feed (404)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    try? await Task.sleep(for: .seconds(6))
+                }
+            }
+        }
+    }
+    func stopReadingFeedLoop() {
+        readingFeedJob?.cancel()
+        readingFeedJob = nil
     }
     var desks: [WorkDesk] { layout?.desks ?? [] }
     var desk: WorkDesk? { desks.first { $0.id == session.selected } }
@@ -106,8 +177,16 @@ final class WorkspaceModel: ObservableObject {
         refs.map { ref in
             let note = notes[ref.id]
             let pdf = showSource.contains(ref.id) ? nil : pdfs[ref.id]
-            return ReaderPage(id: ref.id, title: note?.title ?? ref.title,
-                              markdown: pdf == nil ? note?.body ?? failures[ref.id] : nil, pdf: pdf)
+            let body = session.noteDrafts[ref.id] ?? note?.body ?? failures[ref.id]
+            return ReaderPage(
+                id: ref.id,
+                title: note?.title ?? ref.title,
+                markdown: pdf == nil ? body : nil,
+                pdf: pdf,
+                editable: pdf == nil && note?.revision != nil,
+                saveStatus: noteSaveStatus[ref.id],
+                backlinkCount: backlinks[ref.id]?.allIncoming.count ?? 0
+            )
         }
     }
     var canTogglePDF: Bool { focus.flatMap { pdfs[$0] } != nil }
@@ -136,37 +215,15 @@ final class WorkspaceModel: ObservableObject {
     var focusedNote: WorkNote? {
         focus.flatMap { notes[$0] }
     }
-    var canEditFocusedNote: Bool {
-        guard let note = focusedNote, note.revision != nil else { return false }
-        return !canTogglePDF || displayingSource
-    }
-    var isEditing: Bool { editingNoteID != nil }
-    var isEditDirty: Bool {
-        guard let id = editingNoteID, let note = notes[id] else { return false }
-        return editTitle != note.title || editBody != note.body
-    }
     var focusedBacklinks: WorkNoteLinks? {
         focus.flatMap { backlinks[$0] }
     }
-    var inboxCount: Int {
-        proposals.count + readings.filter(\.isUnread).count
-    }
-    var activeReadings: [WorkReadingItem] {
-        readings.filter(\.isActive)
-    }
-    var onlineRuntimeCount: Int {
-        runtimes.filter(\.online).count
-    }
-    var openHumanTaskCount: Int {
-        tasks.filter(\.isHumanTurn).count
-    }
-    var openPersonalTodoCount: Int {
-        personal?.todos.filter { !$0.completed }.count ?? 0
-    }
-    var activeTurnRequestID: String? {
-        if let sending { return sending }
-        return messages.last(where: { $0.role == "user" && $0.status == "running" })?.requestID
-    }
+    var inboxCount: Int { operationsStore.inboxCount }
+    var activeReadings: [WorkReadingItem] { operationsStore.activeReadings }
+    var onlineRuntimeCount: Int { operationsStore.onlineRuntimeCount }
+    var openHumanTaskCount: Int { operationsStore.openHumanTaskCount }
+    var openPersonalTodoCount: Int { operationsStore.openPersonalTodoCount }
+    var activeTurnRequestID: String? { discussionStore.activeTurnRequestID }
     var isCenterShowingDesk: Bool {
         !overview && !inbox && !showTasks && !showPersonal
     }
@@ -177,7 +234,6 @@ final class WorkspaceModel: ObservableObject {
         showPersonal = false
     }
     func showView(_ target: String) {
-        editingNoteID = nil
         clearSecondaryViews()
         switch target {
         case "overview": overview = true
@@ -186,6 +242,68 @@ final class WorkspaceModel: ObservableObject {
         case "personal": showPersonal = true
         default: break
         }
+    }
+    /// Live inline edit from Paper card: persists draft locally immediately and debounces Hub save.
+    func updateNoteBody(_ id: String, body: String) {
+        guard let current = notes[id], current.revision != nil else { return }
+        if body == current.body {
+            session.noteDrafts[id] = nil
+            noteSaveStatus[id] = nil
+            noteSaveJobs[id]?.cancel()
+            return
+        }
+        session.noteDrafts[id] = body
+        noteSaveStatus[id] = "未保存"
+        noteSaveJobs[id]?.cancel()
+        noteSaveJobs[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            await self?.saveNoteNow(id)
+        }
+    }
+    func saveNoteNow(_ id: String) async {
+        guard let current = notes[id], let revision = current.revision,
+              let draftBody = session.noteDrafts[id], draftBody != current.body else { return }
+        noteSaveJobs[id]?.cancel()
+        noteSaveStatus[id] = "保存中…"
+        do {
+            let updated = try await hub.workUpdateNote(id: id, title: current.title, body: draftBody, expectedRevision: revision)
+            guard !invalidated else { return }
+            notes[id] = updated
+            storage.store(updated)
+            if session.noteDrafts[id] == draftBody {
+                session.noteDrafts[id] = nil
+                noteSaveStatus[id] = "已保存"
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    if self?.noteSaveStatus[id] == "已保存" { self?.noteSaveStatus[id] = nil }
+                }
+            }
+        } catch let failure as Hub.RequestFailure where failure.status == 409 {
+            noteSaveStatus[id] = "版本冲突"
+            notice = "笔记「\(current.title)」已在别处修改，请刷新后再保存"
+        } catch {
+            noteSaveStatus[id] = "保存失败"
+        }
+    }
+    /// Fetch snippet for hover preview card over a wiki/lumio link.
+    func previewLink(_ link: String) async -> (title: String, snippet: String)? {
+        let target = link.hasPrefix("lumio:") ? String(link.dropFirst(6)) : link
+        if let cached = notes[target] ?? notes.values.first(where: { $0.title == target }) {
+            let clean = cached.body.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (cached.title, String(clean.prefix(200)))
+        }
+        if target.range(of: #"^[a-z]+_[0-9A-Z]{26}$"#, options: .regularExpression) != nil,
+           let fetched = try? await hub.workNote(target) {
+            let clean = fetched.body.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (fetched.title, String(clean.prefix(200)))
+        }
+        if let hits = try? await hub.workSearch(target),
+           let hit = hits.first(where: { $0.title == target }) ?? hits.first,
+           let fetched = try? await hub.workNote(hit.id) {
+            let clean = fetched.body.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (fetched.title, String(clean.prefix(200)))
+        }
+        return nil
     }
     func createDesk(title: String, scope: String) async {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -208,23 +326,6 @@ final class WorkspaceModel: ObservableObject {
             await refresh()
         } catch {
             notice = "关闭书桌失败：\(error.localizedDescription)"
-        }
-    }
-    func createNote(title: String, body: String) async {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        do {
-            let ref = try await hub.workCreateIdea(title: trimmed, body: body)
-            showNewNoteSheet = false
-            clearSecondaryViews()
-            open(ref)
-            if let loaded = try? await hub.workNote(ref.id) {
-                notes[ref.id] = loaded
-                storage.store(loaded)
-                beginEditingFocusedNote()
-            }
-        } catch {
-            notice = "新建笔记失败：\(error.localizedDescription)"
         }
     }
     func stopActiveChat() async {
@@ -273,7 +374,6 @@ final class WorkspaceModel: ObservableObject {
         if let range = combined.range(of: notePattern, options: .regularExpression) {
             let noteID = String(combined[range])
             clearSecondaryViews()
-            editingNoteID = nil
             openLink("lumio:" + noteID)
             return
         }
@@ -286,46 +386,6 @@ final class WorkspaceModel: ObservableObject {
     var activeContextTitle: String? {
         draftTitle ?? focusedTitle
     }
-    func beginEditingFocusedNote() {
-        guard let note = focusedNote, note.revision != nil else {
-            notice = "当前笔记暂不支持内联编辑（请先刷新获取最新版本）"
-            return
-        }
-        if canTogglePDF && !displayingSource { showSource.insert(note.id) }
-        overview = false
-        inbox = false
-        editingNoteID = note.id
-        editTitle = note.title
-        editBody = note.body
-        editStatus = nil
-    }
-    func cancelEditing() {
-        editingNoteID = nil
-        editStatus = nil
-    }
-    func saveEditing(exitAfter: Bool = false) async {
-        guard let id = editingNoteID, let current = notes[id], let revision = current.revision else { return }
-        let trimmedTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty else { editStatus = "标题不能为空"; return }
-        guard !savingNote else { return }
-        savingNote = true
-        editStatus = "保存中…"
-        defer { savingNote = false }
-        do {
-            let updated = try await hub.workUpdateNote(id: id, title: trimmedTitle, body: editBody, expectedRevision: revision)
-            guard !invalidated else { return }
-            notes[id] = updated
-            storage.store(updated)
-            editTitle = updated.title
-            editBody = updated.body
-            editStatus = "已保存"
-            if exitAfter { editingNoteID = nil }
-        } catch let failure as Hub.RequestFailure where failure.status == 409 {
-            editStatus = "版本冲突：笔记已在别处修改，请先刷新"
-        } catch {
-            editStatus = "保存失败：\(error.localizedDescription)"
-        }
-    }
     func loadBacklinks(for id: String? = nil) {
         guard let target = id ?? focus, !invalidated else { return }
         Task {
@@ -337,19 +397,22 @@ final class WorkspaceModel: ObservableObject {
         guard !invalidated else { return }
         let conv = conversation
         async let fetchedProposals: [WorkProposal]? = try? hub.workProposals()
-        async let fetchedFeed: WorkReadingFeed? = try? hub.workReadingsFeed()
+        async let fetchedFeed: WorkReadingFeed? = operationsStore.readingRevision == nil ? (try? hub.workReadingsFeed()) : nil
         async let fetchedRuntimes: [WorkRuntime]? = try? hub.workRuntimes()
         async let fetchedTasks: [WorkTaskItem]? = try? hub.workTasks()
         async let fetchedPersonal: WorkPersonalSnapshot? = try? hub.workPersonalView()
         async let fetchedTools: [WorkToolCall]? = conv == nil ? nil : (try? hub.workAssistantTools(conversation: conv!))
         let (p, f, r, t, pers, tl) = await (fetchedProposals, fetchedFeed, fetchedRuntimes, fetchedTasks, fetchedPersonal, fetchedTools)
         guard !invalidated else { return }
-        if let p { proposals = p }
-        if let f { readings = f.items }
-        if let r { runtimes = r }
-        if let t { tasks = t }
-        if let pers { personal = pers }
-        if let tl { toolCalls = tl }
+        if let p { operationsStore.proposals = p }
+        if let f {
+            operationsStore.readingRevision = f.revision
+            operationsStore.readings = f.items
+        }
+        if let r { operationsStore.runtimes = r }
+        if let t { operationsStore.tasks = t }
+        if let pers { operationsStore.personal = pers }
+        if let tl { discussionStore.toolCalls = tl }
     }
     func decideProposal(_ id: String, accept: Bool) async {
         guard decidingProposals.insert(id).inserted else { return }
@@ -389,9 +452,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
     func openReadingSource(_ sourceID: String) {
-        inbox = false
-        overview = false
-        editingNoteID = nil
+        clearSecondaryViews()
         openLink("lumio:" + sourceID)
     }
     var hubHostLabel: String {
@@ -464,14 +525,7 @@ final class WorkspaceModel: ObservableObject {
     }
     func visit(_ id: String, showHUD: Bool = false) {
         guard let layout, session.selected != id else { return }
-        let oldIndex = desks.firstIndex(where: { $0.id == session.selected })
-        let newIndex = desks.firstIndex(where: { $0.id == id })
-        if let oldIndex, let newIndex {
-            deskTransitionDirection = newIndex > oldIndex ? 1 : -1
-            deskTransitionToken += 1
-        }
         clearSecondaryViews()
-        editingNoteID = nil
         session.visit(id, in: layout)
         restore()
         loadPages()

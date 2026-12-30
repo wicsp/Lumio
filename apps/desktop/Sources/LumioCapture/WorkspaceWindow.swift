@@ -42,6 +42,7 @@ final class WorkspaceWindow: NSObject, NSWindowDelegate {
         guard sync == nil else { return }
         sync = Task { [weak model] in
             await model?.refresh()
+            model?.startReadingFeedLoop()
             while let model, !Task.isCancelled {
                 let active = !model.session.outbox.isEmpty || model.messages.contains { $0.status == "running" }
                 do { try await Task.sleep(for: .seconds(active ? 3 : 18)) } catch { return }
@@ -53,6 +54,7 @@ final class WorkspaceWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         sync?.cancel()
         sync = nil
+        model.stopReadingFeedLoop()
         model.flush()
     }
 
@@ -70,102 +72,48 @@ struct WorkspaceView: View {
     }
 
     private var centerTopBar: some View {
-        HStack(spacing: 8) {
+        let titleText = model.showTasks ? "任务"
+            : model.showPersonal ? "日程与待办"
+            : model.inbox ? "Agent 收件箱"
+            : model.overview ? "书桌总览"
+            : (model.desk?.title ?? "书桌")
+
+        return HStack(spacing: 8) {
             if !model.session.sidebar {
                 // Leave room for macOS traffic lights when the left rail is collapsed
                 Spacer().frame(width: 68)
                 ToolbarIconButton(systemImage: "sidebar.left", help: "展开侧栏 ⌘\\") {
-                    withAnimation(.easeOut(duration: 0.18)) { model.session.sidebar = true }
+                    model.session.sidebar = true
                 }
-            }
-
-            // Active Desk selector pill
-            Menu {
-                ForEach(model.desks) { desk in
-                    Button { model.visit(desk.id) } label: {
-                        if model.session.selected == desk.id {
-                            Label(desk.title, systemImage: "checkmark")
-                        } else {
-                            Text(desk.title)
+                Menu {
+                    ForEach(model.desks) { desk in
+                        Button { model.visit(desk.id) } label: {
+                            if model.session.selected == desk.id {
+                                Label(desk.title, systemImage: "checkmark")
+                            } else {
+                                Text(desk.title)
+                            }
                         }
                     }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(
-                        model.showTasks ? "任务"
-                            : model.showPersonal ? "日程与待办"
-                            : model.inbox ? "Agent 收件箱"
-                            : model.overview ? "书桌总览"
-                            : (model.desk?.title ?? "书桌")
-                    )
+                } label: {
+                    Text(titleText)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if model.isCenterShowingDesk, let i = deskIndex {
-                        Text("\(i + 1)/\(model.desks.count)")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.primary.opacity(0.055), in: Capsule())
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 320, alignment: .leading)
-
-            if !model.overview, let i = deskIndex {
-                HStack(spacing: 2) {
-                    ToolbarIconButton(
-                        systemImage: "chevron.up",
-                        help: "上一张书桌 ⌘⌥↑",
-                        disabled: i == 0,
-                        size: 24
-                    ) { model.step(-1) }
-                    ToolbarIconButton(
-                        systemImage: "chevron.down",
-                        help: "下一张书桌 ⌘⌥↓",
-                        disabled: i + 1 == model.desks.count,
-                        size: 24
-                    ) { model.step(1) }
-                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(titleText)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.leading, 4)
             }
 
             Spacer(minLength: 8)
-
-            if model.isCenterShowingDesk && model.canEditFocusedNote && !model.isEditing {
-                Button {
-                    model.beginEditingFocusedNote()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("编辑")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(.primary.opacity(0.82))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.055), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("内联编辑笔记 ⌘E")
-            }
-
-            if model.isCenterShowingDesk && !model.isEditing {
-                ToolbarIconButton(systemImage: "square.and.pencil", help: "新建笔记 ⌘N") {
-                    model.showNewNoteSheet = true
-                }
-            }
 
             if model.isCenterShowingDesk && model.canTogglePDF {
                 Button {
@@ -185,36 +133,16 @@ struct WorkspaceView: View {
                 .buttonStyle(.plain)
             }
 
-            if !model.overview && model.desk?.home != nil {
-                ToolbarIconButton(systemImage: "house", help: "打开书桌首页") {
-                    model.reopenHome()
+            if !model.session.sidebar {
+                ToolbarIconButton(systemImage: "magnifyingglass", help: "搜索笔记与书桌 ⌘K") {
+                    model.query = ""
+                    model.search = true
                 }
-            }
-
-            ToolbarIconButton(
-                systemImage: "square.grid.2x2",
-                help: "书桌总览 ⌘⇧O",
-                active: model.overview
-            ) {
-                withAnimation(.easeOut(duration: 0.16)) { model.overview.toggle() }
-            }
-
-            ToolbarIconButton(
-                systemImage: model.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                help: "专注模式 ⌘⇧F",
-                active: model.isFocusMode
-            ) {
-                withAnimation(.easeOut(duration: 0.18)) { model.toggleFocusMode() }
-            }
-
-            ToolbarIconButton(systemImage: "magnifyingglass", help: "搜索笔记与书桌 ⌘K") {
-                model.query = ""
-                model.search = true
             }
 
             if !model.session.discussion {
                 ToolbarIconButton(systemImage: "sidebar.right", help: "展开主讨论 ⌘⇧L") {
-                    withAnimation(.easeOut(duration: 0.18)) { model.session.discussion = true }
+                    model.session.discussion = true
                 }
             }
         }
@@ -247,19 +175,12 @@ struct WorkspaceView: View {
                     ZStack {
                         if model.showTasks {
                             WorkspaceTasksView(model: model)
-                                .transition(.opacity)
                         } else if model.showPersonal {
                             WorkspacePersonalView(model: model)
-                                .transition(.opacity)
                         } else if model.inbox {
                             WorkspaceInboxView(model: model)
-                                .transition(.opacity)
                         } else if model.overview {
                             DeskOverviewGrid(model: model)
-                                .transition(.opacity.combined(with: .scale(scale: 0.985)))
-                        } else if model.isEditing {
-                            InlineNoteEditorView(model: model)
-                                .transition(.opacity)
                         } else if model.layout == nil && model.notice == nil {
                             VStack(spacing: 12) {
                                 ProgressView()
@@ -272,30 +193,26 @@ struct WorkspaceView: View {
                         } else if model.pages.isEmpty {
                             emptyDeskView
                         } else {
-                            VStack(spacing: 0) {
-                                WorkspaceReader(
-                                    deskID: model.session.selected,
-                                    pages: model.pages,
-                                    selectedID: model.focus,
-                                    positions: $model.session.offsets,
-                                    select: model.select,
-                                    openLink: model.openLink,
-                                    close: { model.session.close($0) },
-                                    switchDesk: model.step,
-                                    pinToDiscussion: { model.pinToDiscussion($0) }
-                                )
-                                .padding(.horizontal, 16)
-                                .padding(.top, 4)
-                                .padding(.bottom, model.pages.count > 1 ? 46 : 12)
-
-                                if let links = model.focusedBacklinks, !links.isEmpty {
-                                    BacklinksStrip(links: links, onOpen: { id in model.openLink("lumio:" + id) })
-                                }
-                            }
+                            WorkspaceReader(
+                                deskID: model.session.selected,
+                                pages: model.pages,
+                                selectedID: model.focus,
+                                positions: $model.session.offsets,
+                                select: model.select,
+                                openLink: model.openLink,
+                                close: { model.session.close($0) },
+                                switchDesk: model.step,
+                                onEditBody: { id, body in model.updateNoteBody(id, body: body) },
+                                onPreviewLink: { target in await model.previewLink(target) },
+                                onBacklinks: { id in model.backlinks[id] }
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
+                            .padding(.bottom, model.pages.count > 1 ? 46 : 16)
                         }
 
-                        // Floating Paper Rail at bottom center
-                        if model.isCenterShowingDesk && !model.isEditing && !model.pages.isEmpty {
+                        // Floating Paper Rail at bottom center (fixed position, never pushed by backlinks)
+                        if model.isCenterShowingDesk && !model.pages.isEmpty {
                             VStack {
                                 Spacer()
                                 PaperRailView(
@@ -304,7 +221,7 @@ struct WorkspaceView: View {
                                     onSelect: model.select,
                                     onAdd: { model.query = ""; model.search = true }
                                 )
-                                .padding(.bottom, (model.focusedBacklinks?.isEmpty == false) ? 46 : 10)
+                                .padding(.bottom, 10)
                             }
                         }
 
@@ -360,7 +277,6 @@ struct WorkspaceView: View {
         .tint(WorkspaceTheme.accent)
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $model.showNewDeskSheet) { NewDeskSheet(model: model) }
-        .sheet(isPresented: $model.showNewNoteSheet) { NewNoteSheet(model: model) }
     }
 
     private func noticeBanner(_ text: String) -> some View {
@@ -456,32 +372,23 @@ struct WorkspaceView: View {
         ZStack {
             Button("") { model.query = ""; model.search = true }.keyboardShortcut("k", modifiers: .command)
             Button("") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: .command)
-            Button("") { withAnimation(.easeOut(duration: 0.18)) { model.session.sidebar.toggle() } }
+            Button("") { model.session.sidebar.toggle() }
                 .keyboardShortcut("\\", modifiers: .command)
-            Button("") { withAnimation(.easeOut(duration: 0.18)) { model.session.discussion.toggle() } }
+            Button("") { model.session.discussion.toggle() }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.18)) { model.toggleFocusMode() } }
+            Button("") { model.toggleFocusMode() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.overview { model.clearSecondaryViews() } else { model.showView("overview") } } }
+            Button("") { if model.overview { model.clearSecondaryViews() } else { model.showView("overview") } }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.inbox { model.clearSecondaryViews() } else { model.showView("inbox") } } }
+            Button("") { if model.inbox { model.clearSecondaryViews() } else { model.showView("inbox") } }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.showTasks { model.clearSecondaryViews() } else { model.showView("tasks") } } }
+            Button("") { if model.showTasks { model.clearSecondaryViews() } else { model.showView("tasks") } }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
-            Button("") { withAnimation(.easeOut(duration: 0.16)) { if model.showPersonal { model.clearSecondaryViews() } else { model.showView("personal") } } }
+            Button("") { if model.showPersonal { model.clearSecondaryViews() } else { model.showView("personal") } }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-            Button("") { model.showNewNoteSheet = true }
-                .keyboardShortcut("n", modifiers: .command)
             Button("") {
-                if model.isEditing {
-                    Task {
-                        if model.isEditDirty { await model.saveEditing(exitAfter: true) }
-                        else { model.cancelEditing() }
-                    }
-                } else if model.canEditFocusedNote {
-                    model.beginEditingFocusedNote()
-                }
-            }.keyboardShortcut("e", modifiers: .command)
+                if let id = model.focus { Task { await model.saveNoteNow(id) } }
+            }.keyboardShortcut("s", modifiers: .command)
             Button("") { model.step(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
             Button("") { model.step(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
             Button("") { model.stepPaper(-1) }.keyboardShortcut("[", modifiers: .command)
@@ -869,45 +776,6 @@ private struct NewDeskSheet: View {
         }
         .padding(22)
         .frame(width: 420)
-        .onAppear { focused = true }
-    }
-}
-
-private struct NewNoteSheet: View {
-    @ObservedObject var model: WorkspaceModel
-    @State private var title = ""
-    @State private var bodyText = ""
-    @State private var creating = false
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("新建笔记")
-                .font(.system(size: 16, weight: .semibold))
-            TextField("笔记标题", text: $title)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-            TextField("可选：先写几句想法（创建后会直接铺上当前书桌）", text: $bodyText, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(3...6)
-            HStack {
-                Spacer()
-                Button("取消") { model.showNewNoteSheet = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("创建并打开") {
-                    guard !creating else { return }
-                    creating = true
-                    Task {
-                        await model.createNote(title: title, body: bodyText)
-                        creating = false
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(creating || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(22)
-        .frame(width: 440)
         .onAppear { focused = true }
     }
 }

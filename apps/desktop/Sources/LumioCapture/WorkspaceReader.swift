@@ -7,6 +7,9 @@ struct ReaderPage: Identifiable, Equatable {
     let title: String
     let markdown: String?
     let pdf: Data?
+    var editable: Bool = false
+    var saveStatus: String? = nil
+    var backlinkCount: Int = 0
 }
 
 struct WorkspaceReader: NSViewRepresentable {
@@ -18,7 +21,9 @@ struct WorkspaceReader: NSViewRepresentable {
     let openLink: (String) -> Void
     let close: (String) -> Void
     let switchDesk: (Int) -> Void
-    var pinToDiscussion: ((String) -> Void)? = nil
+    var onEditBody: ((String, String) -> Void)? = nil
+    var onPreviewLink: ((String) async -> (title: String, snippet: String)?)? = nil
+    var onBacklinks: ((String) -> WorkNoteLinks?)? = nil
 
     func makeNSView(context: Context) -> ReaderStrip { ReaderStrip(frame: .zero) }
     func updateNSView(_ view: ReaderStrip, context: Context) { view.apply(self) }
@@ -54,26 +59,24 @@ private class TopDown: NSView {
 final class ReaderStrip: NSScrollView {
     private let row = TopDown()
     private var cards = [Paper]()
-    // Keep the previous desk's rendered views for immediate back-and-forth comparisons.
-    // A different document revision always gets a new view.
     private var previous: (desk: String, cards: [Paper])?
     private var input: WorkspaceReader?
     private var monitor: Any?
     private var gesture = DeskGesture()
-    private var snap: DispatchWorkItem?
+    private var saveXWork: DispatchWorkItem?
     private var horizontal: Bool?
     private var pageIndex = 0.0
     private var strideWidth: CGFloat = 1
     private var lastSize = NSSize.zero
     private var needsReveal = false
-    private var gap: CGFloat { 16 }
+    private var gap: CGFloat { 18 }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         drawsBackground = false
         hasHorizontalScroller = false
         hasVerticalScroller = false
-        horizontalScrollElasticity = .none
+        horizontalScrollElasticity = .allowed
         verticalScrollElasticity = .none
         documentView = row
     }
@@ -83,7 +86,7 @@ final class ReaderStrip: NSScrollView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-        guard window != nil else { snap?.cancel(); return }
+        guard window != nil else { saveXWork?.cancel(); return }
         // PDFKit's internal scroll view consumes both axes. Route only events over this reader.
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown]) { [weak self] event in
             guard let self, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
@@ -91,7 +94,7 @@ final class ReaderStrip: NSScrollView {
             let point = row.convert(event.locationInWindow, from: nil)
             let card = cards.first { $0.frame.contains(point) }
             if event.type == .leftMouseDown {
-                if let card { focus(card); card.trackUserScroll() }
+                if let card { focus(card) }
                 return event
             }
             return route(event, card: card, y: point.y) ? nil : event
@@ -104,12 +107,17 @@ final class ReaderStrip: NSScrollView {
 
     func apply(_ next: WorkspaceReader) {
         let changedDesk = input?.deskID != next.deskID
-        let changedPages = changedDesk || input?.pages != next.pages
+        let oldContent = input?.pages.map { ($0.id, $0.title, $0.markdown, $0.pdf, $0.editable) }
+        let newContent = next.pages.map { ($0.id, $0.title, $0.markdown, $0.pdf, $0.editable) }
+        let changedPages = changedDesk || oldContent?.count != newContent.count || zip(oldContent ?? [], newContent).contains {
+            $0.0 != $1.0 || $0.1 != $1.1 || $0.2 != $1.2 || $0.3 != $1.3 || $0.4 != $1.4
+        }
         let changedFocus = changedDesk || input?.selectedID != next.selectedID
         let oldDesk = input?.deskID
         input = next
+
         if changedDesk {
-            snap?.cancel()
+            saveXWork?.cancel()
             pageIndex = max(0, next.positions["\(next.deskID)/x"] ?? 0)
         }
         if changedPages {
@@ -120,8 +128,9 @@ final class ReaderStrip: NSScrollView {
                 cards.forEach { $0.removeFromSuperview() }
             }
             cards = next.pages.map { page in
-                if let index = remaining.firstIndex(where: { $0.page == page }) {
+                if let index = remaining.firstIndex(where: { $0.matchesContent(of: page) }) {
                     let reused = remaining.remove(at: index)
+                    reused.updateMeta(saveStatus: page.saveStatus, backlinkCount: page.backlinkCount)
                     if reused.superview !== row { row.addSubview(reused) }
                     return reused
                 }
@@ -129,17 +138,24 @@ final class ReaderStrip: NSScrollView {
                 let card = Paper(page: page, initial: next.positions[key] ?? 0)
                 card.close = { [weak self] in self?.input?.close(page.id) }
                 card.link = { [weak self] value in self?.input?.openLink(value) }
-                card.pin = { [weak self] in self?.input?.pinToDiscussion?(page.id) }
                 card.record = { [weak self] y in self?.record(y, key: key) }
+                card.onEditBody = { [weak self] text in self?.input?.onEditBody?(page.id, text) }
+                card.onPreviewLink = { [weak self] target in await self?.input?.onPreviewLink?(target) }
+                card.onBacklinks = { [weak self] in self?.input?.onBacklinks?(page.id) }
                 row.addSubview(card)
                 return card
             }
             remaining.forEach { $0.removeFromSuperview() }
             lastSize = .zero
+        } else {
+            // Update lightweight header metadata (save status / backlink badge) without rebuilding or re-laying out text views!
+            for (card, page) in zip(cards, next.pages) {
+                card.updateMeta(saveStatus: page.saveStatus, backlinkCount: page.backlinkCount)
+            }
         }
         if changedFocus || changedPages {
             for card in cards { card.focused = card.page.id == next.selectedID }
-            needsReveal = changedFocus || !changedDesk && changedPages
+            needsReveal = changedFocus || (!changedDesk && changedPages)
             needsLayout = true
         }
     }
@@ -155,39 +171,55 @@ final class ReaderStrip: NSScrollView {
         guard size.width > 0, size.height > 0, let input else { return }
         if size != lastSize {
             lastSize = size
-            let width = cards.count == 1 ? min(size.width, 820)
-                : (size.width >= 900 ? (size.width - gap) / 2 : size.width)
+            // Consistent comfortable editorial card width (free horizontal flow, no forced 50/50 split)
+            let width: CGFloat
+            if cards.count == 1 {
+                width = min(size.width, 780)
+            } else if size.width >= 960 {
+                width = min(max(540, size.width * 0.56), 680)
+            } else {
+                width = min(size.width, 640)
+            }
             strideWidth = width + gap
             let left = cards.count == 1 ? (size.width - width) / 2 : 0
             row.frame.size = NSSize(width: max(size.width, strideWidth * CGFloat(cards.count) - gap), height: size.height)
             for (index, card) in cards.enumerated() {
                 card.frame = NSRect(x: left + CGFloat(index) * strideWidth, y: 0, width: width, height: size.height)
             }
-            move(to: pageIndex)
+            move(to: pageIndex, animated: false)
             needsReveal = true
         }
         if needsReveal {
             needsReveal = false
             if let card = cards.first(where: { $0.page.id == input.selectedID }) {
+                let animate = window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 if card.frame.minX < contentView.bounds.minX - 1 {
-                    move(to: card.frame.minX / strideWidth)
+                    move(to: card.frame.minX / strideWidth, animated: animate)
                 } else if card.frame.maxX > contentView.bounds.maxX + 1 {
-                    move(to: (card.frame.maxX - size.width) / strideWidth)
+                    move(to: (card.frame.maxX - size.width) / strideWidth, animated: animate)
                 }
             }
         }
     }
 
-    private func move(to index: CGFloat) {
-        let x = max(0, min(index * strideWidth, row.frame.width - contentSize.width))
-        pageIndex = x / strideWidth
-        contentView.scroll(to: NSPoint(x: x, y: 0))
-        reflectScrolledClipView(contentView)
+    private func move(to index: CGFloat, animated: Bool) {
+        let maxX = max(0, row.frame.width - contentSize.width)
+        let x = max(0, min(index * strideWidth, maxX))
+        pageIndex = strideWidth > 0 ? x / strideWidth : 0
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.contentView.animator().setBoundsOrigin(NSPoint(x: x, y: 0))
+            }
+        } else {
+            contentView.scroll(to: NSPoint(x: x, y: 0))
+            reflectScrolledClipView(contentView)
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Nested scroll views can forward unused vertical deltas at their edges.
-        // Switching desks is exclusively handled at the original event location.
+        // Vertical desk switching is handled exclusively in route().
     }
 
     private func route(_ event: NSEvent, card: Paper?, y: CGFloat) -> Bool {
@@ -200,11 +232,8 @@ final class ReaderStrip: NSScrollView {
             if dx != 0 { slide(dx * factor) }
             return true
         }
-        if let card, y >= Paper.headerHeight {
-            if dy != 0 {
-                focus(card)
-                card.trackUserScroll()
-            }
+        if card != nil, y >= Paper.headerHeight {
+            // Let the inner document scroll view handle vertical scrolling natively at full 120Hz speed!
             return false
         }
         if let step = gesture.step(delta: dy * factor, at: event.timestamp, begins: event.phase.contains(.began),
@@ -214,32 +243,28 @@ final class ReaderStrip: NSScrollView {
         return true
     }
 
+    /// Free, stepless horizontal glide (no forced magnetic snap-back).
     func slide(_ dx: CGFloat) {
         guard row.frame.width - contentSize.width > 1, let input else { return }
-        move(to: pageIndex + dx / strideWidth)
-        snap?.cancel()
+        let maxX = max(0, row.frame.width - contentSize.width)
+        let nextX = max(0, min(contentView.bounds.minX + dx, maxX))
+        pageIndex = strideWidth > 0 ? nextX / strideWidth : 0
+        contentView.scroll(to: NSPoint(x: nextX, y: 0))
+        reflectScrolledClipView(contentView)
+
+        saveXWork?.cancel()
         let desk = input.deskID
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.input?.deskID == desk else { return }
-            let destination = pageIndex.rounded()
-            if window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                pageIndex = destination
-                NSAnimationContext.runAnimationGroup { animation in
-                    animation.duration = 0.16
-                    animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    self.contentView.animator().setBoundsOrigin(NSPoint(x: destination * self.strideWidth, y: 0))
-                }
-            } else {
-                move(to: destination)
-            }
-            record(pageIndex, key: "\(desk)/x")
-            let viewport = NSRect(x: pageIndex * strideWidth, y: 0, width: contentSize.width, height: contentSize.height)
-            let visible = cards.filter { viewport.intersection($0.frame).width > $0.frame.width * 0.5 }
+            let rounded = self.pageIndex.rounded()
+            self.record(rounded, key: "\(desk)/x")
+            let viewport = NSRect(x: self.contentView.bounds.minX, y: 0, width: self.contentSize.width, height: self.contentSize.height)
+            let visible = self.cards.filter { viewport.intersection($0.frame).width > $0.frame.width * 0.45 }
             if !visible.contains(where: { $0.page.id == self.input?.selectedID }),
-               let card = dx > 0 ? visible.last : visible.first { focus(card) }
+               let card = dx > 0 ? visible.last : visible.first { self.focus(card) }
         }
-        snap = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: work)
+        saveXWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
     }
 }
 
@@ -249,18 +274,28 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     private let focusBar = NSView()
     private let headerDivider = NSView()
     private let title = NSTextField(labelWithString: "")
-    private let pinButton = NSButton(image: NSImage(systemSymbolName: "quote.bubble", accessibilityDescription: "引用到讨论")!, target: nil, action: nil)
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let backlinksButton = NSButton(title: "", target: nil, action: nil)
     private let dismiss = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭笔记")!, target: nil, action: nil)
     private let indicator = NSImageView()
     private var textScroll: NSScrollView?
+    private var textView: NSTextView?
     private var pdfView: PDFView?
     private var spinner: NSProgressIndicator?
     private var restore: Double?
-    private var pendingPosition: DispatchWorkItem?
+    private var lastBodySize: NSSize = .zero
+    private var isStylingLive = false
+    private var hoverTracking: NSTrackingArea?
+    private var hoverTarget: String?
+    private var hoverTask: Task<Void, Never>?
+    private var hoverPopover: NSPopover?
+    private var backlinksPopover: NSPopover?
     var close: (() -> Void)?
-    var pin: (() -> Void)?
     var link: ((String) -> Void)?
     var record: ((Double) -> Void)?
+    var onEditBody: ((String) -> Void)?
+    var onPreviewLink: ((String) async -> (title: String, snippet: String)?)?
+    var onBacklinks: (() -> WorkNoteLinks?)?
     var focused = false { didSet { if focused != oldValue { updateFocus() } } }
 
     init(page: ReaderPage, initial: Double) {
@@ -275,7 +310,6 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
 
         focusBar.wantsLayer = true
         addSubview(focusBar)
-
         headerDivider.wantsLayer = true
         addSubview(headerDivider)
 
@@ -289,12 +323,20 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         title.lineBreakMode = .byTruncatingTail
         addSubview(title)
 
-        pinButton.target = self
-        pinButton.action = #selector(pinPage)
-        pinButton.isBordered = false
-        pinButton.contentTintColor = .secondaryLabelColor
-        pinButton.toolTip = "引用到右侧讨论"
-        addSubview(pinButton)
+        statusLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        statusLabel.textColor = .tertiaryLabelColor
+        statusLabel.alignment = .right
+        statusLabel.isHidden = true
+        addSubview(statusLabel)
+
+        backlinksButton.target = self
+        backlinksButton.action = #selector(toggleBacklinksPopover)
+        backlinksButton.isBordered = false
+        backlinksButton.font = .systemFont(ofSize: 11, weight: .medium)
+        backlinksButton.contentTintColor = WorkspaceTheme.accentNS
+        backlinksButton.toolTip = "查看反向链接"
+        backlinksButton.isHidden = true
+        addSubview(backlinksButton)
 
         dismiss.target = self
         dismiss.action = #selector(closePage)
@@ -317,29 +359,55 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
             addSubview(pdf)
         } else if let markdown = page.markdown ?? (page.pdf != nil ? "无法打开这份 PDF。" : nil) {
             let scroller = NSScrollView()
-            scroller.hasVerticalScroller = true
+            scroller.hasVerticalScroller = false
+            scroller.hasHorizontalScroller = false
             scroller.drawsBackground = false
             scroller.automaticallyAdjustsContentInsets = false
-            let text = NSTextView(usingTextLayoutManager: false)
-            text.isEditable = false
+
+            // Build TextKit 1 stack with TightPillLayoutManager for crisp, glyph-tight highlights
+            let storage = NSTextStorage()
+            let manager = TightPillLayoutManager()
+            storage.addLayoutManager(manager)
+            let container = NSTextContainer(size: NSSize(width: 560, height: CGFloat.greatestFiniteMagnitude))
+            container.widthTracksTextView = true
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+
+            let text = NSTextView(frame: .zero, textContainer: container)
+            text.isEditable = page.editable
             text.isSelectable = true
+            text.isRichText = false
+            text.allowsUndo = true
+            text.isAutomaticQuoteSubstitutionEnabled = false
+            text.isAutomaticDashSubstitutionEnabled = false
             text.drawsBackground = false
             text.isHorizontallyResizable = false
             text.isVerticallyResizable = true
-            text.textContainer?.widthTracksTextView = true
-            text.textContainer?.lineFragmentPadding = 0
-            text.textContainerInset = NSSize(width: 34, height: 18)
+            text.minSize = NSSize(width: 0, height: 0)
             text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            text.autoresizingMask = [.width]
+            text.textContainerInset = NSSize(width: 32, height: 18)
+            text.insertionPointColor = WorkspaceTheme.accentNS
             text.delegate = self
             text.linkTextAttributes = [
                 .foregroundColor: WorkspaceTheme.accentNS,
-                .backgroundColor: WorkspaceTheme.accentSoftNS,
+                .cursor: NSCursor.pointingHand,
             ]
-            text.textStorage?.setAttributedString(WorkspaceMarkdown.render(markdown, title: page.title))
+            if page.editable {
+                storage.setAttributedString(NSAttributedString(string: markdown))
+                WorkspaceMarkdown.applyLiveStyling(to: storage)
+            } else {
+                storage.setAttributedString(WorkspaceMarkdown.render(markdown, title: page.title))
+            }
             scroller.documentView = text
             textScroll = scroller
-            NotificationCenter.default.addObserver(self, selector: #selector(trackUserScroll),
-                name: NSScrollView.didEndLiveScrollNotification, object: scroller)
+            textView = text
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(recordScrollEnd),
+                name: NSScrollView.didEndLiveScrollNotification,
+                object: scroller
+            )
             addSubview(scroller)
         } else {
             let indicator = NSProgressIndicator()
@@ -349,12 +417,108 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
             spinner = indicator
             addSubview(indicator)
         }
+        updateMeta(saveStatus: page.saveStatus, backlinkCount: page.backlinkCount)
         updateFocus()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func matchesContent(of other: ReaderPage) -> Bool {
+        if page.id != other.id || page.title != other.title || page.pdf != other.pdf || page.editable != other.editable {
+            return false
+        }
+        // If user is currently editing this live textView, don't tear it down on echoed draft updates!
+        if page.editable, let text = textView?.string, text == other.markdown {
+            return true
+        }
+        return page.markdown == other.markdown
+    }
+
+    func updateMeta(saveStatus: String?, backlinkCount: Int) {
+        if let saveStatus, !saveStatus.isEmpty {
+            statusLabel.stringValue = saveStatus
+            statusLabel.isHidden = false
+        } else {
+            statusLabel.isHidden = true
+        }
+        if backlinkCount > 0 {
+            backlinksButton.title = "↗ \(backlinkCount)"
+            backlinksButton.isHidden = false
+        } else {
+            backlinksButton.isHidden = true
+        }
+    }
+
     @objc private func closePage() { close?() }
-    @objc private func pinPage() { pin?() }
+
+    @objc private func toggleBacklinksPopover() {
+        if let existing = backlinksPopover, existing.isShown {
+            existing.close()
+            return
+        }
+        guard let links = onBacklinks?(), !links.isEmpty else { return }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.contentViewController = NSHostingController(rootView: BacklinksPopoverView(links: links) { [weak self, weak pop] id in
+            pop?.close()
+            self?.link?("lumio:" + id)
+        })
+        pop.show(relativeTo: backlinksButton.bounds, of: backlinksButton, preferredEdge: .maxY)
+        backlinksPopover = pop
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTracking { removeTrackingArea(hoverTracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverTracking = area
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverTask?.cancel()
+        hoverTarget = nil
+        hoverPopover?.close()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard let text = textView, let manager = text.layoutManager, let container = text.textContainer else { return }
+        let pt = text.convert(event.locationInWindow, from: nil)
+        guard text.bounds.contains(pt) else { return }
+        let adjusted = NSPoint(x: pt.x - text.textContainerOrigin.x, y: pt.y - text.textContainerOrigin.y)
+        let glyphIndex = manager.glyphIndex(for: adjusted, in: container)
+        let charIndex = manager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < text.textStorage?.length ?? 0,
+              let rawLink = text.textStorage?.attribute(.link, at: charIndex, effectiveRange: nil) else {
+            hoverTask?.cancel()
+            hoverTarget = nil
+            hoverPopover?.close()
+            return
+        }
+        let target = (rawLink as? String) ?? (rawLink as? URL)?.absoluteString ?? ""
+        guard !target.isEmpty, target != hoverTarget else { return }
+        hoverTarget = target
+        hoverTask?.cancel()
+        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        let anchorRect = NSRect(
+            x: glyphRect.origin.x + text.textContainerOrigin.x,
+            y: glyphRect.origin.y + text.textContainerOrigin.y,
+            width: max(10, glyphRect.width),
+            height: max(14, glyphRect.height)
+        )
+        hoverTask = Task { [weak self, weak text] in
+            try? await Task.sleep(for: .milliseconds(340))
+            guard let self, let text, !Task.isCancelled, self.hoverTarget == target else { return }
+            guard let preview = await self.onPreviewLink?(target), !Task.isCancelled else { return }
+            self.hoverPopover?.close()
+            let pop = NSPopover()
+            pop.behavior = .transient
+            pop.contentViewController = NSHostingController(rootView: LinkHoverCardView(title: preview.title, snippet: preview.snippet))
+            pop.show(relativeTo: anchorRect, of: text, preferredEdge: .maxY)
+            self.hoverPopover = pop
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateFocus() }
 
     private func updateFocus() {
@@ -364,8 +528,7 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         headerDivider.layer?.backgroundColor = WorkspaceTheme.borderSubtleNS.cgColor
         layer?.backgroundColor = (focused ? WorkspaceTheme.paperNS : WorkspaceTheme.paperDimNS).cgColor
         layer?.borderColor = (focused ? WorkspaceTheme.borderFocusedNS : WorkspaceTheme.borderSubtleNS).cgColor
-        pinButton.alphaValue = focused ? 0.85 : 0.45
-        dismiss.alphaValue = focused ? 0.85 : 0.45
+        dismiss.alphaValue = focused ? 0.85 : 0.42
     }
 
     override func layout() {
@@ -375,49 +538,70 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         focusBar.frame = NSRect(x: 0, y: 0, width: w, height: 2.5)
         headerDivider.frame = NSRect(x: 0, y: Self.headerHeight - 1, width: w, height: 1)
         indicator.frame = NSRect(x: 18, y: 14, width: 15, height: 16)
-        title.frame = NSRect(x: 40, y: 12, width: max(0, w - 112), height: 20)
-        pinButton.frame = NSRect(x: w - 66, y: 10, width: 24, height: 24)
-        dismiss.frame = NSRect(x: w - 36, y: 10, width: 24, height: 24)
+        dismiss.frame = NSRect(x: w - 34, y: 10, width: 24, height: 24)
+        var rightEdge = w - 40
+        if !backlinksButton.isHidden {
+            backlinksButton.frame = NSRect(x: rightEdge - 42, y: 10, width: 42, height: 24)
+            rightEdge -= 46
+        }
+        if !statusLabel.isHidden {
+            statusLabel.frame = NSRect(x: rightEdge - 56, y: 14, width: 54, height: 16)
+            rightEdge -= 60
+        }
+        title.frame = NSRect(x: 40, y: 12, width: max(0, rightEdge - 44), height: 20)
+
         let body = NSRect(x: 0, y: Self.headerHeight, width: w, height: bounds.height - Self.headerHeight)
         spinner?.frame = NSRect(x: w / 2 - 8, y: body.midY - 8, width: 16, height: 16)
-        if let scroll = textScroll, let text = scroll.documentView as? NSTextView,
-           let manager = text.layoutManager, let container = text.textContainer {
-            let y = restore ?? scroll.contentView.bounds.minY
-            scroll.frame = body
-            let insetX: CGFloat = w >= 660 ? 40 : 28
-            if text.textContainerInset.width != insetX {
+
+        // Only re-layout inner document when the card's body size actually changed (or initial restore).
+        // This completely eliminates scroll jitter and the focus-mode giant blank-space bug!
+        let sizeChanged = abs(body.width - lastBodySize.width) > 0.5 || abs(body.height - lastBodySize.height) > 0.5
+        if sizeChanged || restore != nil {
+            lastBodySize = body.size
+            if let scroll = textScroll, let text = textView,
+               let manager = text.layoutManager, let container = text.textContainer {
+                let savedY = restore ?? scroll.contentView.bounds.minY
+                scroll.frame = body
+                let insetX: CGFloat = w >= 660 ? 38 : 28
                 text.textContainerInset = NSSize(width: insetX, height: 18)
+                let contentW = max(120, scroll.contentSize.width)
+                container.containerSize = NSSize(width: max(80, contentW - insetX * 2), height: CGFloat.greatestFiniteMagnitude)
+                text.frame.size.width = contentW
+                manager.ensureLayout(for: container)
+                let contentH = ceil(manager.usedRect(for: container).height) + 44
+                text.frame.size = NSSize(width: contentW, height: max(scroll.contentSize.height, contentH))
+                let maxScrollY = max(0, text.frame.height - scroll.contentSize.height)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(savedY, 0), maxScrollY)))
+                scroll.reflectScrolledClipView(scroll.contentView)
             }
-            let width = scroll.contentSize.width
-            text.frame.size.width = width
-            manager.ensureLayout(for: container)
-            let height = max(scroll.contentSize.height, ceil(manager.usedRect(for: container).height) + 48)
-            text.frame.size = NSSize(width: width, height: height)
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(y, 0), max(0, height - scroll.contentSize.height))))
-            scroll.reflectScrolledClipView(scroll.contentView)
+            if let pdf = pdfView {
+                pdf.frame = body
+                if let restore, restore > 0, let doc = pdf.document,
+                   let page = doc.page(at: Int(min(Double(doc.pageCount - 1), restore))) { pdf.go(to: page) }
+            }
+            restore = nil
         }
-        if let pdf = pdfView {
-            pdf.frame = body
-            if let restore, restore > 0, let doc = pdf.document,
-               let page = doc.page(at: Int(min(Double(doc.pageCount - 1), restore))) { pdf.go(to: page) }
-        }
-        restore = nil
     }
 
-    @objc func trackUserScroll() {
-        pendingPosition?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, superview != nil else { return }
-            if let scroll = textScroll { record?(scroll.contentView.bounds.minY) }
-            if let pdf = pdfView, let doc = pdf.document, let page = pdf.currentPage {
-                record?(Double(doc.index(for: page)))
-            }
+    @objc private func recordScrollEnd() {
+        if let scroll = textScroll { record?(scroll.contentView.bounds.minY) }
+        if let pdf = pdfView, let doc = pdf.document, let page = pdf.currentPage {
+            record?(Double(doc.index(for: page)))
         }
-        pendingPosition = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard page.editable, !isStylingLive, let text = textView, let storage = text.textStorage else { return }
+        isStylingLive = true
+        let selected = text.selectedRange()
+        WorkspaceMarkdown.applyLiveStyling(to: storage)
+        text.setSelectedRange(selected)
+        isStylingLive = false
+        onEditBody?(text.string)
     }
 
     func textView(_ textView: NSTextView, clickedOnLink value: Any, at index: Int) -> Bool {
+        hoverPopover?.close()
         if let target = value as? String { link?(target) }
         if let url = value as? URL, WorkspaceMarkdown.safeTarget(url.absoluteString) { link?(url.absoluteString) }
         return true
@@ -425,5 +609,69 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
 
     func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
         if WorkspaceMarkdown.safeTarget(url.absoluteString) { link?(url.absoluteString) }
+    }
+}
+
+private struct LinkHoverCardView: View {
+    let title: String
+    let snippet: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 11))
+                    .foregroundStyle(WorkspaceTheme.accent)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+            }
+            if !snippet.isEmpty {
+                Text(snippet)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
+            Text("单击在旁边打开")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .frame(width: 280, alignment: .leading)
+    }
+}
+
+private struct BacklinksPopoverView: View {
+    let links: WorkNoteLinks
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("反向链接 (\(links.allIncoming.count))")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 2)
+            ForEach(links.allIncoming) { link in
+                Button {
+                    if link.kind != "task" { onOpen(link.id) }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: link.kind == "task" ? "checklist" : (link.kind == "ai-note" ? "sparkles" : "doc.text"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(link.kind == "task" ? WorkspaceTheme.approval : WorkspaceTheme.accent)
+                        Text(link.title)
+                            .font(.system(size: 12.5))
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(width: 260, alignment: .leading)
     }
 }

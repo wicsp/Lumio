@@ -247,17 +247,13 @@ final class WorkspaceModelTests: XCTestCase {
         dir.store(WorkNote(id: a.id, title: a.title, body: "初始正文", revision: "rev_1", artifacts: []))
 
         let model = WorkspaceModel(hub: mockHub, root: root)
-        XCTAssertTrue(model.canEditFocusedNote)
-        model.beginEditingFocusedNote()
-        XCTAssertTrue(model.isEditing)
-        model.editTitle = "新标题"
-        model.editBody = "更新后的正文"
-        XCTAssertTrue(model.isEditDirty)
-        await model.saveEditing(exitAfter: true)
-        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(model.pages.first?.editable, true)
+        model.updateNoteBody(a.id, body: "更新后的正文")
+        XCTAssertEqual(model.session.noteDrafts[a.id], "更新后的正文")
+        await model.saveNoteNow(a.id)
         XCTAssertEqual(savedBody, "更新后的正文")
-        XCTAssertEqual(model.focusedNote?.title, "新标题")
         XCTAssertEqual(model.focusedNote?.revision, "rev_2")
+        XCTAssertNil(model.session.noteDrafts[a.id])
 
         // Backlinks
         let links = try await mockHub.workLinks(a.id)
@@ -283,7 +279,6 @@ final class WorkspaceModelTests: XCTestCase {
 
     @MainActor func testFeatures1To4DeskNoteChatStopTasksPersonalAndDeepLink() async throws {
         var stoppedRequest: String?
-        var createdNoteTitle: String?
         var toggledTodo = false
         var dispatchedTask = false
         let mockHub = Hub(origin: host, token: "fixture") { request in
@@ -291,11 +286,6 @@ final class WorkspaceModelTests: XCTestCase {
             let path = url.path
             func ok(_ json: String) -> (Data, URLResponse) {
                 (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-            if path == "/v2/knowledge/notes", request.httpMethod == "POST" {
-                let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
-                createdNoteTitle = (obj?["note"] as? [String: Any])?["title"] as? String
-                return ok(#"{"id":"idea_01J00000000000000000000009","path":"ideas/new.md"}"#)
             }
             if path == "/v2/assistant/chat/stop", request.httpMethod == "POST" {
                 let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
@@ -333,10 +323,6 @@ final class WorkspaceModelTests: XCTestCase {
         let runningMsg = [WorkMessage(id: "m1", requestID: "req_running", role: "user", content: "测试", status: "running", desk: nil)]
         dir.store(ReadingCopy(layout: layout, conversation: c, messages: runningMsg, synced: Date()))
         let model = WorkspaceModel(hub: mockHub, root: root)
-
-        // Feature 1: createNote
-        await model.createNote(title: "新灵感", body: "正文")
-        XCTAssertEqual(createdNoteTitle, "新灵感")
 
         // Feature 2: stopActiveChat & toolCalls
         XCTAssertEqual(model.activeTurnRequestID, "req_running")

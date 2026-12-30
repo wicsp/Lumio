@@ -13,6 +13,7 @@ struct DeskSession: Codable {
     var submitted: Set<String> = []
     var discussion = true
     var sidebar = true
+    var noteDrafts: [String: String] = [:]
 
     init() {}
 
@@ -28,6 +29,7 @@ struct DeskSession: Codable {
         submitted = try c.decodeIfPresent(Set<String>.self, forKey: .submitted) ?? []
         discussion = try c.decodeIfPresent(Bool.self, forKey: .discussion) ?? true
         sidebar = try c.decodeIfPresent(Bool.self, forKey: .sidebar) ?? true
+        noteDrafts = try c.decodeIfPresent([String: String].self, forKey: .noteDrafts) ?? [:]
     }
 
     mutating func visit(_ id: String, in layout: WorkLayout) {

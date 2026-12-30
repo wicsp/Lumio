@@ -347,10 +347,12 @@ struct DiscussionColumn: View {
     @ObservedObject var model: WorkspaceModel
     @FocusState private var editing: Bool
     @State private var pinBottom = true
-    @State private var showTools = false
+
+    private var discussion: DiscussionStore { model.discussionStore }
+    private var operations: OperationsStore { model.operationsStore }
 
     private var canSubmit: Bool {
-        model.conversation != nil && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        discussion.conversation != nil && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isSlashMode: Bool {
@@ -391,7 +393,7 @@ struct DiscussionColumn: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Compact unified top bar
+            // Clean minimal header (no confusing tool-count or top "older" clutter)
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "bubble.left.and.bubble.right")
@@ -401,44 +403,8 @@ struct DiscussionColumn: View {
                         .font(.system(size: 13.5, weight: .semibold))
                 }
                 Spacer()
-                if !model.toolCalls.isEmpty {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.15)) { showTools.toggle() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "wrench.and.screwdriver")
-                                .font(.system(size: 10))
-                            Text("\(model.toolCalls.count)")
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        }
-                        .foregroundStyle(showTools ? WorkspaceTheme.accent : .secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(showTools ? WorkspaceTheme.accentSoft : Color.primary.opacity(0.05), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("展开/收起最近工具调用轨迹")
-                }
-                if model.before != nil {
-                    Button {
-                        pinBottom = false
-                        Task { await model.history(older: true) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if model.loadingHistory { ProgressView().controlSize(.mini) }
-                            Text("更早")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(model.loadingHistory)
-                }
                 ToolbarIconButton(systemImage: "sidebar.right", help: "收起讨论 ⌘⇧L") {
-                    withAnimation(.easeOut(duration: 0.18)) { model.session.discussion = false }
+                    model.session.discussion = false
                 }
             }
             .padding(.horizontal, 14)
@@ -448,40 +414,33 @@ struct DiscussionColumn: View {
                 .fill(WorkspaceTheme.borderSubtle)
                 .frame(height: 1)
 
-            // Feature 2: Collapsible Tool Calls Drawer
-            if showTools && !model.toolCalls.isEmpty {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(model.toolCalls.suffix(12).reversed()) { tool in
-                            HStack(spacing: 7) {
-                                Circle()
-                                    .fill(tool.status == "succeeded" ? WorkspaceTheme.success : (tool.status == "failed" ? WorkspaceTheme.danger : WorkspaceTheme.accent))
-                                    .frame(width: 6, height: 6)
-                                Text(tool.name)
-                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(tool.status)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                    }
-                    .padding(10)
-                }
-                .frame(maxHeight: 160)
-                .background(WorkspaceTheme.paperDim)
-                Rectangle().fill(WorkspaceTheme.borderSubtle).frame(height: 1)
-            }
-
             // Message Stream
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
-                    ScrollView(.vertical, showsIndicators: true) {
+                    ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 14) {
+                            if discussion.before != nil {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        pinBottom = false
+                                        Task { await model.history(older: true) }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if discussion.loadingHistory { ProgressView().controlSize(.mini) }
+                                            Text("加载更早的消息")
+                                                .font(.system(size: 11.5, weight: .medium))
+                                        }
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4.5)
+                                        .background(Color.primary.opacity(0.05), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(discussion.loadingHistory)
+                                    Spacer()
+                                }
+                            }
                             if model.lines.isEmpty {
                                 emptyDiscussionState
                             } else {
@@ -509,11 +468,11 @@ struct DiscussionColumn: View {
                     }
                     .onChange(of: model.lines.last?.id) { _, _ in
                         guard pinBottom else { return }
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(.easeOut(duration: 0.16)) {
                             proxy.scrollTo("discussion-bottom", anchor: .bottom)
                         }
                     }
-                    .onChange(of: model.partial) { _, _ in
+                    .onChange(of: discussion.partial) { _, _ in
                         guard pinBottom else { return }
                         proxy.scrollTo("discussion-bottom", anchor: .bottom)
                     }
