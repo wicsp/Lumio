@@ -1,6 +1,7 @@
 import { EditorState, RangeSetBuilder, StateField, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { autocompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { markdown } from "@codemirror/lang-markdown";
 import { GFM } from "@lezer/markdown";
 import katex from "katex";
@@ -16,6 +17,7 @@ declare global {
       load(payload: { id: string; text: string; editable: boolean; scrollY: number }): void;
       setScroll(y: number): void;
       getValue(): string;
+      resolveWikiSearch(reqId: number, titles: string[]): void;
     };
   }
 }
@@ -565,6 +567,81 @@ const livePreviewPlugin = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
+// MARK: - Live [[ Wikilink Autocomplete (Swift Bridge) + Selection "Ask Lumio" Floating Pill
+
+let wikiReqSeq = 0;
+const wikiWaiters = new Map<number, (titles: string[]) => void>();
+
+function wikiCompletionSource(context: CompletionContext): Promise<CompletionResult | null> | null {
+  const match = context.matchBefore(/\[\[[^\]\n]{0,40}/);
+  if (!match) return null;
+  const query = match.text.slice(2);
+  const reqId = ++wikiReqSeq;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      wikiWaiters.delete(reqId);
+      resolve(null);
+    }, 2000);
+    wikiWaiters.set(reqId, (titles) => {
+      clearTimeout(timer);
+      if (titles.length === 0) {
+        resolve(null);
+        return;
+      }
+      resolve({
+        from: match.from + 2,
+        options: titles.map((t) => ({
+          label: t,
+          apply: `${t}]]`,
+          type: "text",
+        })),
+      });
+    });
+    post({ type: "wikiSearch", reqId, query });
+  });
+}
+
+let askPill: HTMLButtonElement | null = null;
+function ensureAskPill(): HTMLButtonElement {
+  if (askPill) return askPill;
+  const btn = document.createElement("button");
+  btn.id = "ask-lumio-pill";
+  btn.textContent = "✦ 问 Lumio";
+  btn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!currentView) return;
+    const sel = currentView.state.selection.main;
+    const quote = currentView.state.sliceDoc(sel.from, sel.to).trim();
+    if (quote.length > 0) {
+      post({ type: "askLumio", id: currentID, quote });
+    }
+    btn.classList.remove("visible");
+  });
+  document.body.appendChild(btn);
+  askPill = btn;
+  return btn;
+}
+
+function updateAskPill(view: EditorView) {
+  const pill = ensureAskPill();
+  const sel = view.state.selection.main;
+  if (sel.empty || sel.to - sel.from < 3) {
+    pill.classList.remove("visible");
+    return;
+  }
+  const coords = view.coordsAtPos(sel.to);
+  if (!coords) {
+    pill.classList.remove("visible");
+    return;
+  }
+  const left = Math.max(12, Math.min(window.innerWidth - 110, coords.left));
+  const top = Math.max(8, coords.top - 34);
+  pill.style.left = `${left}px`;
+  pill.style.top = `${top}px`;
+  pill.classList.add("visible");
+}
+
 // MARK: - Mount & Swift Bridge
 
 let currentView: EditorView | null = null;
@@ -585,6 +662,7 @@ function mount(payload: { id: string; text: string; editable: boolean; scrollY: 
     history(),
     keymap.of([...defaultKeymap, ...historyKeymap]),
     markdown({ extensions: [GFM] }),
+    autocompletion({ override: [wikiCompletionSource], icons: false }),
     EditorView.lineWrapping,
     EditorState.readOnly.of(!payload.editable),
     EditorView.editable.of(payload.editable),
@@ -593,6 +671,9 @@ function mount(payload: { id: string; text: string; editable: boolean; scrollY: 
     EditorView.updateListener.of((update) => {
       if (update.docChanged && !suppressEmit) {
         post({ type: "edit", id: currentID, body: update.state.doc.toString() });
+      }
+      if (update.selectionSet || update.docChanged) {
+        updateAskPill(update.view);
       }
     }),
   ];
@@ -613,6 +694,7 @@ function mount(payload: { id: string; text: string; editable: boolean; scrollY: 
   scroller.addEventListener(
     "scroll",
     () => {
+      ensureAskPill().classList.remove("visible");
       if (scrollTimer) clearTimeout(scrollTimer);
       scrollTimer = setTimeout(() => {
         post({ type: "scroll", id: currentID, y: scroller.scrollTop });
@@ -629,6 +711,13 @@ window.lumioEditor = {
   },
   getValue() {
     return currentView?.state.doc.toString() ?? "";
+  },
+  resolveWikiSearch(reqId: number, titles: string[]) {
+    const fn = wikiWaiters.get(reqId);
+    if (fn) {
+      wikiWaiters.delete(reqId);
+      fn(titles);
+    }
   },
 };
 

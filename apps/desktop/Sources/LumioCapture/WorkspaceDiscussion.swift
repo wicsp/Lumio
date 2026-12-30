@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 struct DiscussionLine: Identifiable, Equatable {
     let id: String
@@ -343,10 +344,113 @@ private struct DiscussionTurnCard: View {
     }
 }
 
+/// Single-WebView discussion stream with KaTeX math, real HTML tables, code-block copy, and smart auto-follow scroll.
+private struct DiscussionWebStream: NSViewRepresentable {
+    let lines: [DiscussionLine]
+    let hasOlder: Bool
+    let loadingHistory: Bool
+    let scrollTrigger: Int
+    let onOpenLink: (String) -> Void
+    let onVisitDesk: (String) -> Void
+    let onLoadOlder: () -> Void
+
+    static var bundledURL: URL? {
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("paper-editor"),
+              FileManager.default.fileExists(atPath: dir.appendingPathComponent("discussion.html").path) else {
+            return nil
+        }
+        return dir.appendingPathComponent("discussion.html")
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var parent: DiscussionWebStream
+        var ready = false
+        var lastTrigger = 0
+        var lastPayloadJSON = ""
+        weak var webView: WKWebView?
+
+        init(_ parent: DiscussionWebStream) { self.parent = parent }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let dict = message.body as? [String: Any], let type = dict["type"] as? String else { return }
+            switch type {
+            case "ready":
+                ready = true
+                pushState()
+            case "openLink":
+                if let target = dict["target"] as? String { parent.onOpenLink(target) }
+            case "visitDesk":
+                if let id = dict["id"] as? String { parent.onVisitDesk(id) }
+            case "loadOlder":
+                parent.onLoadOlder()
+            case "copy":
+                if let text = dict["text"] as? String {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+            default: break
+            }
+        }
+
+        func pushState() {
+            guard ready, let web = webView else { return }
+            struct LineDTO: Encodable {
+                let id, label, text: String
+                let mine, isStreaming, isError: Bool
+                let deskID, deskTitle, badge: String?
+            }
+            struct StateDTO: Encodable {
+                let lines: [LineDTO]
+                let hasOlder: Bool
+                let loadingHistory: Bool
+            }
+            let dto = StateDTO(
+                lines: parent.lines.map {
+                    LineDTO(id: $0.id, label: $0.label, text: $0.text, mine: $0.mine,
+                            isStreaming: $0.isStreaming, isError: $0.isError,
+                            deskID: $0.deskID, deskTitle: $0.deskTitle, badge: $0.badge)
+                },
+                hasOlder: parent.hasOlder,
+                loadingHistory: parent.loadingHistory
+            )
+            guard let data = try? JSONEncoder().encode(dto),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            if json != lastPayloadJSON {
+                lastPayloadJSON = json
+                web.evaluateJavaScript("window.lumioDiscussion && window.lumioDiscussion.render(\(json));", completionHandler: nil)
+            }
+            if parent.scrollTrigger != lastTrigger {
+                lastTrigger = parent.scrollTrigger
+                web.evaluateJavaScript("window.lumioDiscussion && window.lumioDiscussion.scrollToBottom();", completionHandler: nil)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(context.coordinator, name: "lumio")
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.setValue(false, forKey: "drawsBackground")
+        context.coordinator.webView = web
+        if let url = Self.bundledURL {
+            web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        }
+        return web
+    }
+
+    func updateNSView(_ web: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.pushState()
+    }
+}
+
 struct DiscussionColumn: View {
     @ObservedObject var model: WorkspaceModel
     @FocusState private var editing: Bool
     @State private var pinBottom = true
+    @State private var scrollTrigger = 0
 
     private var discussion: DiscussionStore { model.discussionStore }
     private var operations: OperationsStore { model.operationsStore }
@@ -414,87 +518,80 @@ struct DiscussionColumn: View {
                 .fill(WorkspaceTheme.borderSubtle)
                 .frame(height: 1)
 
-            // Message Stream
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottom) {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if discussion.before != nil {
-                                HStack {
-                                    Spacer()
-                                    Button {
-                                        pinBottom = false
-                                        Task { await model.history(older: true) }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            if discussion.loadingHistory { ProgressView().controlSize(.mini) }
-                                            Text("加载更早的消息")
-                                                .font(.system(size: 11.5, weight: .medium))
+            // Message Stream (WebView with KaTeX/Tables/Copy in app bundle; SwiftUI fallback in unit tests)
+            if DiscussionWebStream.bundledURL != nil {
+                DiscussionWebStream(
+                    lines: model.lines,
+                    hasOlder: discussion.before != nil,
+                    loadingHistory: discussion.loadingHistory,
+                    scrollTrigger: scrollTrigger,
+                    onOpenLink: model.openLink,
+                    onVisitDesk: { model.visit($0, showHUD: true) },
+                    onLoadOlder: { Task { await model.history(older: true) } }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottom) {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                if discussion.before != nil {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            pinBottom = false
+                                            Task { await model.history(older: true) }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                if discussion.loadingHistory { ProgressView().controlSize(.mini) }
+                                                Text("加载更早的消息")
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                            }
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4.5)
+                                            .background(Color.primary.opacity(0.05), in: Capsule())
                                         }
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4.5)
-                                        .background(Color.primary.opacity(0.05), in: Capsule())
+                                        .buttonStyle(.plain)
+                                        .disabled(discussion.loadingHistory)
+                                        Spacer()
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(discussion.loadingHistory)
-                                    Spacer()
                                 }
-                            }
-                            if model.lines.isEmpty {
-                                emptyDiscussionState
-                            } else {
-                                ForEach(model.lines) { line in
-                                    DiscussionTurnCard(
-                                        line: line,
-                                        onOpenLink: model.openLink,
-                                        onVisitDesk: { model.visit($0, showHUD: true) }
-                                    )
-                                    .id(line.id)
+                                if model.lines.isEmpty {
+                                    emptyDiscussionState
+                                } else {
+                                    ForEach(model.lines) { line in
+                                        DiscussionTurnCard(
+                                            line: line,
+                                            onOpenLink: model.openLink,
+                                            onVisitDesk: { model.visit($0, showHUD: true) }
+                                        )
+                                        .id(line.id)
+                                    }
                                 }
+                                Color.clear
+                                    .frame(height: 4)
+                                    .id("discussion-bottom")
                             }
-                            Color.clear
-                                .frame(height: 4)
-                                .id("discussion-bottom")
+                            .padding(.horizontal, 14)
+                            .padding(.top, 14)
+                            .padding(.bottom, 10)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 14)
-                        .padding(.bottom, 10)
-                    }
-                    .onAppear {
-                        DispatchQueue.main.async {
-                            proxy.scrollTo("discussion-bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: model.lines.last?.id) { _, _ in
-                        guard pinBottom else { return }
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            proxy.scrollTo("discussion-bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: discussion.partial) { _, _ in
-                        guard pinBottom else { return }
-                        proxy.scrollTo("discussion-bottom", anchor: .bottom)
-                    }
-
-                    if !pinBottom && !model.lines.isEmpty {
-                        Button {
-                            pinBottom = true
-                            withAnimation(.easeOut(duration: 0.2)) {
+                        .onAppear {
+                            DispatchQueue.main.async {
                                 proxy.scrollTo("discussion-bottom", anchor: .bottom)
                             }
-                        } label: {
-                            Label("回到最新", systemImage: "arrow.down")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().stroke(WorkspaceTheme.borderSubtle, lineWidth: 0.75))
-                                .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 8)
+                        .onChange(of: model.lines.last?.id) { _, _ in
+                            guard pinBottom else { return }
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo("discussion-bottom", anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: discussion.partial) { _, _ in
+                            guard pinBottom else { return }
+                            proxy.scrollTo("discussion-bottom", anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -638,6 +735,7 @@ struct DiscussionColumn: View {
                 .focused($editing)
                 .onSubmit {
                     pinBottom = true
+                    scrollTrigger += 1
                     model.submit()
                 }
 
@@ -662,6 +760,7 @@ struct DiscussionColumn: View {
                 }
                 Button {
                     pinBottom = true
+                    scrollTrigger += 1
                     model.submit()
                 } label: {
                     Image(systemName: "arrow.up")

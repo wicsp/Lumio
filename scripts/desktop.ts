@@ -101,7 +101,18 @@ function assemblePaperEditor(contents: string) {
     ],
     { env: { ...process.env, NODE_PATH: webNodeModules } }
   );
+  command(
+    [
+      process.execPath, "build",
+      join(editorDir, "discussion-view.ts"),
+      "--target=browser",
+      "--minify",
+      "--outfile", join(target, "discussion-view.js"),
+    ],
+    { env: { ...process.env, NODE_PATH: webNodeModules } }
+  );
   command(["cp", join(editorDir, "index.html"), join(target, "index.html")]);
+  command(["cp", join(editorDir, "discussion.html"), join(target, "discussion.html")]);
   if (existsSync(join(katexDir, "katex.min.css"))) {
     command(["cp", join(katexDir, "katex.min.css"), join(target, "katex.min.css")]);
   }

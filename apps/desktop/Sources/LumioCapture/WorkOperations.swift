@@ -503,6 +503,36 @@ extension Hub {
         _ = try await send(req)
     }
 
+    /// Sync active desk and open paper ordering back to Hub (PUT /v2/desk?topics=1).
+    func workSaveDeskState(activeDesk: String, desks: [String: [WorkRef]], expectedRevision: Int) async throws -> Int {
+        struct PaperRef: Encodable {
+            let kind = "note"
+            let id: String
+            let title: String?
+        }
+        struct Payload: Encodable {
+            let active_desk: String
+            let desks: [String: [PaperRef]]
+            let expected_revision: Int
+        }
+        struct Response: Decodable {
+            let revision: Int
+        }
+        // Hub enforces DESK_MAX_PRIMARY_PAPERS = 4 per desk in DeskStateUpdate
+        let mapped = desks.mapValues { refs in
+            refs.prefix(4).map { PaperRef(id: $0.id, title: $0.title.isEmpty ? nil : $0.title) }
+        }
+        let payload = Payload(active_desk: activeDesk, desks: mapped, expected_revision: expectedRevision)
+        let req = try v2Request(
+            "v2/desk",
+            method: "PUT",
+            query: [.init(name: "topics", value: "1")],
+            body: try JSONEncoder().encode(payload)
+        )
+        let data = try await send(req)
+        return try JSONDecoder().decode(Response.self, from: data).revision
+    }
+
     func workCreateIdea(title: String, body: String) async throws -> WorkRef {
         struct NoteSpec: Encodable {
             let kind = "idea"

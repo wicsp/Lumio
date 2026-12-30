@@ -155,11 +155,10 @@ struct WorkspaceView: View {
             HStack(spacing: 0) {
                 if model.session.sidebar {
                     WorkspaceSidebar(model: model)
-                        .frame(width: WorkspaceTheme.sidebarWidth)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                    Rectangle()
-                        .fill(WorkspaceTheme.borderSubtle)
-                        .frame(width: 1)
+                        .frame(width: min(max(model.session.sidebarWidth, 190), 340))
+                    ColumnResizeDivider(onDrag: { delta in
+                        model.session.sidebarWidth = min(max(model.session.sidebarWidth + delta, 190), 340)
+                    })
                 }
 
                 // Center Interactive Desk Stage
@@ -200,11 +199,13 @@ struct WorkspaceView: View {
                                 positions: $model.session.offsets,
                                 select: model.select,
                                 openLink: model.openLink,
-                                close: { model.session.close($0) },
+                                close: { model.closePaper($0) },
                                 switchDesk: model.step,
                                 onEditBody: { id, body in model.updateNoteBody(id, body: body) },
                                 onPreviewLink: { target in await model.previewLink(target) },
-                                onBacklinks: { id in model.backlinks[id] }
+                                onBacklinks: { id in model.backlinks[id] },
+                                onAskLumio: { id, quote in model.askLumio(noteID: id, quote: quote) },
+                                onWikiSearch: { query in await model.searchWikiTitles(query) }
                             )
                             .padding(.horizontal, 16)
                             .padding(.top, 4)
@@ -250,12 +251,11 @@ struct WorkspaceView: View {
                 .background(WorkspaceTheme.canvas)
 
                 if model.session.discussion {
-                    Rectangle()
-                        .fill(WorkspaceTheme.borderSubtle)
-                        .frame(width: 1)
+                    ColumnResizeDivider(onDrag: { delta in
+                        model.session.discussionWidth = min(max(model.session.discussionWidth - delta, 300), 520)
+                    })
                     DiscussionColumn(model: model)
-                        .frame(minWidth: 320, idealWidth: WorkspaceTheme.discussionIdealWidth, maxWidth: 420)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .frame(width: min(max(model.session.discussionWidth, 300), 520))
                 }
             }
 
@@ -777,5 +777,31 @@ private struct NewDeskSheet: View {
         .padding(22)
         .frame(width: 420)
         .onAppear { focused = true }
+    }
+}
+
+/// Interactive 1pt hairline column divider with 6pt drag hit target and resize cursor.
+private struct ColumnResizeDivider: View {
+    let onDrag: (Double) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(hovering ? WorkspaceTheme.accent.opacity(0.45) : WorkspaceTheme.borderSubtle)
+                .frame(width: hovering ? 2 : 1)
+        }
+        .frame(width: 6)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hovering = inside
+            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    onDrag(Double(value.translation.width) * 0.25)
+                }
+        )
     }
 }

@@ -13,6 +13,8 @@ struct DeskSession: Codable {
     var submitted: Set<String> = []
     var discussion = true
     var sidebar = true
+    var sidebarWidth: Double = 236
+    var discussionWidth: Double = 376
     var noteDrafts: [String: String] = [:]
 
     init() {}
@@ -29,6 +31,8 @@ struct DeskSession: Codable {
         submitted = try c.decodeIfPresent(Set<String>.self, forKey: .submitted) ?? []
         discussion = try c.decodeIfPresent(Bool.self, forKey: .discussion) ?? true
         sidebar = try c.decodeIfPresent(Bool.self, forKey: .sidebar) ?? true
+        sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? 236
+        discussionWidth = try c.decodeIfPresent(Double.self, forKey: .discussionWidth) ?? 376
         noteDrafts = try c.decodeIfPresent([String: String].self, forKey: .noteDrafts) ?? [:]
     }
 

@@ -27,6 +27,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var noteSaveStatus: [String: String] = [:]
     @Published private(set) var backlinks: [String: WorkNoteLinks] = [:]
     private var noteSaveJobs: [String: Task<Void, Never>] = [:]
+    private var deskSyncJob: Task<Void, Never>?
     private var hudJob: Task<Void, Never>?
     private var readingFeedJob: Task<Void, Never>?
     private var savedChrome: (sidebar: Bool, discussion: Bool)?
@@ -141,6 +142,7 @@ final class WorkspaceModel: ObservableObject {
         sendJob?.cancel()
         acceptJob?.cancel()
         hudJob?.cancel()
+        deskSyncJob?.cancel()
         readingFeedJob?.cancel()
         for job in noteSaveJobs.values { job.cancel() }
         noteSaveJobs.removeAll()
@@ -523,6 +525,47 @@ final class WorkspaceModel: ObservableObject {
             (valid.contains(layout.active) ? layout.active : layout.desks.first?.id ?? "free")
         session.visit(chosen, in: layout)
     }
+    /// Send a selected quote from a Paper card directly into the right-hand Discussion composer.
+    func askLumio(noteID: String, quote: String) {
+        let trimmed = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        session.draftFocus[session.selected] = noteID
+        if !session.discussion { session.discussion = true }
+        let quoted = trimmed.components(separatedBy: .newlines).prefix(6).map { "> " + $0 }.joined(separator: "\n")
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = quoted + "\n\n"
+        } else {
+            draft += "\n\n" + quoted + "\n\n"
+        }
+    }
+    func searchWikiTitles(_ query: String) async -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hits = (try? await hub.workSearch(trimmed)) ?? []
+        var seen = Set<String>()
+        return hits.map(\.title).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+    func closePaper(_ id: String) {
+        session.close(id)
+        scheduleDeskSync()
+    }
+    func scheduleDeskSync() {
+        deskSyncJob?.cancel()
+        deskSyncJob = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            await self?.syncDeskLayoutNow()
+        }
+    }
+    func syncDeskLayoutNow() async {
+        guard !invalidated, let current = layout, !session.selected.isEmpty else { return }
+        var map: [String: [WorkRef]] = [:]
+        for desk in current.desks {
+            map[desk.id] = session.visible[desk.id] ?? desk.papers
+        }
+        if let nextRev = try? await hub.workSaveDeskState(activeDesk: session.selected, desks: map, expectedRevision: current.revision),
+           !invalidated {
+            layout = WorkLayout(desks: current.desks, active: session.selected, revision: nextRev)
+        }
+    }
     func visit(_ id: String, showHUD: Bool = false) {
         guard let layout, session.selected != id else { return }
         clearSecondaryViews()
@@ -530,6 +573,7 @@ final class WorkspaceModel: ObservableObject {
         restore()
         loadPages()
         loadBacklinks()
+        scheduleDeskSync()
         if showHUD { showDeskHUD() }
     }
     func step(_ direction: Int) {
@@ -547,6 +591,7 @@ final class WorkspaceModel: ObservableObject {
         session.open(ref)
         restore()
         loadPages()
+        scheduleDeskSync()
     }
     func openLink(_ link: String) {
         if let url = URL(string: link), let scheme = url.scheme?.lowercased() {

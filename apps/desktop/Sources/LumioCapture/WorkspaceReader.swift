@@ -25,6 +25,8 @@ struct WorkspaceReader: NSViewRepresentable {
     var onEditBody: ((String, String) -> Void)? = nil
     var onPreviewLink: ((String) async -> (title: String, snippet: String)?)? = nil
     var onBacklinks: ((String) -> WorkNoteLinks?)? = nil
+    var onAskLumio: ((String, String) -> Void)? = nil
+    var onWikiSearch: ((String) async -> [String])? = nil
 
     func makeNSView(context: Context) -> ReaderStrip { ReaderStrip(frame: .zero) }
     func updateNSView(_ view: ReaderStrip, context: Context) { view.apply(self) }
@@ -143,6 +145,8 @@ final class ReaderStrip: NSScrollView {
                 card.onEditBody = { [weak self] text in self?.input?.onEditBody?(page.id, text) }
                 card.onPreviewLink = { [weak self] target in await self?.input?.onPreviewLink?(target) }
                 card.onBacklinks = { [weak self] in self?.input?.onBacklinks?(page.id) }
+                card.onAskLumio = { [weak self] quote in self?.input?.onAskLumio?(page.id, quote) }
+                card.onWikiSearch = { [weak self] query in await self?.input?.onWikiSearch?(query) ?? [] }
                 row.addSubview(card)
                 return card
             }
@@ -299,6 +303,8 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     var onEditBody: ((String) -> Void)?
     var onPreviewLink: ((String) async -> (title: String, snippet: String)?)?
     var onBacklinks: (() -> WorkNoteLinks?)?
+    var onAskLumio: ((String) -> Void)?
+    var onWikiSearch: ((String) async -> [String])?
     var focused = false { didSet { if focused != oldValue { updateFocus() } } }
 
     private static var bundledEditorURL: URL? {
@@ -477,6 +483,25 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         case "hoverEnd":
             hoverTask?.cancel()
             hoverPopover?.close()
+        case "askLumio":
+            if let quote = dict["quote"] as? String {
+                onAskLumio?(quote)
+            }
+        case "wikiSearch":
+            guard let reqId = dict["reqId"] as? Int,
+                  let query = dict["query"] as? String else { return }
+            Task { [weak self] in
+                let titles = (await self?.onWikiSearch?(query)) ?? []
+                guard let self, let web = self.webEditor,
+                      let data = try? JSONEncoder().encode(titles),
+                      let json = String(data: data, encoding: .utf8) else { return }
+                _ = try? await web.evaluateJavaScript("window.lumioEditor && window.lumioEditor.resolveWikiSearch(\(reqId), \(json));")
+            }
+        case "copy":
+            if let text = dict["text"] as? String {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
         default:
             break
         }
