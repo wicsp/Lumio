@@ -456,6 +456,19 @@ struct DiscussionColumn: View {
                 }
             }
 
+            // Inline Mira Approval Choice-Card when a pending proposal needs human decision
+            if let proposal = model.proposals.first {
+                ApprovalChoiceCard(
+                    proposal: proposal,
+                    busy: model.decidingProposals.contains(proposal.id),
+                    onApprove: { Task { await model.decideProposal(proposal.id, accept: true) } },
+                    onReject: { Task { await model.decideProposal(proposal.id, accept: false) } },
+                    compact: true
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+            }
+
             // Modern Floating Composer Dock
             composerDock
                 .padding(.horizontal, 12)

@@ -36,16 +36,19 @@ struct WorkspaceSidebar: View {
                 .padding(.bottom, 10)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     // Quick Command / Search trigger
                     quickSearchTrigger
+
+                    // Phase 3: Agent Inbox Entry
+                    inboxEntryRow
 
                     // Desks Section
                     desksSection
 
-                    // Pending / Outbox section (only shown when there is unsent/running activity)
-                    if !model.session.outbox.isEmpty || model.messages.contains(where: { $0.status == "running" }) {
-                        activitySection
+                    // Phase 3: Execution, Active Readings & Runtimes
+                    if !model.runtimes.isEmpty || !model.activeReadings.isEmpty || !model.session.outbox.isEmpty || model.messages.contains(where: { $0.status == "running" }) {
+                        executionAndDevicesSection
                     }
                 }
                 .padding(.horizontal, 10)
@@ -102,9 +105,15 @@ struct WorkspaceSidebar: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 4)
-            Text("\(model.desks.count) 桌")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+            if !model.runtimes.isEmpty {
+                Text("\(model.onlineRuntimeCount)/\(model.runtimes.count) 机")
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("\(model.desks.count) 桌")
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -169,7 +178,7 @@ struct WorkspaceSidebar: View {
             ForEach(model.desks) { desk in
                 DeskTreeRow(
                     desk: desk,
-                    isSelected: !model.overview && model.session.selected == desk.id,
+                    isSelected: !model.overview && !model.inbox && model.session.selected == desk.id,
                     isExpanded: expanded.contains(desk.id),
                     papers: model.visibleRefs(for: desk.id),
                     focusedPaperID: model.session.focused[desk.id],
@@ -189,33 +198,122 @@ struct WorkspaceSidebar: View {
         }
     }
 
-    private var activitySection: some View {
+    private var inboxEntryRow: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                model.overview = false
+                model.editingNoteID = nil
+                model.inbox.toggle()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: model.proposals.isEmpty ? "tray" : "tray.full.fill")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(model.inbox ? WorkspaceTheme.accent : (model.proposals.isEmpty ? Color.secondary : WorkspaceTheme.approval))
+                Text("待处理")
+                    .font(.system(size: 12.5, weight: model.inbox ? .semibold : .medium))
+                    .foregroundStyle(model.inbox ? Color.primary : Color.primary.opacity(0.85))
+                Spacer()
+                if model.inboxCount > 0 {
+                    Text("\(model.inboxCount)")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(model.proposals.isEmpty ? WorkspaceTheme.accent : WorkspaceTheme.approval)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            (model.proposals.isEmpty ? WorkspaceTheme.accentSoft : WorkspaceTheme.approval.opacity(0.16)),
+                            in: Capsule()
+                        )
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(model.inbox ? WorkspaceTheme.accentSoft : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help("Agent 收件箱（审批与后台精读） ⌘⇧I")
+    }
+
+    private var executionAndDevicesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("进行中")
+            Text("运行与设备")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
 
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.mini)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.sending != nil ? "Lumio 正在回复…" : "同步待发送消息")
+            if !model.session.outbox.isEmpty || model.messages.contains(where: { $0.status == "running" }) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(model.sending != nil ? "Lumio 正在回复…" : "同步待发送消息")
+                            .font(.system(size: 11.5, weight: .medium))
+                        if !model.session.outbox.isEmpty {
+                            Text("\(model.session.outbox.count) 条在途")
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(WorkspaceTheme.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onTapGesture {
+                    if !model.session.discussion { model.session.discussion = true }
+                }
+            }
+
+            ForEach(model.activeReadings.prefix(2)) { reading in
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        model.overview = false
+                        model.editingNoteID = nil
+                        model.inbox = true
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.mini)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(reading.question)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                            Text("\(reading.runtime) · 后台精读")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            ForEach(model.runtimes) { runtime in
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(runtime.online ? WorkspaceTheme.success : Color.secondary.opacity(0.35))
+                        .frame(width: 6.5, height: 6.5)
+                    Text(runtime.name)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                    if !model.session.outbox.isEmpty {
-                        Text("\(model.session.outbox.count) 条在途")
-                            .font(.system(size: 10.5).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        .foregroundStyle(runtime.online ? Color.primary.opacity(0.88) : Color.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    let engineSummary = runtime.engines.map(\.name).prefix(2).joined(separator: "·")
+                    if !engineSummary.isEmpty {
+                        Text(engineSummary)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
                 }
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(WorkspaceTheme.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .onTapGesture {
-                if !model.session.discussion { model.session.discussion = true }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
             }
         }
     }

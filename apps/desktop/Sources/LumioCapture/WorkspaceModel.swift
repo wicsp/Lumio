@@ -25,6 +25,20 @@ final class WorkspaceModel: ObservableObject {
     @Published var deskTransitionToken = 0
     @Published var deskTransitionDirection = 0
     @Published var overview = false
+    @Published var inbox = false
+    // Phase 2: Inline Editing & Backlinks
+    @Published var editingNoteID: String?
+    @Published var editTitle = ""
+    @Published var editBody = ""
+    @Published var savingNote = false
+    @Published var editStatus: String?
+    @Published private(set) var backlinks: [String: WorkNoteLinks] = [:]
+    @Published var showBacklinks = false
+    // Phase 3: Agent Inbox, Readings Feed & Runtimes
+    @Published private(set) var proposals: [WorkProposal] = []
+    @Published private(set) var readings: [WorkReadingItem] = []
+    @Published private(set) var runtimes: [WorkRuntime] = []
+    @Published var decidingProposals: Set<String> = []
     private var hudJob: Task<Void, Never>?
     private var savedChrome: (sidebar: Bool, discussion: Bool)?
     @Published private var notes: [String: WorkNote] = [:]
@@ -109,8 +123,133 @@ final class WorkspaceModel: ObservableObject {
         guard let id = focus else { return nil }
         return notes[id]?.title ?? refs.first(where: { $0.id == id })?.title
     }
+    var focusedNote: WorkNote? {
+        focus.flatMap { notes[$0] }
+    }
+    var canEditFocusedNote: Bool {
+        guard let note = focusedNote, note.revision != nil else { return false }
+        return !canTogglePDF || displayingSource
+    }
+    var isEditing: Bool { editingNoteID != nil }
+    var isEditDirty: Bool {
+        guard let id = editingNoteID, let note = notes[id] else { return false }
+        return editTitle != note.title || editBody != note.body
+    }
+    var focusedBacklinks: WorkNoteLinks? {
+        focus.flatMap { backlinks[$0] }
+    }
+    var inboxCount: Int {
+        proposals.count + readings.filter(\.isUnread).count
+    }
+    var activeReadings: [WorkReadingItem] {
+        readings.filter(\.isActive)
+    }
+    var onlineRuntimeCount: Int {
+        runtimes.filter(\.online).count
+    }
     var activeContextTitle: String? {
         draftTitle ?? focusedTitle
+    }
+    func beginEditingFocusedNote() {
+        guard let note = focusedNote, note.revision != nil else {
+            notice = "当前笔记暂不支持内联编辑（请先刷新获取最新版本）"
+            return
+        }
+        if canTogglePDF && !displayingSource { showSource.insert(note.id) }
+        overview = false
+        inbox = false
+        editingNoteID = note.id
+        editTitle = note.title
+        editBody = note.body
+        editStatus = nil
+    }
+    func cancelEditing() {
+        editingNoteID = nil
+        editStatus = nil
+    }
+    func saveEditing(exitAfter: Bool = false) async {
+        guard let id = editingNoteID, let current = notes[id], let revision = current.revision else { return }
+        let trimmedTitle = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else { editStatus = "标题不能为空"; return }
+        guard !savingNote else { return }
+        savingNote = true
+        editStatus = "保存中…"
+        defer { savingNote = false }
+        do {
+            let updated = try await hub.workUpdateNote(id: id, title: trimmedTitle, body: editBody, expectedRevision: revision)
+            guard !invalidated else { return }
+            notes[id] = updated
+            storage.store(updated)
+            editTitle = updated.title
+            editBody = updated.body
+            editStatus = "已保存"
+            if exitAfter { editingNoteID = nil }
+        } catch let failure as Hub.RequestFailure where failure.status == 409 {
+            editStatus = "版本冲突：笔记已在别处修改，请先刷新"
+        } catch {
+            editStatus = "保存失败：\(error.localizedDescription)"
+        }
+    }
+    func loadBacklinks(for id: String? = nil) {
+        guard let target = id ?? focus, !invalidated else { return }
+        Task {
+            guard let links = try? await hub.workLinks(target), !invalidated else { return }
+            backlinks[target] = links
+        }
+    }
+    func refreshOperations() async {
+        guard !invalidated else { return }
+        async let fetchedProposals: [WorkProposal]? = try? hub.workProposals()
+        async let fetchedFeed: WorkReadingFeed? = try? hub.workReadingsFeed()
+        async let fetchedRuntimes: [WorkRuntime]? = try? hub.workRuntimes()
+        let (p, f, r) = await (fetchedProposals, fetchedFeed, fetchedRuntimes)
+        guard !invalidated else { return }
+        if let p { proposals = p }
+        if let f { readings = f.items }
+        if let r { runtimes = r }
+    }
+    func decideProposal(_ id: String, accept: Bool) async {
+        guard decidingProposals.insert(id).inserted else { return }
+        defer { decidingProposals.remove(id) }
+        do {
+            try await hub.workDecideProposal(id: id, accept: accept)
+            proposals.removeAll { $0.id == id }
+            notice = accept ? "已批准该操作" : "已拒绝该操作"
+            await refreshOperations()
+        } catch {
+            notice = "审批提交失败，请刷新后核对状态"
+        }
+    }
+    func toggleReadingNotify(_ item: WorkReadingItem) async {
+        do {
+            try await hub.workReadingSubscription(job: item.job, subscribed: !item.subscribed)
+            await refreshOperations()
+        } catch {
+            notice = "无法更新精读提醒设置"
+        }
+    }
+    func ackReading(_ item: WorkReadingItem) async {
+        guard let event = item.event else { return }
+        do {
+            try await hub.workAckReading(job: item.job, event: event)
+            await refreshOperations()
+        } catch {
+            notice = "无法确认已读状态"
+        }
+    }
+    func cancelReading(_ item: WorkReadingItem) async {
+        do {
+            try await hub.workCancelReading(job: item.job)
+            await refreshOperations()
+        } catch {
+            notice = "无法取消该后台精读"
+        }
+    }
+    func openReadingSource(_ sourceID: String) {
+        inbox = false
+        overview = false
+        editingNoteID = nil
+        openLink("lumio:" + sourceID)
     }
     var hubHostLabel: String {
         hub.origin.host ?? hub.origin.absoluteString
@@ -189,9 +328,12 @@ final class WorkspaceModel: ObservableObject {
             deskTransitionToken += 1
         }
         overview = false
+        inbox = false
+        editingNoteID = nil
         session.visit(id, in: layout)
         restore()
         loadPages()
+        loadBacklinks()
         if showHUD { showDeskHUD() }
     }
     func step(_ direction: Int) {
@@ -202,6 +344,7 @@ final class WorkspaceModel: ObservableObject {
     func select(_ id: String) {
         guard refs.contains(where: { $0.id == id }), focus != id else { return }
         session.focused[session.selected] = id
+        loadBacklinks(for: id)
     }
     func open(_ ref: WorkRef) {
         search = false
@@ -336,6 +479,8 @@ final class WorkspaceModel: ObservableObject {
             if main != conversation { messages = []; before = nil }
             conversation = main
             await history()
+            await refreshOperations()
+            loadBacklinks()
             accept()
             deliver()
         } catch {
@@ -480,6 +625,7 @@ final class WorkspaceModel: ObservableObject {
     func poll() async {
         if offline || conversation == nil { await refresh(); return }
         await history()
+        await refreshOperations()
         if !paused { accept(); deliver() }
     }
 }

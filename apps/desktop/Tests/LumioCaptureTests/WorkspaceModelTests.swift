@@ -197,4 +197,87 @@ final class WorkspaceModelTests: XCTestCase {
 
         model.invalidate()
     }
+
+    @MainActor func testPhase2And3InlineEditBacklinksApprovalsReadingsAndRuntimes() async throws {
+        var acceptedProposal = false
+        var savedBody: String?
+        let mockHub = Hub(origin: host, token: "fixture") { request in
+            let url = try XCTUnwrap(request.url)
+            let path = url.path
+            func ok(_ json: String) -> (Data, URLResponse) {
+                (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path.hasSuffix("/document"), request.httpMethod == "PUT" {
+                let obj = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+                savedBody = obj?["body"] as? String
+                return ok("""
+                {"request_id":"req_1","revision":"rev_2","document":{"note":{"id":"\(self.a.id)","title":"新标题","path":"ideas/a.md"},"body":"更新后的正文","revision":"rev_2"}}
+                """)
+            }
+            if path.hasSuffix("/links") {
+                return ok("""
+                {"incoming":[{"note":{"id":"\(self.b.id)","title":"\(self.b.title)","path":"ideas/b.md"}}],"work_incoming":[{"task":{"id":"task_01J00000000000000000000001","title":"验证实验"}}]}
+                """)
+            }
+            if path.hasSuffix("/v2/approval/proposals") {
+                if acceptedProposal { return ok("[]") }
+                return ok("""
+                [{"id":"prop_01J00000000000000000000001","operation":{"op":"exec.privileged","args":{"runtime":"act_01J00000000000000000000001","job":"job_01J00000000000000000000001","argv":["pytest","tests/kv.py"]}},"reason":"运行基准测试","created":"2026-12-30T12:00:00Z"}]
+                """)
+            }
+            if path.hasSuffix("/accept"), request.httpMethod == "POST" {
+                acceptedProposal = true
+                return ok("{}")
+            }
+            if path.hasSuffix("/v2/assistant/readings/feed") {
+                return ok("""
+                {"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","items":[{"job":"job_01J00000000000000000000002","question":"总结实验结论","status":"done","runtime":"macsp","model":"codex","sources":["\(self.a.id)"],"subscribed":true,"event":"job_01J00000000000000000000002:done","report":{"answer":"效果提升显著","evidence":[{"source":"\(self.a.id)","quote":"主动提取保留率更高"}]},"created":"2026-12-30T12:00:00Z"}]}
+                """)
+            }
+            if path.hasSuffix("/v2/execution/runtimes") {
+                return ok("""
+                [{"actor":"act_01J00000000000000000000001","online":true,"last_seen":"2026-12-30T12:00:00Z","registration":{"name":"macsp","engines":[{"name":"codex","version":"0.166.0"}],"tags":["gpu:1"],"max_concurrent":2}}]
+                """)
+            }
+            throw URLError(.badURL)
+        }
+
+        let dir = WorkspaceStorage(hub: mockHub, root: root)
+        dir.store(ReadingCopy(layout: layout, conversation: c, messages: [], synced: Date()))
+        dir.store(WorkNote(id: a.id, title: a.title, body: "初始正文", revision: "rev_1", artifacts: []))
+
+        let model = WorkspaceModel(hub: mockHub, root: root)
+        XCTAssertTrue(model.canEditFocusedNote)
+        model.beginEditingFocusedNote()
+        XCTAssertTrue(model.isEditing)
+        model.editTitle = "新标题"
+        model.editBody = "更新后的正文"
+        XCTAssertTrue(model.isEditDirty)
+        await model.saveEditing(exitAfter: true)
+        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(savedBody, "更新后的正文")
+        XCTAssertEqual(model.focusedNote?.title, "新标题")
+        XCTAssertEqual(model.focusedNote?.revision, "rev_2")
+
+        // Backlinks
+        let links = try await mockHub.workLinks(a.id)
+        XCTAssertEqual(links.incoming.count, 1)
+        XCTAssertEqual(links.taskIncoming.count, 1)
+
+        // Phase 3 operations: proposals + readings + runtimes
+        await model.refreshOperations()
+        XCTAssertEqual(model.proposals.count, 1)
+        XCTAssertEqual(model.proposals.first?.command, "pytest tests/kv.py")
+        XCTAssertEqual(model.readings.count, 1)
+        XCTAssertEqual(model.runtimes.count, 1)
+        XCTAssertEqual(model.onlineRuntimeCount, 1)
+        XCTAssertEqual(model.inboxCount, 2) // 1 proposal + 1 unread reading
+
+        await model.decideProposal("prop_01J00000000000000000000001", accept: true)
+        XCTAssertTrue(acceptedProposal)
+        XCTAssertTrue(model.proposals.isEmpty)
+        XCTAssertEqual(model.inboxCount, 1)
+
+        model.invalidate()
+    }
 }
