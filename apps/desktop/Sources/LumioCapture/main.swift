@@ -42,6 +42,7 @@ enum Connection: Equatable {
     private let hotKey = HotKey()
     private let browserBridge = BrowserBridge()
     private let panel = FeedbackPanel()
+    private var workspace: WorkspaceWindow?
     private let settings = UserDefaults.standard
     private var connection = Connection.unpaired
     private weak var statusLine: NSMenuItem?
@@ -74,6 +75,7 @@ enum Connection: Equatable {
         hotKey.onPress = { [weak self] in self?.begin(at: $0) }
         hotKey.onRelease = { [weak self] in self?.finish() }
         hotKey.onCancel = { [weak self] in self?.cancel() }
+        installEditingMenu()
         startBrowserBridge()
         refresh()
         if Bundle.main.bundleIdentifier == "io.lumio.capture", !settings.bool(forKey: "loginConfigured") {
@@ -114,6 +116,7 @@ enum Connection: Equatable {
         if paired {
             menu.addItem(.separator())
             add("打开 Lumio", #selector(openLumio), key: "o")
+            add("打开网页版", #selector(openWeb))
         }
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "连接"))
@@ -218,7 +221,32 @@ enum Connection: Equatable {
         } catch { githubRegistration = nil; panel.show("无法打开 GitHub App 注册页面") }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if hub != nil { openLumio() } else { pair() }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { workspace?.model.flush() }
+
+    private func installEditingMenu() {
+        let bar = NSMenu()
+        let edit = NSMenu(title: "编辑")
+        for (title, action, key) in [("撤销", "undo:", "z"), ("剪切", "cut:", "x"), ("复制", "copy:", "c"),
+                                     ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a"), ("关闭窗口", "performClose:", "w")] {
+            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        let item = NSMenuItem()
+        bar.addItem(item)
+        item.submenu = edit
+        NSApp.mainMenu = bar
+    }
+
     @objc private func openLumio() {
+        if workspace == nil, let hub { workspace = WorkspaceWindow(hub: hub) }
+        workspace?.show()
+    }
+
+    @objc private func openWeb() {
         guard let raw = settings.string(forKey: "origin"), let url = URL(string: raw) else { return }
         NSWorkspace.shared.open(url)
     }
@@ -473,7 +501,11 @@ enum Connection: Equatable {
             do {
                 let origin = try Hub.origin(from: url.stringValue)
                 let token = try await Hub(origin: origin, token: nil).pair(code: code.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+                let previous = hub
                 try CredentialStore.write(token)
+                workspace?.invalidate()
+                if let previous { WorkspaceStorage(hub: previous).erase() }
+                workspace = nil
                 settings.set(origin.absoluteString, forKey: "origin")
                 connection = .unpaired
                 panel.show("已配对 · 轻点 \(hotKey.trigger.display) 收藏", sound: sound ? "Glass" : nil)
@@ -484,7 +516,11 @@ enum Connection: Equatable {
 
     @objc private func disconnect() {
         do {
+            let previous = hub
             try CredentialStore.remove()
+            workspace?.invalidate()
+            workspace = nil
+            if let previous { WorkspaceStorage(hub: previous).erase() }
             settings.removeObject(forKey: "origin")
             refresh()
             panel.show("已断开")

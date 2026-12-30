@@ -7,7 +7,7 @@ screenshot and selected or locally recognized text go to your paired Hub.
 ## Build and test
 
 From the repository root, run `swift build --package-path apps/desktop` and
-`swift test --package-path apps/desktop`. SwiftPM has no third-party dependencies.
+`swift test --package-path apps/desktop`. SwiftPM resolves the pinned Markdown parser.
 On a machine with the standalone Command Line Tools, pass
 `--build-system native` if SwiftPM reports an error initializing Swift Build.
 Tests use synthetic samples. To regenerate the checked-in JSON samples from Swift,
@@ -30,7 +30,7 @@ set `LUMIO_UPDATE_DESKTOP_FIXTURES=1` when running `swift test` and run
 
 The top of the menu shows the connection state and Hub address, the current
 trigger, and any missing permission (click it to fix). The menu-bar icon dims
-while the Hub is unpaired or unreachable. **打开 Lumio** (⌘O) opens the paired Hub.
+while the Hub is unpaired or unreachable. **打开 Lumio** (⌘O) opens the native workspace.
 
 For a loaded webpage, pair the current [Save to Lumio extension](../chrome-ext/README.md#f18-桌面捕获012-起)
 under **配对浏览器扩展…** and allow the site in the extension settings. Capture starts reading the page as it takes the window
@@ -75,3 +75,15 @@ On the machine running Hub port 7420, run
 the signed helper in `~/Applications`. The helper registers as a login item
 on its first launch. Its menu can toggle startup or open System Settings if
 macOS requests authorization.
+
+## Native workspace (B)
+
+**打开 Lumio** opens the native Mac window. **打开网页版** keeps the existing web workstation available. Both use the same Hub. The Mac window uses the existing desktop pairing and is independent of web login. The Capture hotkey, browser bridge and speech remain available when the window is closed.
+
+- Swipe horizontally over a paper to travel across the desk. Scroll vertically over a paper title or the space between papers to change desks. Vertical gestures over text or a PDF stay inside that document. ⌘⌥↑ and ⌘⌥↓ also change desks.
+- Use ⌘K to find a note, the house button to reopen a topic's home, and ⌘R to fetch the latest content. Closing a paper removes it locally. Open papers and the selected desk on other devices are untouched.
+- Markdown is read-only. Inline equations remain as source. Published library PDFs with an explicit Markdown link are presented continuously after integrity verification. Use 查看笔记 to read the source note. Use the web version for editing, full math typesetting, other attachments and managing topics.
+- Drafts belong to a desk and remember the note where typing started. ⌘Return submits to the same main conversation as the web workstation. The right column stays across desks. Scroll up to read, return to the end to follow new output.
+- Unconfirmed input and drafts are stored under Application Support. Recent content uses a separate Caches directory. Both are scoped by origin and pairing. Re-pairing or disconnecting clears this Mac's local copies for the previous pairing. Never disconnect with an important unsent draft.
+
+The Swift package pins swift-markdown 0.9.0 and its swift-cmark parser. No external application is needed for rendering. Test the package using the desktop check above, and validate the request samples with `bun test packages/schema/test/c1-1-glance.test.ts`.

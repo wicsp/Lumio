@@ -1,0 +1,27 @@
+{
+  "action" : "accept",
+  "attachments" : 0,
+  "conversation" : "conv_00000000000000000000000001",
+  "focus" : {
+    "primary" : {
+      "id" : "pap_00000000000000000000000001",
+      "module" : "knowledge"
+    },
+    "scene" : {
+      "captured_at" : "2027-01-15T08:00:00.000Z",
+      "desk" : "desk_00000000000000000000000001",
+      "displayed" : [
+
+      ],
+      "revision" : 9,
+      "timezone" : "Asia/Shanghai"
+    },
+    "section" : "knowledge",
+    "selected" : [
+
+    ]
+  },
+  "message" : "继续阅读",
+  "request_id" : "desktop-workbench-request-01",
+  "sent" : "2027-01-15T08:00:00.000Z"
+}
