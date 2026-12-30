@@ -185,7 +185,7 @@ export class AISettings {
       const id = mainProfile(this.config, select.value);
       const name = this.config.profiles.find(profile => profile.id === id)?.name;
       if (!name) return h("p", { class: "field-hint" }, t("No API profile yet. Chats that don't pick a profile use the Hub's legacy API settings."));
-      if (id !== select.value) return h("p", { class: "field-hint" }, t("The main conversation and Lumio Capture use {0}.", name));
+      if (id !== select.value) return h("p", { class: "field-hint" }, t("The main conversation and voice capture use {0}.", name));
       return undefined;
     };
     const hint = h("div", {}, effective());
