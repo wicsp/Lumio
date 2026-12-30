@@ -1,6 +1,7 @@
 import AppKit
 import PDFKit
 import SwiftUI
+import WebKit
 
 struct ReaderPage: Identifiable, Equatable {
     let id: String
@@ -87,7 +88,7 @@ final class ReaderStrip: NSScrollView {
         super.viewDidMoveToWindow()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         guard window != nil else { saveXWork?.cancel(); return }
-        // PDFKit's internal scroll view consumes both axes. Route only events over this reader.
+        // Route horizontal swipes to the desk strip, vertical scroll over body to WKWebView/PDFView natively.
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown]) { [weak self] event in
             guard let self, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
                   visibleRect.contains(convert(event.locationInWindow, from: nil)) else { return event }
@@ -148,7 +149,6 @@ final class ReaderStrip: NSScrollView {
             remaining.forEach { $0.removeFromSuperview() }
             lastSize = .zero
         } else {
-            // Update lightweight header metadata (save status / backlink badge) without rebuilding or re-laying out text views!
             for (card, page) in zip(cards, next.pages) {
                 card.updateMeta(saveStatus: page.saveStatus, backlinkCount: page.backlinkCount)
             }
@@ -171,7 +171,6 @@ final class ReaderStrip: NSScrollView {
         guard size.width > 0, size.height > 0, let input else { return }
         if size != lastSize {
             lastSize = size
-            // Consistent comfortable editorial card width (free horizontal flow, no forced 50/50 split)
             let width: CGFloat
             if cards.count == 1 {
                 width = min(size.width, 780)
@@ -218,9 +217,7 @@ final class ReaderStrip: NSScrollView {
         }
     }
 
-    override func scrollWheel(with event: NSEvent) {
-        // Vertical desk switching is handled exclusively in route().
-    }
+    override func scrollWheel(with event: NSEvent) {}
 
     private func route(_ event: NSEvent, card: Paper?, y: CGFloat) -> Bool {
         let dx = -event.scrollingDeltaX
@@ -233,7 +230,6 @@ final class ReaderStrip: NSScrollView {
             return true
         }
         if card != nil, y >= Paper.headerHeight {
-            // Let the inner document scroll view handle vertical scrolling natively at full 120Hz speed!
             return false
         }
         if let step = gesture.step(delta: dy * factor, at: event.timestamp, begins: event.phase.contains(.began),
@@ -243,7 +239,7 @@ final class ReaderStrip: NSScrollView {
         return true
     }
 
-    /// Free, stepless horizontal glide (no forced magnetic snap-back).
+    /// Free, stepless horizontal glide across papers on the desk.
     func slide(_ dx: CGFloat) {
         guard row.frame.width - contentSize.width > 1, let input else { return }
         let maxX = max(0, row.frame.width - contentSize.width)
@@ -268,6 +264,15 @@ final class ReaderStrip: NSScrollView {
     }
 }
 
+/// Weak wrapper so WKUserContentController never retains Paper.
+private final class WeakScriptBridge: NSObject, WKScriptMessageHandler {
+    weak var owner: Paper?
+    init(_ owner: Paper) { self.owner = owner }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.handleWebMessage(message.body)
+    }
+}
+
 private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     static let headerHeight: CGFloat = 44
     let page: ReaderPage
@@ -278,18 +283,13 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     private let backlinksButton = NSButton(title: "", target: nil, action: nil)
     private let dismiss = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭笔记")!, target: nil, action: nil)
     private let indicator = NSImageView()
+    private var webEditor: WKWebView?
     private var textScroll: NSScrollView?
-    private var textView: NSTextView?
     private var pdfView: PDFView?
     private var spinner: NSProgressIndicator?
     private var restore: Double?
     private var lastBodySize: NSSize = .zero
-    private var isStylingLive = false
-    private var lastActiveLine: NSRange?
-    private var lastSelection: NSRange?
-    private var richRenderTask: Task<Void, Never>?
-    private var hoverTracking: NSTrackingArea?
-    private var hoverTarget: String?
+    private var lastKnownMarkdown: String?
     private var hoverTask: Task<Void, Never>?
     private var hoverPopover: NSPopover?
     private var backlinksPopover: NSPopover?
@@ -301,8 +301,17 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     var onBacklinks: (() -> WorkNoteLinks?)?
     var focused = false { didSet { if focused != oldValue { updateFocus() } } }
 
+    private static var bundledEditorURL: URL? {
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("paper-editor"),
+              FileManager.default.fileExists(atPath: dir.appendingPathComponent("index.html").path) else {
+            return nil
+        }
+        return dir.appendingPathComponent("index.html")
+    }
+
     init(page: ReaderPage, initial: Double) {
         self.page = page
+        self.lastKnownMarkdown = page.markdown
         restore = initial
         super.init(frame: .zero)
         wantsLayer = true
@@ -361,57 +370,45 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
             pdfView = pdf
             addSubview(pdf)
         } else if let markdown = page.markdown ?? (page.pdf != nil ? "无法打开这份 PDF。" : nil) {
-            let scroller = NSScrollView()
-            scroller.hasVerticalScroller = false
-            scroller.hasHorizontalScroller = false
-            scroller.drawsBackground = false
-            scroller.automaticallyAdjustsContentInsets = false
-
-            // Build TextKit 1 stack with TightPillLayoutManager for crisp, glyph-tight highlights
-            let storage = NSTextStorage()
-            let manager = TightPillLayoutManager()
-            storage.addLayoutManager(manager)
-            let container = NSTextContainer(size: NSSize(width: 560, height: CGFloat.greatestFiniteMagnitude))
-            container.widthTracksTextView = true
-            container.lineFragmentPadding = 0
-            manager.addTextContainer(container)
-
-            let text = NSTextView(frame: .zero, textContainer: container)
-            text.isEditable = page.editable
-            text.isSelectable = true
-            text.isRichText = false
-            text.allowsUndo = true
-            text.isAutomaticQuoteSubstitutionEnabled = false
-            text.isAutomaticDashSubstitutionEnabled = false
-            text.drawsBackground = false
-            text.isHorizontallyResizable = false
-            text.isVerticallyResizable = true
-            text.minSize = NSSize(width: 0, height: 0)
-            text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-            text.autoresizingMask = [.width]
-            text.textContainerInset = NSSize(width: 32, height: 18)
-            text.insertionPointColor = WorkspaceTheme.accentNS
-            text.delegate = self
-            text.linkTextAttributes = [
-                .foregroundColor: WorkspaceTheme.accentNS,
-                .cursor: NSCursor.pointingHand,
-            ]
-            if page.editable {
-                storage.setAttributedString(NSAttributedString(string: markdown))
-                WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: nil)
+            if let editorHTML = Self.bundledEditorURL {
+                // Production app bundle: CodeMirror 6 Live Preview + KaTeX + real HTML Tables in local WKWebView
+                let config = WKWebViewConfiguration()
+                config.userContentController.add(WeakScriptBridge(self), name: "lumio")
+                let web = WKWebView(frame: .zero, configuration: config)
+                web.setValue(false, forKey: "drawsBackground")
+                web.loadFileURL(editorHTML, allowingReadAccessTo: editorHTML.deletingLastPathComponent())
+                webEditor = web
+                addSubview(web)
             } else {
-                storage.setAttributedString(WorkspaceMarkdown.render(markdown, title: page.title))
+                // Headless test fallback (no app bundle): clean plain read-only NSTextView
+                let scroller = NSScrollView()
+                scroller.hasVerticalScroller = false
+                scroller.hasHorizontalScroller = false
+                scroller.drawsBackground = false
+                scroller.automaticallyAdjustsContentInsets = false
+                let text = NSTextView(usingTextLayoutManager: false)
+                text.isEditable = false
+                text.isSelectable = true
+                text.drawsBackground = false
+                text.isHorizontallyResizable = false
+                text.isVerticallyResizable = true
+                text.textContainer?.widthTracksTextView = true
+                text.textContainer?.lineFragmentPadding = 0
+                text.textContainerInset = NSSize(width: 32, height: 18)
+                text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+                text.delegate = self
+                text.linkTextAttributes = [.foregroundColor: WorkspaceTheme.accentNS]
+                text.textStorage?.setAttributedString(WorkspaceMarkdown.render(markdown, title: page.title))
+                scroller.documentView = text
+                textScroll = scroller
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(recordScrollEnd),
+                    name: NSScrollView.didEndLiveScrollNotification,
+                    object: scroller
+                )
+                addSubview(scroller)
             }
-            scroller.documentView = text
-            textScroll = scroller
-            textView = text
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(recordScrollEnd),
-                name: NSScrollView.didEndLiveScrollNotification,
-                object: scroller
-            )
-            addSubview(scroller)
         } else {
             let indicator = NSProgressIndicator()
             indicator.style = .spinning
@@ -426,16 +423,78 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        webEditor?.configuration.userContentController.removeScriptMessageHandler(forName: "lumio")
+    }
+
     func matchesContent(of other: ReaderPage) -> Bool {
         if page.id != other.id || page.title != other.title || page.pdf != other.pdf || page.editable != other.editable {
             return false
         }
-        // If user is currently editing this live textView, compare lossless extracted raw Markdown!
-        if page.editable, let storage = textView?.textStorage,
-           WorkspaceMarkdown.extractRawMarkdown(from: storage) == other.markdown {
-            return true
+        return lastKnownMarkdown == other.markdown || page.markdown == other.markdown
+    }
+
+    func handleWebMessage(_ raw: Any) {
+        guard let dict = raw as? [String: Any], let type = dict["type"] as? String else { return }
+        switch type {
+        case "ready":
+            pushDocumentToEditor()
+        case "edit":
+            if let body = dict["body"] as? String {
+                lastKnownMarkdown = body
+                onEditBody?(body)
+            }
+        case "scroll":
+            if let y = dict["y"] as? Double {
+                record?(y)
+            }
+        case "openLink":
+            hoverTask?.cancel()
+            hoverPopover?.close()
+            if let target = dict["target"] as? String {
+                link?(target)
+            }
+        case "hoverLink":
+            guard let target = dict["target"] as? String,
+                  let web = webEditor,
+                  let x = dict["x"] as? Double,
+                  let y = dict["y"] as? Double else { return }
+            let w = (dict["w"] as? Double) ?? 20
+            let h = (dict["h"] as? Double) ?? 16
+            let anchor = NSRect(x: x, y: max(0, y - h), width: max(12, w), height: max(14, h))
+            hoverTask?.cancel()
+            hoverTask = Task { [weak self, weak web] in
+                try? await Task.sleep(for: .milliseconds(320))
+                guard let self, let web, !Task.isCancelled else { return }
+                guard let preview = await self.onPreviewLink?(target), !Task.isCancelled else { return }
+                self.hoverPopover?.close()
+                let pop = NSPopover()
+                pop.behavior = .transient
+                pop.contentViewController = NSHostingController(rootView: LinkHoverCardView(title: preview.title, snippet: preview.snippet))
+                pop.show(relativeTo: anchor, of: web, preferredEdge: .maxY)
+                self.hoverPopover = pop
+            }
+        case "hoverEnd":
+            hoverTask?.cancel()
+            hoverPopover?.close()
+        default:
+            break
         }
-        return page.markdown == other.markdown
+    }
+
+    private func pushDocumentToEditor() {
+        guard let web = webEditor, let markdown = lastKnownMarkdown ?? page.markdown else { return }
+        struct Payload: Encodable {
+            let id: String
+            let text: String
+            let editable: Bool
+            let scrollY: Double
+        }
+        let payload = Payload(id: page.id, text: markdown, editable: page.editable, scrollY: restore ?? 0)
+        restore = nil
+        guard let data = try? JSONEncoder().encode(payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        web.evaluateJavaScript("window.lumioEditor && window.lumioEditor.load(\(json));", completionHandler: nil)
     }
 
     func updateMeta(saveStatus: String?, backlinkCount: Int) {
@@ -476,58 +535,6 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         backlinksPopover = pop
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverTracking { removeTrackingArea(hoverTracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverTracking = area
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hoverTask?.cancel()
-        hoverTarget = nil
-        hoverPopover?.close()
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        guard let text = textView, let manager = text.layoutManager, let container = text.textContainer else { return }
-        let pt = text.convert(event.locationInWindow, from: nil)
-        guard text.bounds.contains(pt) else { return }
-        let adjusted = NSPoint(x: pt.x - text.textContainerOrigin.x, y: pt.y - text.textContainerOrigin.y)
-        let glyphIndex = manager.glyphIndex(for: adjusted, in: container)
-        let charIndex = manager.characterIndexForGlyph(at: glyphIndex)
-        guard charIndex < text.textStorage?.length ?? 0,
-              let rawLink = text.textStorage?.attribute(.link, at: charIndex, effectiveRange: nil) else {
-            hoverTask?.cancel()
-            hoverTarget = nil
-            hoverPopover?.close()
-            return
-        }
-        let target = (rawLink as? String) ?? (rawLink as? URL)?.absoluteString ?? ""
-        guard !target.isEmpty, target != hoverTarget else { return }
-        hoverTarget = target
-        hoverTask?.cancel()
-        let glyphRect = manager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
-        let anchorRect = NSRect(
-            x: glyphRect.origin.x + text.textContainerOrigin.x,
-            y: glyphRect.origin.y + text.textContainerOrigin.y,
-            width: max(10, glyphRect.width),
-            height: max(14, glyphRect.height)
-        )
-        hoverTask = Task { [weak self, weak text] in
-            try? await Task.sleep(for: .milliseconds(340))
-            guard let self, let text, !Task.isCancelled, self.hoverTarget == target else { return }
-            guard let preview = await self.onPreviewLink?(target), !Task.isCancelled else { return }
-            self.hoverPopover?.close()
-            let pop = NSPopover()
-            pop.behavior = .transient
-            pop.contentViewController = NSHostingController(rootView: LinkHoverCardView(title: preview.title, snippet: preview.snippet))
-            pop.show(relativeTo: anchorRect, of: text, preferredEdge: .maxY)
-            self.hoverPopover = pop
-        }
-    }
-
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateFocus() }
 
     private func updateFocus() {
@@ -562,12 +569,15 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         let body = NSRect(x: 0, y: Self.headerHeight, width: w, height: bounds.height - Self.headerHeight)
         spinner?.frame = NSRect(x: w / 2 - 8, y: body.midY - 8, width: 16, height: 16)
 
-        // Only re-layout inner document when the card's body size actually changed (or initial restore).
-        // This completely eliminates scroll jitter and the focus-mode giant blank-space bug!
+        if let web = webEditor {
+            web.frame = body
+            return
+        }
+
         let sizeChanged = abs(body.width - lastBodySize.width) > 0.5 || abs(body.height - lastBodySize.height) > 0.5
         if sizeChanged || restore != nil {
             lastBodySize = body.size
-            if let scroll = textScroll, let text = textView,
+            if let scroll = textScroll, let text = scroll.documentView as? NSTextView,
                let manager = text.layoutManager, let container = text.textContainer {
                 let savedY = restore ?? scroll.contentView.bounds.minY
                 scroll.frame = body
@@ -582,7 +592,6 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
                 let maxScrollY = max(0, text.frame.height - scroll.contentSize.height)
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(savedY, 0), maxScrollY)))
                 scroll.reflectScrolledClipView(scroll.contentView)
-                if page.editable { scheduleRichBlocks(maxWidth: max(240, contentW - insetX * 2)) }
             }
             if let pdf = pdfView {
                 pdf.frame = body
@@ -600,143 +609,7 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         }
     }
 
-    func textDidChange(_ notification: Notification) {
-        guard page.editable, !isStylingLive, let text = textView, let storage = text.textStorage else { return }
-        isStylingLive = true
-        let selected = text.selectedRange()
-        let ns = storage.string as NSString
-        lastActiveLine = ns.length > 0 ? ns.lineRange(for: NSRange(location: min(selected.location, ns.length), length: 0)) : nil
-        WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: selected)
-        text.setSelectedRange(selected)
-        isStylingLive = false
-        onEditBody?(WorkspaceMarkdown.extractRawMarkdown(from: storage))
-    }
-
-    func textViewDidChangeSelection(_ notification: Notification) {
-        guard page.editable, !isStylingLive, let text = textView, let storage = text.textStorage else { return }
-        let selected = text.selectedRange()
-        let active: NSRange? = (window?.firstResponder === text && storage.length > 0) ? selected : nil
-        guard active != lastSelection else { return }
-        lastSelection = active
-        let ns = storage.string as NSString
-        let currentLine: NSRange? = active.map { ns.lineRange(for: NSRange(location: min($0.location, ns.length), length: 0)) }
-        let lineChanged = currentLine != lastActiveLine
-        lastActiveLine = currentLine
-        isStylingLive = true
-        WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: active)
-        text.setSelectedRange(selected)
-        isStylingLive = false
-        if lineChanged, let container = text.textContainer {
-            scheduleRichBlocks(maxWidth: max(240, container.containerSize.width))
-        }
-    }
-
-    /// Click any rendered table or KaTeX formula attachment to expand it inline into raw Markdown for editing.
-    func textView(_ textView: NSTextView, clickedOn cell: NSTextAttachmentCellProtocol, in cellFrame: NSRect, at charIndex: Int) {
-        guard page.editable, let storage = textView.textStorage, charIndex < storage.length,
-              let attachment = storage.attribute(.attachment, at: charIndex, effectiveRange: nil) as? RawSourceAttachment else { return }
-        isStylingLive = true
-        let range = NSRange(location: charIndex, length: 1)
-        storage.replaceCharacters(in: range, with: attachment.rawMarkdown)
-        let newCursor = NSRange(location: charIndex, length: 0)
-        let ns = storage.string as NSString
-        lastActiveLine = ns.lineRange(for: newCursor)
-        WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: newCursor)
-        textView.setSelectedRange(newCursor)
-        window?.makeFirstResponder(textView)
-        isStylingLive = false
-    }
-
-    private static let tableBlockRegex = try! NSRegularExpression(pattern: #"(?m)^\|.+\|[ \t]*\n\|[\s:\-\|]+\|[ \t]*(?:\n\|.+\|[ \t]*)*"#)
-    private static let blockMathRegex = try! NSRegularExpression(pattern: #"\$\$([\s\S]+?)\$\$"#)
-    private static let inlineMathRegex = try! NSRegularExpression(pattern: #"(?<!\$|\\)\$([^\$\n]+?)\$(?!\$)"#)
-
-    private func scheduleRichBlocks(maxWidth: CGFloat) {
-        richRenderTask?.cancel()
-        guard page.editable, let text = textView, let storage = text.textStorage else { return }
-
-        // 1. Synchronously render inactive Markdown tables into crisp Retina CoreGraphics table attachments
-        let activeLine = lastActiveLine
-        let currentStr = storage.string
-        let ns = currentStr as NSString
-        let tableMatches = Self.tableBlockRegex.matches(in: currentStr, range: NSRange(location: 0, length: ns.length))
-        if !tableMatches.isEmpty {
-            isStylingLive = true
-            let savedSelection = text.selectedRange()
-            var selectionDelta = 0
-            for match in tableMatches.reversed() {
-                if let activeLine, NSIntersectionRange(activeLine, match.range).length > 0 { continue }
-                let raw = ns.substring(with: match.range)
-                if let img = TableImageRenderer.render(block: raw, maxWidth: maxWidth, appearance: effectiveAppearance) {
-                    let attachment = RawSourceAttachment(rawMarkdown: raw, kind: .table, image: img)
-                    let attr = NSMutableAttributedString(attachment: attachment)
-                    let para = NSMutableParagraphStyle()
-                    para.paragraphSpacingBefore = 8
-                    para.paragraphSpacing = 12
-                    attr.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: attr.length))
-                    storage.replaceCharacters(in: match.range, with: attr)
-                    if match.range.location < savedSelection.location {
-                        selectionDelta += 1 - match.range.length
-                    }
-                }
-            }
-            let clampedLoc = max(0, min(storage.length, savedSelection.location + selectionDelta))
-            text.setSelectedRange(NSRange(location: clampedLoc, length: 0))
-            isStylingLive = false
-        }
-
-        // 2. Asynchronously render inactive $$...$$ and $...$ formulas via offline bundled KaTeX
-        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let snapshot = storage.string
-        let snapNS = snapshot as NSString
-        var mathSpecs: [(raw: String, latex: String, display: Bool)] = []
-        for m in Self.blockMathRegex.matches(in: snapshot, range: NSRange(location: 0, length: snapNS.length)) {
-            if let activeLine, NSIntersectionRange(activeLine, m.range).length > 0 { continue }
-            mathSpecs.append((snapNS.substring(with: m.range), snapNS.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines), true))
-        }
-        for m in Self.inlineMathRegex.matches(in: snapshot, range: NSRange(location: 0, length: snapNS.length)) {
-            if let activeLine, NSIntersectionRange(activeLine, m.range).length > 0 { continue }
-            mathSpecs.append((snapNS.substring(with: m.range), snapNS.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines), false))
-        }
-        guard !mathSpecs.isEmpty else { return }
-
-        richRenderTask = Task { [weak self] in
-            var rendered: [(raw: String, display: Bool, image: NSImage)] = []
-            for spec in mathSpecs {
-                guard !Task.isCancelled else { return }
-                if let img = await MathImageRenderer.shared.render(latex: spec.latex, display: spec.display, isDark: isDark, maxWidth: maxWidth) {
-                    rendered.append((spec.raw, spec.display, img))
-                }
-            }
-            guard !Task.isCancelled, let self, let text = self.textView, let storage = text.textStorage, !rendered.isEmpty else { return }
-            self.isStylingLive = true
-            let savedSelection = text.selectedRange()
-            let curActive = self.lastActiveLine
-            for item in rendered {
-                let current = storage.string as NSString
-                let range = current.range(of: item.raw)
-                guard range.location != NSNotFound else { continue }
-                if let curActive, NSIntersectionRange(curActive, range).length > 0 { continue }
-                let baseline: CGFloat = item.display ? 0 : -4
-                let attachment = RawSourceAttachment(rawMarkdown: item.raw, kind: .math(display: item.display), image: item.image, baselineOffset: baseline)
-                let attr = NSMutableAttributedString(attachment: attachment)
-                if item.display {
-                    let para = NSMutableParagraphStyle()
-                    para.alignment = .center
-                    para.paragraphSpacingBefore = 8
-                    para.paragraphSpacing = 10
-                    attr.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: attr.length))
-                }
-                storage.replaceCharacters(in: range, with: attr)
-            }
-            let clampedLoc = max(0, min(storage.length, savedSelection.location))
-            text.setSelectedRange(NSRange(location: clampedLoc, length: 0))
-            self.isStylingLive = false
-        }
-    }
-
     func textView(_ textView: NSTextView, clickedOnLink value: Any, at index: Int) -> Bool {
-        hoverPopover?.close()
         if let target = value as? String { link?(target) }
         if let url = value as? URL, WorkspaceMarkdown.safeTarget(url.absoluteString) { link?(url.absoluteString) }
         return true
