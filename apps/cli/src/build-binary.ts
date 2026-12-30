@@ -7,10 +7,12 @@ import { parseArgs } from "node:util";
 import { buildWebAssets } from "../../web/src/entry.ts";
 import { RELEASE_PUBLIC_KEYS } from "@lumio/platform";
 
-export interface BinaryOptions { outfile: string; target?: string; version?: string }
+export interface BinaryOptions { outfile: string; target?: string; version?: string; runtimeVersion?: string }
 /** Build browser assets once and import their text into the compiled program (#66). */
 export async function buildBinary(options: BinaryOptions): Promise<void> {
   if (options.version !== undefined && !/^\d+\.\d+\.\d+([.-][a-zA-Z0-9.-]+)?$/.test(options.version)) throw new Error(msg("build-binary.version_must_be_x_y_z"));
+  if (options.runtimeVersion !== undefined && (!options.version || !/^\d+\.\d+\.\d+-dev\.(mio|local)\.[a-f0-9]{7,64}$/.test(options.runtimeVersion)
+      || !options.version.includes("-dev."))) throw new Error("Independent runtime versions require a daily development build.");
   if (options.target !== undefined && !/^bun-(darwin-arm64|linux-x64|linux-arm64)$/.test(options.target)) throw new Error(msg("build-binary.unsupported_build_target"));
   const assets = await buildWebAssets(), work = await mkdtemp(join(tmpdir(), "lumio-binary-"));
   try {
@@ -23,6 +25,7 @@ export async function buildBinary(options: BinaryOptions): Promise<void> {
     const child = Bun.spawn([process.execPath, "build", "--compile", join(work, "entry.ts"), "--outfile", resolve(options.outfile),
       ...(options.target ? [`--target=${options.target}`] : []),
       ...(options.version ? ["--define", `LUMIO_VERSION=${JSON.stringify(options.version)}`] : []),
+      ...(options.runtimeVersion ? ["--define", `LUMIO_RUNTIME_VERSION=${JSON.stringify(options.runtimeVersion)}`] : []),
       "--define", `LUMIO_RELEASE_PUBLIC_KEYS=${JSON.stringify(RELEASE_PUBLIC_KEYS)}`,
     ], { stdout: "pipe", stderr: "pipe" });
     const [, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -37,8 +40,8 @@ export async function buildBinary(options: BinaryOptions): Promise<void> {
 }
 if (import.meta.main) {
   try {
-    const { values, positionals } = parseArgs({ args: process.argv.slice(2), options: { outfile: { type: "string" }, target: { type: "string" }, version: { type: "string" } } });
+    const { values, positionals } = parseArgs({ args: process.argv.slice(2), options: { outfile: { type: "string" }, target: { type: "string" }, version: { type: "string" }, "runtime-version": { type: "string" } } });
     if (positionals.length || !values.outfile) throw new Error(msg("build-binary.usage_build_binary_ts_outfile_path_target_bun_platform_version_x_y_z"));
-    await buildBinary({ outfile: values.outfile, ...(values.target ? { target: values.target } : {}), ...(values.version ? { version: values.version } : {}) });
+    await buildBinary({ outfile: values.outfile, ...(values.target ? { target: values.target } : {}), ...(values.version ? { version: values.version } : {}), ...(values["runtime-version"] !== undefined ? { runtimeVersion: values["runtime-version"] } : {}) });
   } catch (cause) { console.error(cause instanceof Error ? errorMessage(cause) : msg("build-binary.build_failed")); process.exitCode = 1; }
 }

@@ -121,7 +121,7 @@ export class SelfUpdate {
     try {
       let source: string;
       if (this.options.install === "hub-shared") {
-        const result = await (this.options.run ?? runCommand)([this.options.binary, "--version"]);
+        const result = await (this.options.run ?? runCommand)([this.options.binary, "runtime", "--version"]);
         if (result.code || result.stdout.trim().replace(/^v/, "") !== version) {
           // Hub may have changed desired version before its deployment has atomically replaced the disk file.
           if (generation === this.generation) this.report("waiting_idle");

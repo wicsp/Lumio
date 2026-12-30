@@ -147,3 +147,42 @@ test("Mio waits for consecutive idle samples, fails closed on read errors and bo
   expect(text.lastIndexOf("\nwait_idle\n")).toBeGreaterThan(text.indexOf("cp -a"));
   expect(text).not.toContain('restart "$hub" "$runtime" "$proxy"');
 });
+
+test("Hub-only Mio activation and rollback leave service, update index and all Runtime archives untouched", () => {
+  const script = readFileSync(join(import.meta.dir, "deploy-mio.sh"), "utf8");
+  const restart = script.slice(script.indexOf("restart_and_verify()"), script.indexOf("switch_link()"));
+  const publish = script.slice(script.indexOf('if [[ -z "$retained_runtime" ]]; then\n  mkdir'), script.indexOf("# Rotate only"));
+  for (const failed of [false, true]) {
+    const dir = mkdtempSync(join(tmpdir(), "lumio-update-retain-"));
+    try {
+      // No system paths or services: interception also exercises the rollback branch.
+      const command = `
+        set -euo pipefail
+        stage=$PWD config=$PWD db=$PWD updates=$PWD/updates reserve=0
+        hub=hub runtime=runtime proxy=proxy base=local public_url=public
+        old_version=1.0.1 old_runtime=1.0.0 retained_runtime=1.0.0 version=1.0.2 old=old binary=new
+        mkdir -p "$updates/1.0.0" "$updates/0.9.9"
+        echo original > "$updates/versions.json"
+        wait_idle() { :; }
+        check_space() { :; }
+        sleep() { :; }
+        switch_link() { echo "$1" > "$config/$(basename "$2")"; }
+        systemctl() { echo "$*" >> calls; }
+        verify_web() { [[ "$2" != "$bad" ]]; }
+        verify_runtime() { echo "heartbeat $2" >> calls; [[ "$2" = 1.0.0 ]]; }
+        ${restart}
+        ${publish}
+      `;
+      const result = Bun.spawnSync(["bash", "-c", command], { cwd: dir, env: { PATH: process.env.PATH, bad: failed ? "1.0.2" : "" } });
+      expect(result.exitCode).toBe(failed ? 1 : 0);
+      if (failed) expect(result.stderr.toString()).toContain("Verified rollback");
+      const calls = readFileSync(join(dir, "calls"), "utf8");
+      expect(calls).not.toContain("restart hub runtime");
+      expect(calls).toContain("restart hub\n");
+      expect(calls).toContain("heartbeat 1.0.0");
+      expect(readFileSync(join(dir, "current-lumio"), "utf8").trim()).toBe(failed ? "old" : "new");
+      expect(readFileSync(join(dir, "updates/versions.json"), "utf8")).toBe("original\n");
+      expect(readdirSync(join(dir, "updates")).sort()).toEqual(["0.9.9", "1.0.0", "versions.json"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

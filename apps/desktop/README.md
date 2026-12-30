@@ -70,9 +70,8 @@ later builds the script reuses it. To use an existing valid certificate, set
 can recognize the app's privacy grants across updates.
 
 Run `bun run desktop:build` to assemble the app under `apps/desktop/.build/`.
-On the machine running Hub port 7420, run
-`bun run scripts/deploy-local.ts --desktop` to deploy committed main and install
-the signed app at `~/Applications/Lumio.app`. With Mio, use `--mio --desktop`.
+Use `bun run scripts/deploy-local.ts --desktop-only --expected-main=<full-commit-id>`
+to install the signed app from main at `~/Applications/Lumio.app` without updating the Hub or Runtime.
 The installer retires the previous `Lumio Capture.app` only after Lumio starts successfully.
 The same bundle ID, signing identity and Keychain service retain the existing pairing.
 Lumio registers as a login item

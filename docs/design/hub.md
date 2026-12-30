@@ -54,7 +54,7 @@
   `upgrade` 从签名清单安装目标版本（默认最新），并将服务文件改为调用 `lumio`；相同版本且服务已正确配置时无需下载安装包。
   Hub 机器上，本机 Runtime 声明 `self_update` 时 `upgrade` 与 `deploy-local` 只重启 Hub，Runtime 空闲后自己重启；远端 Runtime 跟随 Hub 的期望版本自动更新，见 [execution.md](execution.md#runtime-版本与自动更新adr-0063u1-0)。
   Hub 在状态目录 `updates/` 保存供 Runtime 下载的更新产物，只保留当前与上一个期望版本；正式版本由 Hub 从 Releases 取来缓存，开发构建由 `deploy-local` 交叉编译、签名后写入（ADR 0063）。
-  Nix 以后作为另一种安装方式。作者自己的用法见 `docs/personal-setup.md`。
+  日常部署按影响范围选择目标。独立更新 Hub 时保留 Runtime 的编译版本、期望版本和签名产物，见 [ADR 0154](../adr/0154-impact-deployment.md)。
 - 只信任配置过的反向代理传来的客户端信息。
 - 飞书 Bot 用官方 SDK 的长连接，不需要公网回调地址。
 
