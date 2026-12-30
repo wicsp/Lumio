@@ -141,7 +141,7 @@ enum Connection: Equatable {
         }
         add("权限检查…", #selector(permissions))
         menu.addItem(.separator())
-        add("退出 Lumio Capture", #selector(quit), key: "q")
+        add("退出 Lumio", #selector(quit), key: "q")
         refresh()
     }
 
@@ -171,7 +171,7 @@ enum Connection: Equatable {
     private func show(_ state: Connection) {
         connection = state
         status.button?.appearsDisabled = state != .connected
-        status.button?.toolTip = "Lumio Capture · \(state.title(host: hostLabel))"
+        status.button?.toolTip = "Lumio · \(state.title(host: hostLabel))"
         statusLine?.title = state.title(host: hostLabel)
         statusLine?.image = state.badge
     }
@@ -183,7 +183,7 @@ enum Connection: Equatable {
             return
         }
         if let configured = hub?.origin, configured != setup.hub {
-            panel.show("请使用 Capture 当前配对的 Lumio 地址打开设置")
+            panel.show("请在这台 Mac 已配对的 Hub 中打开设置")
             return
         }
         let dialog = NSAlert()
@@ -200,7 +200,7 @@ enum Connection: Equatable {
             try fm.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let recovery = data.appendingPathComponent("registration.json")
             guard let exe = Bundle.main.url(forAuxiliaryExecutable: "lumio-register-github") else {
-                panel.show("请更新 Lumio Capture 后重试"); return
+                panel.show("请更新 Lumio 后重试"); return
             }
             let job = Process()
             job.executableURL = exe

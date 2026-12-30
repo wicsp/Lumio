@@ -71,7 +71,7 @@ export function mioActivation(version: string, digest: string, peakKiB: number) 
 }
 
 export async function deployMio(desktop: boolean, expectedMain?: string) {
-  if (desktop && process.platform !== "darwin") throw new Error("Lumio Capture builds require macOS.");
+  if (desktop && process.platform !== "darwin") throw new Error("Building the desktop app requires macOS.");
   const approved = expectedMain === undefined ? undefined : fetchMioMain(import.meta.dir, expectedMain);
   const ssh = mioSsh(process.env.LUMIO_MIO_SSH_HOSTNAME);
   const onlineVersion = run([...ssh, "curl -fsS --max-time 5 http://127.0.0.1:17420/health"]).trim();
@@ -117,7 +117,7 @@ export async function deployMio(desktop: boolean, expectedMain?: string) {
     console.log(run([...ssh, mioActivation(version, digest, peakKiB)], { stdin: Bun.file(bundle) }));
     if (desktop) {
       const result = Bun.spawnSync([process.execPath, "run", "desktop:build", "--install"], { cwd: build, stdout: "inherit", stderr: "inherit" });
-      if (!result.success) throw new Error("Mio was deployed and verified. Lumio Capture installation failed.");
+      if (!result.success) throw new Error("Mio was deployed and verified. Lumio installation failed.");
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

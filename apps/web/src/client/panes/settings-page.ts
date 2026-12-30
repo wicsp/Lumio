@@ -192,7 +192,7 @@ export class SettingsPane {
           this.group(t("Inbox cards"), cards.element),
           this.group(t("Devices"), h("div", { class: "set-folds" },
             this.fold("capture.browser", "globe", t("Browser extension"), this.pairing("browser")),
-            this.fold("capture.mac", "monitor", t("Lumio Capture for Mac"), this.pairing("desktop")),
+            this.fold("capture.mac", "monitor", "Lumio", this.pairing("desktop")),
             this.fold("capture.iphone", "device", t("iPhone"), this.iphoneSetup()))),
           this.group(t("Advanced"), this.fold("capture.proxy", "route", t("Capture proxy"), proxy.element))),
           dispose: () => { cards.dispose(); proxy.dispose(); } };

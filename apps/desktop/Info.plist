@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDisplayName</key><string>Lumio Capture</string>
-    <key>CFBundleExecutable</key><string>LumioCapture</string>
+    <key>CFBundleDisplayName</key><string>Lumio</string>
+    <key>CFBundleExecutable</key><string>Lumio</string>
     <key>CFBundleIdentifier</key><string>io.lumio.capture</string>
     <key>CFBundleURLTypes</key>
     <array><dict>
@@ -11,14 +11,14 @@
         <key>CFBundleURLSchemes</key><array><string>lumio-capture</string></array>
     </dict></array>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>Lumio Capture</string>
+    <key>CFBundleName</key><string>Lumio</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Lumio Capture reads the active tab URL when you press its trigger.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Lumio Capture uses the microphone while you hold the trigger to speak to your assistant.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Lumio reads the active tab URL when you press its trigger.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Lumio uses the microphone while you hold the trigger to speak to your assistant.</string>
     <key>NSAppTransportSecurity</key>
     <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

@@ -70,7 +70,7 @@ const ZH: Record<string, string> = {
   "Connecting…": "正在连接…",
   "Desktop capture": "桌面捕获",
   "Extension ID": "扩展 ID",
-  "Copy this ID into Lumio Capture, then paste the local pairing code here.": "把扩展 ID 填到 Lumio Capture，再把生成的本机配对码粘贴到这里。",
+  "Copy this ID into Lumio, then paste the local pairing code here.": "把扩展 ID 填到 Lumio，再把生成的本机配对码粘贴到这里。",
   "Desktop pairing code": "桌面配对码",
   "Pair desktop capture": "配对桌面捕获",
   "Enter the desktop pairing code exactly as shown.": "请按小助手显示的内容输入桌面配对码。",

@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../apps/desktop/", import.meta.url));
-const appName = "Lumio Capture.app";
+const appName = "Lumio.app";
+const legacyName = "Lumio Capture.app";
 const identityName = "Lumio Capture Development";
 
 function command(argv: string[], options: { quiet?: boolean; stdin?: Uint8Array } = {}): string {
@@ -71,7 +72,7 @@ function assemble(work: string, signing: string): string {
   const app = join(work, appName), contents = join(app, "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   command(["cp", join(root, "Info.plist"), join(contents, "Info.plist")]);
-  command(["cp", join(binaryDir, "LumioCapture"), join(contents, "MacOS", "LumioCapture")]);
+  command(["cp", join(binaryDir, "LumioCapture"), join(contents, "MacOS", "Lumio")]);
   const helper = join(contents, "MacOS", "lumio-register-github");
   command([process.execPath, "build", "--compile", join(import.meta.dir, "prepare-github-app.ts"), "--outfile", helper]);
   command(["codesign", "--force", "--timestamp=none", "--sign", signing, helper]);
@@ -81,13 +82,14 @@ function assemble(work: string, signing: string): string {
 }
 
 function verify(app: string) {
-  command(["codesign", "--verify", "--strict", "--deep", app]);
+  command(["codesign", "--verify", "--strict", "--deep", '-R=identifier "io.lumio.capture"', app]);
 }
 
 function installedPids(target: string) {
-  const search = Bun.spawnSync(["pgrep", "-U", String(process.getuid!()), "-x", "LumioCapture"]);
-  if (search.exitCode !== 0 && search.exitCode !== 1) throw new Error("Could not check whether Lumio Capture is running.");
-  const binary = join(target, "Contents/MacOS/LumioCapture");
+  const name = target.endsWith("/" + legacyName) ? "LumioCapture" : "Lumio";
+  const search = Bun.spawnSync(["pgrep", "-U", String(process.getuid!()), "-x", name]);
+  if (search.exitCode !== 0 && search.exitCode !== 1) throw new Error("Could not check whether Lumio is running.");
+  const binary = join(target, "Contents/MacOS", name);
   const matches = search.stdout.toString().trim().split("\n").filter(value => /^\d+$/.test(value));
   return matches.filter(pid => {
     const current = Bun.spawnSync(["ps", "-ww", "-p", pid, "-o", "comm="]);
@@ -101,7 +103,7 @@ async function stopInstalled(target: string) {
     try { process.kill(Number(pid), "SIGTERM"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
     for (let attempt = 0; attempt < 30 && running(); attempt++) await Bun.sleep(100);
-    if (running()) throw new Error("Could not stop the installed Lumio Capture.");
+    if (running()) throw new Error("Could not stop the installed Lumio.");
   }
 }
 
@@ -124,45 +126,58 @@ export async function startInstalled(target: string, running = () => installedPi
       if (running()) return;
     }
   }
-  throw lastError ?? new Error("Installed Lumio Capture did not stay running.");
+  throw lastError ?? new Error("Installed Lumio did not stay running.");
 }
 
-async function install(app: string) {
-  const applications = join(homedir(), "Applications"), target = join(applications, appName);
+const installedApp = {
+  copy: (from: string, to: string) => { command(["ditto", from, to]); },
+  verify,
+  running: (path: string) => installedPids(path).length > 0,
+  stop: stopInstalled,
+  start: (path: string) => startInstalled(path),
+};
+
+export async function install(app: string, applications = join(homedir(), "Applications"), lifecycle = installedApp) {
   mkdirSync(applications, { recursive: true });
-  const stage = mkdtempSync(join(applications, ".lumio-capture-"));
+  const target = join(applications, appName), legacy = join(applications, legacyName);
+  // Never replace a namesake app or follow an alias into another installation.
+  const existing = [target, legacy].filter(path => {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) return false;
+    if (!info.isDirectory()) throw new Error(`Unexpected application path: ${path}`);
+    lifecycle.verify(path);
+    return true;
+  });
+  const stage = mkdtempSync(join(applications, ".lumio-"));
   const next = join(stage, appName), previous = join(stage, "previous.app");
-  let preservePrevious = false;
+  let installed = false;
   try {
-    command(["ditto", app, next]);
-    verify(next);
-    const current = existsSync(target);
-    if (current) {
-      await stopInstalled(target);
-      renameSync(target, previous);
-    }
+    lifecycle.copy(app, next);
+    lifecycle.verify(next);
+    const running = existing.filter(lifecycle.running);
     let activated = false;
     try {
+      for (const path of existing) await lifecycle.stop(path);
+      if (existing.includes(target)) renameSync(target, previous);
       renameSync(next, target);
       activated = true;
-      await startInstalled(target);
+      await lifecycle.start(target);
+      // Keep the old bundle in place until the new app has survived startup.
+      if (existing.includes(legacy)) renameSync(legacy, join(stage, legacyName));
     } catch (error) {
       if (activated) {
-        preservePrevious = current;
-        await stopInstalled(target);
-        rmSync(target, { recursive: true });
+        await lifecycle.stop(target);
+        renameSync(target, next);
       }
-      if (current) {
-        preservePrevious = true;
-        renameSync(previous, target);
-        preservePrevious = false;
-        await startInstalled(target);
-      }
+      if (existsSync(previous)) renameSync(previous, target);
+      for (const path of running) if (!lifecycle.running(path)) await lifecycle.start(path);
       throw error;
     }
+    installed = true;
     console.log(`Installed ${target}`);
   } finally {
-    if (!preservePrevious) rmSync(stage, { recursive: true, force: true });
+    // A failed rollback must never destroy the last working copy.
+    if (installed || !existsSync(previous)) rmSync(stage, { recursive: true, force: true });
   }
 }
 

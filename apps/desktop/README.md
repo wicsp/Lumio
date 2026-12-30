@@ -1,6 +1,6 @@
-# Lumio for macOS
+# Lumio
 
-Lumio Capture is a menu-bar helper for macOS 14 or later. It uses a dedicated
+On macOS 14 or later, Lumio combines the native workspace and menu-bar capture in one app. It uses a dedicated
 trigger and captures the frontmost window at the time you press it. The
 screenshot and selected or locally recognized text go to your paired Hub.
 
@@ -16,7 +16,7 @@ set `LUMIO_UPDATE_DESKTOP_FIXTURES=1` when running `swift test` and run
 
 ## Pair and capture
 
-1. In Lumio, open Settings → Capture → Lumio Capture for Mac and create a pairing code, or use
+1. In Lumio, open Settings → Capture → Lumio and create a pairing code, or use
    `lumio login-code --name desktop`.
 2. Open the Lumio menu-bar item and choose **配对…** (shown as **重新配对…** once paired). Enter the Hub origin and
    pairing code. Loopback HTTP is supported for the local instance. Remote origins
@@ -72,7 +72,10 @@ can recognize the app's privacy grants across updates.
 Run `bun run desktop:build` to assemble the app under `apps/desktop/.build/`.
 On the machine running Hub port 7420, run
 `bun run scripts/deploy-local.ts --desktop` to deploy committed main and install
-the signed helper in `~/Applications`. The helper registers as a login item
+the signed app at `~/Applications/Lumio.app`. With Mio, use `--mio --desktop`.
+The installer retires the previous `Lumio Capture.app` only after Lumio starts successfully.
+The same bundle ID, signing identity and Keychain service retain the existing pairing.
+Lumio registers as a login item
 on its first launch. Its menu can toggle startup or open System Settings if
 macOS requests authorization.
 
