@@ -239,9 +239,26 @@ enum WorkspaceMarkdown {
             guard let activeLine else { return false }
             return NSIntersectionRange(activeLine, range).length > 0 || (range.location >= activeLine.location && range.location <= NSMaxRange(activeLine))
         }
-        func styleMarker(_ range: NSRange, matchRange: NSRange) {
+        /// Token-level Live Preview check: inline syntax (links, bold, italic, code, math)
+        /// only expands when the cursor or selection is strictly INSIDE that token (not merely on the same paragraph).
+        func isCursorInside(_ range: NSRange) -> Bool {
+            guard let activeRange else { return false }
+            if activeRange.length > 0 {
+                return NSIntersectionRange(activeRange, range).length > 0
+            }
+            return activeRange.location > range.location && activeRange.location < NSMaxRange(range)
+        }
+        func styleBlockMarker(_ range: NSRange, matchRange: NSRange) {
             guard range.length > 0 else { return }
             if isOnActiveLine(matchRange) {
+                storage.addAttributes(revealedSyntax, range: range)
+            } else {
+                storage.addAttributes(hiddenSyntax, range: range)
+            }
+        }
+        func styleMarker(_ range: NSRange, matchRange: NSRange) {
+            guard range.length > 0 else { return }
+            if isCursorInside(matchRange) {
                 storage.addAttributes(revealedSyntax, range: range)
             } else {
                 storage.addAttributes(hiddenSyntax, range: range)
@@ -275,7 +292,7 @@ enum WorkspaceMarkdown {
             ], range: match.range)
             // Hide `# ` prefix (hashes + trailing spaces) on inactive lines
             let prefixRange = NSRange(location: match.range.location, length: match.range(at: 2).location - match.range.location)
-            styleMarker(prefixRange, matchRange: match.range)
+            styleBlockMarker(prefixRange, matchRange: match.range)
         }
 
         // Blockquotes (> ...)

@@ -60,8 +60,16 @@ enum Connection: Equatable {
     private var sound: Bool { !settings.bool(forKey: "mute") }
     private var processSavedCapture: Bool { settings.bool(forKey: "processSavedCapture") }
 
+    private var cachedToken: String?
+    private var tokenLoaded = false
+
     private var hub: Hub? {
-        guard let raw = settings.string(forKey: "origin"), let origin = try? Hub.origin(from: raw), let token = CredentialStore.read() else { return nil }
+        guard let raw = settings.string(forKey: "origin"), let origin = try? Hub.origin(from: raw) else { return nil }
+        if !tokenLoaded {
+            cachedToken = CredentialStore.read()
+            tokenLoaded = true
+        }
+        guard let token = cachedToken else { return nil }
         return Hub(origin: origin, token: token)
     }
 
@@ -512,6 +520,8 @@ enum Connection: Equatable {
                 let token = try await Hub(origin: origin, token: nil).pair(code: code.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
                 let previous = hub
                 try CredentialStore.write(token)
+                cachedToken = token
+                tokenLoaded = true
                 workspace?.invalidate()
                 if let previous { WorkspaceStorage(hub: previous).erase() }
                 workspace = nil
@@ -527,6 +537,8 @@ enum Connection: Equatable {
         do {
             let previous = hub
             try CredentialStore.remove()
+            cachedToken = nil
+            tokenLoaded = true
             workspace?.invalidate()
             workspace = nil
             if let previous { WorkspaceStorage(hub: previous).erase() }

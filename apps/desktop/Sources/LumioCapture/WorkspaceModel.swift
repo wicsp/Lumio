@@ -556,19 +556,58 @@ final class WorkspaceModel: ObservableObject {
             }
             guard scheme == "lumio" else { notice = "此链接暂时无法在工作台打开"; return }
         }
-        let target = link.hasPrefix("lumio:") ? String(link.dropFirst(6)) : link
+        let raw = link.hasPrefix("lumio:") ? String(link.dropFirst(6)) : link
+        let decoded = raw.removingPercentEncoding ?? raw
+        let target = String(decoded.prefix { $0 != "#" }).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+
         if let existing = refs.first(where: { $0.id == target || $0.title == target }) {
             open(existing)
-        } else if target.range(of: #"^[a-z]+_[0-9A-Z]{26}$"#, options: .regularExpression) != nil {
+            return
+        }
+        if let known = desks.flatMap(\.papers).first(where: { $0.id == target || $0.title == target }) {
+            open(known)
+            return
+        }
+        if target.range(of: #"^[a-z]+_[0-9A-Z]{26}$"#, options: .regularExpression) != nil {
             if target.hasPrefix("art_"), let note = notes.first(where: { $0.value.artifacts.contains(target) }) {
                 select(note.key)
                 showSource.remove(note.key)
                 if pdfs[note.key] == nil { notice = "此附件暂时无法在工作台打开" }
-            } else { open(WorkRef(id: target, title: "笔记")) }
-        } else {
-            resolvingLink = true
-            query = target
-            search = true
+            } else {
+                open(WorkRef(id: target, title: "笔记"))
+            }
+            return
+        }
+
+        // Silently resolve note directly (by path/filename/title) and open beside the current paper
+        Task { [weak self] in
+            guard let self, !self.invalidated else { return }
+            let cleanName = ((target as NSString).lastPathComponent as NSString).deletingPathExtension
+            if let direct = try? await self.hub.workNote(target) {
+                guard !self.invalidated else { return }
+                self.notes[direct.id] = direct
+                self.storage.store(direct)
+                self.open(WorkRef(id: direct.id, title: direct.title))
+                return
+            }
+            if cleanName != target, let byName = try? await self.hub.workNote(cleanName) {
+                guard !self.invalidated else { return }
+                self.notes[byName.id] = byName
+                self.storage.store(byName)
+                self.open(WorkRef(id: byName.id, title: byName.title))
+                return
+            }
+            let queryTerm = cleanName.isEmpty ? target : cleanName
+            if let hits = try? await self.hub.workSearch(queryTerm), !self.invalidated {
+                if let exact = hits.first(where: { $0.title == queryTerm || $0.title == target || $0.id == target }) ?? hits.first {
+                    self.open(exact)
+                    return
+                }
+            }
+            if !self.invalidated {
+                self.notice = "找不到笔记「\(queryTerm)」"
+            }
         }
     }
     func find() async {

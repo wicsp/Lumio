@@ -80,6 +80,18 @@ function assembleIcon(work: string, contents: string) {
   return path;
 }
 
+function assembleKaTeX(contents: string) {
+  const source = fileURLToPath(new URL("../apps/web/node_modules/katex/dist/", import.meta.url));
+  if (!existsSync(join(source, "katex.min.js"))) return;
+  const target = join(contents, "Resources", "katex");
+  mkdirSync(target, { recursive: true });
+  command(["cp", join(source, "katex.min.js"), join(target, "katex.min.js")]);
+  command(["cp", join(source, "katex.min.css"), join(target, "katex.min.css")]);
+  if (existsSync(join(source, "fonts"))) {
+    command(["ditto", join(source, "fonts"), join(target, "fonts")]);
+  }
+}
+
 function assemble(work: string, signing: string): string {
   const release = ["-c", "release"];
   swift("build", join(work, "swift"), release);
@@ -87,6 +99,7 @@ function assemble(work: string, signing: string): string {
   const app = join(work, appName), contents = join(app, "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   assembleIcon(work, contents);
+  assembleKaTeX(contents);
   command(["cp", join(root, "Info.plist"), join(contents, "Info.plist")]);
   command(["cp", join(binaryDir, "LumioCapture"), join(contents, "MacOS", "Lumio")]);
   const helper = join(contents, "MacOS", "lumio-register-github");
