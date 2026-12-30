@@ -125,10 +125,17 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertGreaterThan(text.frame.height, 400)
         XCTAssertTrue(text.visibleRect.contains(NSPoint(x: 10, y: text.bounds.maxY - 1)), "The end of the discussion must be visible, including during initial reflow")
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 130))
+        // NSTextView may snap the requested point to a line boundary. The user's
+        // position is the actual clip origin after AppKit finishes that scroll.
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle()
+        let reading = scroll.contentView.bounds.minY
+        XCTAssertGreaterThan(reading, 0)
+        XCTAssertLessThan(scroll.contentView.bounds.maxY, text.bounds.maxY - 100)
         rows.append(DiscussionLine(id: "flow", label: "Lumio", text: "流式", mine: false))
         host.rootView = DiscussionLog(lines: rows, link: { _ in })
         try await settle()
-        XCTAssertEqual(scroll.contentView.bounds.minY, 130, accuracy: 3)
+        XCTAssertEqual(scroll.contentView.bounds.minY, reading, accuracy: 1)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: text.frame.height - scroll.contentSize.height))
         rows[rows.count - 1] = DiscussionLine(id: "flow", label: "Lumio", text: String(repeating: "继续生成。", count: 100), mine: false)
         host.rootView = DiscussionLog(lines: rows, link: { _ in })
