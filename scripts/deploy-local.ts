@@ -293,7 +293,7 @@ async function deploy(desktop: boolean) {
     reportRuntimeUpdates(hubDb);
     if (desktop) {
       const result = Bun.spawnSync([process.execPath, "run", "desktop:build", "--install"], { cwd: build, stdout: "inherit", stderr: "inherit" });
-      if (!result.success) throw new Error("Hub was deployed and verified. Lumio Capture installation failed.");
+      if (!result.success) throw new Error("Hub was deployed and verified. Lumio installation failed.");
     }
   } finally {
     if (build) rmSync(build, { recursive: true, force: true });

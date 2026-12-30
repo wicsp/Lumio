@@ -36,7 +36,7 @@ bun run scripts/deploy-local.ts
 
 ## Mio 的 NixOS 部署
 
-日常 Hub 已迁移到 Mio 时，开发机通过 SSH 发布新版本，Mac 继续运行执行器和 Lumio Capture。
+日常 Hub 已迁移到 Mio 时，开发机通过 SSH 发布新版本，Mac 继续运行执行器和 Lumio。
 
 ### 可选的跨机 API 精读
 
@@ -64,7 +64,7 @@ Mio 用现有的 Nix 动态加载器和 systemd 单元运行 Hub、Mio Runtime �
 
 上传前，脚本在部署锁内按本机构建大小和 Mio 数据目录估算峰值空间，并为非特权服务预留 512 MiB。切换版本前再次核对余量。不足时保持现有版本。正常退出或报错退出时只移除本次传输和解压的安装文件，保留业务备份和旧更新索引。
 
-受管执行器独立连接 Mio，由设备管理员用 `lumio runtime trust-build-key` 核对并信任开发机的构建公钥后，设备按现有机制更新。用 `--mio --desktop` 可同时在开发机签名安装 Lumio Capture，需 Xcode 和已有的签名身份。程序更新使用上述部署命令，系统配置变更按 NixOS 的系统流程处理。
+受管执行器独立连接 Mio，由设备管理员用 `lumio runtime trust-build-key` 核对并信任开发机的构建公钥后，设备按现有机制更新。用 `--mio --desktop` 可同时在开发机签名安装 Lumio（`~/Applications/Lumio.app`），需 Xcode 和已有的签名身份。程序更新使用上述部署命令，系统配置变更按 NixOS 的系统流程处理。
 
 ## 在 Web 设置资料抓取代理（I1-3b）
 

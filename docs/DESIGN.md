@@ -24,7 +24,7 @@ Typst 文稿和演示由设备构建，按版本保存 PDF 与可编辑源码包
 
 ```mermaid
 flowchart TD
-  Clients[Web / CLI / Capture / 浏览器扩展 / 快捷指令] -->|HTTP + 身份| Hub[Hub：授权、审计、模块组装与跨模块协调]
+  Clients[Web / CLI / Mac / 浏览器扩展 / 快捷指令] -->|HTTP + 身份| Hub[Hub：授权、审计、模块组装与跨模块协调]
   Hub --> K[Knowledge：知识文档与链接]
   Hub --> W[Work：Project / Task / 讨论 / 显式委派]
   Hub --> E[Execution：Job / Routine / 设备能力]
@@ -60,7 +60,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 ## 2. 工程基础
 
 - **一个代码仓库**，数据（vault）不放在仓库里（ADR 0001）。
-- **全部 TypeScript，运行在 Bun 上**；开发、测试、CI、发布与人类的 Nix 环境统一使用 `package.json` 的 `packageManager` 指定的 Bun 1.4.4（ADR 0002）。唯一例外是 macOS 捕获小助手 `apps/desktop`，用 Swift，只做采集与 HTTP 调用（ADR 0066）。
+- **全部 TypeScript，运行在 Bun 上**；开发、测试、CI、发布与人类的 Nix 环境统一使用 `package.json` 的 `packageManager` 指定的 Bun 1.4.4（ADR 0002）。唯一例外是 Lumio `apps/desktop`，用 Swift 实现原生工作台和菜单栏捕获（ADR 0066、0153）。
 - CLI、Hub 与 Runtime 编译成**一个程序** `lumio`，以子命令区分 `lumio hub …`、`lumio runtime …`（ADR 0002、0027、0068）。
 - **界面语言**（ADR 0028）：面向人的输出默认英文，中文环境用中文。命令行按 `LUMIO_LANG`、`LC_ALL`、`LC_MESSAGES`、`LANG` 的第一个非空值判断（`zh` 开头用中文）；
   后台服务日志固定英文；Hub 的错误说明按请求 `Accept-Language` 选择，`code` 不变、客户端不依赖文字判断；Web 可切换并保存在浏览器。
@@ -85,7 +85,7 @@ Foundation 提供 ID 和错误；Platform 提供终端、诊断、下载与升�
 | `apps/hub` | API、模块组装、跨模块协调、身份与授权 | 业务包、storage、foundation、platform、schema |
 | `apps/runtime` | 设备 daemon，与 Hub 只走 HTTP | execution 的纯计划能力、storage 的日志适配、foundation、platform、schema |
 | `apps/web` | 中文 GUI 与静态资源构建，入口 `src/entry.ts`；网页由 Hub 提供（ADR 0027） | api-client, schema |
-| `apps/desktop` | macOS 菜单栏捕获小助手（Swift，human 客户端，ADR 0066、0081） | 经 HTTP 调用 Hub，经回环连接已配对的浏览器扩展；上传契约用样例校验 |
+| `apps/desktop` | Lumio 工作台与菜单栏捕获（Swift，human 客户端，ADR 0066、0081、0153） | 经 HTTP 调用 Hub，经回环连接已配对的浏览器扩展；上传契约用样例校验 |
 | `apps/mobile` | 生成 iPhone 捕获快捷指令（收藏 / 问一问，扫码配对），human 客户端 | schema（只在测试中校验请求体） |
 | `apps/chrome-ext` | 浏览器收藏与桌面捕获配合 | api-client, schema |
 | `apps/feishu-bot` | 飞书入口预留位置 | api-client |
