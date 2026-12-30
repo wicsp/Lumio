@@ -1,11 +1,16 @@
 import AppKit
 import SwiftUI
 
-struct DiscussionLine: Equatable {
+struct DiscussionLine: Identifiable, Equatable {
     let id: String
     let label: String
     let text: String
     let mine: Bool
+    var deskID: String? = nil
+    var deskTitle: String? = nil
+    var badge: String? = nil
+    var isStreaming: Bool = false
+    var isError: Bool = false
 }
 
 extension WorkspaceModel {
@@ -18,28 +23,60 @@ extension WorkspaceModel {
             let mine = message.role == "user"
             let deskTitle = message.desk.flatMap { titles[$0] }
             let header = mine ? deskTitle.map { "你   ·   " + $0 } ?? "你" : "Lumio"
-            rows.append(DiscussionLine(id: message.id, label: header, text: message.content, mine: mine))
+            rows.append(DiscussionLine(
+                id: message.id,
+                label: header,
+                text: message.content,
+                mine: mine,
+                deskID: message.desk,
+                deskTitle: deskTitle
+            ))
             seen.insert(message.requestID)
             guard mine else { continue }
             if message.status == "running" && !answered.contains(message.requestID) {
                 rows.append(streamLine(message.requestID))
-            } else if ["cancelled","failed","unknown"].contains(message.status) {
-                rows.append(DiscussionLine(id: "ended-" + message.requestID, label: "Lumio",
-                    text: message.status == "cancelled" ? "已停止" : "这次回复未完成，请先核对执行结果。", mine: false))
+            } else if ["cancelled", "failed", "unknown"].contains(message.status) {
+                rows.append(DiscussionLine(
+                    id: "ended-" + message.requestID,
+                    label: "Lumio",
+                    text: message.status == "cancelled" ? "已停止" : "这次回复未完成，请先核对执行结果。",
+                    mine: false,
+                    badge: message.status == "cancelled" ? "已停止" : "需核对",
+                    isError: message.status != "cancelled"
+                ))
             }
         }
         for input in session.outbox where !seen.contains(input.requestID) {
-            let state = session.submitted.contains(input.requestID) ? "已接收" : "保存在本机"
-            rows.append(DiscussionLine(id: input.requestID, label: "你   ·   " + state, text: input.message, mine: true))
+            let submitted = session.submitted.contains(input.requestID)
+            let state = submitted ? "已接收" : "保存在本机"
+            let deskTitle = titles[input.desk]
+            rows.append(DiscussionLine(
+                id: input.requestID,
+                label: "你   ·   " + state,
+                text: input.message,
+                mine: true,
+                deskID: input.desk,
+                deskTitle: deskTitle,
+                badge: state
+            ))
             if sending == input.requestID { rows.append(streamLine(input.requestID)) }
         }
         return rows
     }
+
     private func streamLine(_ id: String) -> DiscussionLine {
-        DiscussionLine(id: "flow-" + id, label: "Lumio", text: sending == id && !partial.isEmpty ? partial : "正在回复…", mine: false)
+        let activeText = sending == id && !partial.isEmpty ? partial : "正在思考与整理…"
+        return DiscussionLine(
+            id: "flow-" + id,
+            label: "Lumio",
+            text: activeText,
+            mine: false,
+            isStreaming: true
+        )
     }
 }
 
+/// Preserved continuous text log view for compact/testable scroll-anchor rendering.
 struct DiscussionLog: NSViewRepresentable {
     let lines: [DiscussionLine]
     let link: (String) -> Void
@@ -54,7 +91,9 @@ struct DiscussionLog: NSViewRepresentable {
             return true
         }
     }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         let text = scroll.documentView as! NSTextView
@@ -64,10 +103,11 @@ struct DiscussionLog: NSViewRepresentable {
         text.isSelectable = true
         text.delegate = context.coordinator
         text.textContainerInset = NSSize(width: 17, height: 18)
-        text.linkTextAttributes = [.foregroundColor: WorkspaceMarkdown.accent, .underlineStyle: NSUnderlineStyle.single.rawValue]
+        text.linkTextAttributes = [.foregroundColor: WorkspaceTheme.accentNS, .backgroundColor: WorkspaceTheme.accentSoftNS]
         text.setAccessibilityLabel("全局讨论")
         return scroll
     }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let c = context.coordinator
         c.openLink = link
@@ -85,7 +125,8 @@ struct DiscussionLog: NSViewRepresentable {
         for row in lines.dropFirst(unchanged) {
             let header = NSMutableAttributedString(string: row.label + "\n\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: row.mine ? NSColor.secondaryLabelColor : WorkspaceMarkdown.accent])
+                .foregroundColor: row.mine ? NSColor.secondaryLabelColor : WorkspaceTheme.accentNS,
+            ])
             header.append(WorkspaceMarkdown.render(row.text, compact: true))
             header.append(NSAttributedString(string: "\n\n"))
             storage.append(header)
@@ -99,8 +140,6 @@ struct DiscussionLog: NSViewRepresentable {
         if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
         let y = prepended ? offset.minY + text.frame.height - oldHeight :
             (following ? text.frame.height - offset.height : offset.minY)
-        // Asking NSTextView to scroll to an existing offset can snap it to a different
-        // line. Appending below a reader must not cause a second user scroll.
         if following || prepended {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
         } else if scroll.contentView.bounds.origin != offset.origin {
@@ -108,8 +147,6 @@ struct DiscussionLog: NSViewRepresentable {
             scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: min(last, max(0, offset.minY))))
         }
         scroll.reflectScrolledClipView(scroll.contentView)
-        // SwiftUI assigns the actual width after makeNSView. TextKit reflows once more.
-        // Only correct the inaugural scroll if nobody has scrolled in the meantime.
         if old.isEmpty {
             let initial = scroll.contentView.bounds.origin
             DispatchQueue.main.async { [weak scroll, weak text] in
@@ -123,50 +160,406 @@ struct DiscussionLog: NSViewRepresentable {
     }
 }
 
+/// Intrinsic-height selectable Markdown text block backed by NSTextView for reliable links & selection.
+private struct MarkdownTextBlock: NSViewRepresentable {
+    let text: String
+    let openLink: (String) -> Void
+
+    final class TextView: NSTextView {
+        override var intrinsicContentSize: NSSize {
+            guard let manager = layoutManager, let container = textContainer else { return super.intrinsicContentSize }
+            manager.ensureLayout(for: container)
+            let used = manager.usedRect(for: container)
+            return NSSize(width: NSView.noIntrinsicMetric, height: ceil(used.height))
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var openLink: ((String) -> Void)?
+        var lastText: String?
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            if let value = link as? String { openLink?(value) }
+            else if let url = link as? URL { openLink?(url.absoluteString) }
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> TextView {
+        let view = TextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.textContainer?.widthTracksTextView = true
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainerInset = .zero
+        view.delegate = context.coordinator
+        view.linkTextAttributes = [
+            .foregroundColor: WorkspaceTheme.accentNS,
+            .backgroundColor: WorkspaceTheme.accentSoftNS,
+        ]
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.required, for: .vertical)
+        return view
+    }
+
+    func updateNSView(_ view: TextView, context: Context) {
+        context.coordinator.openLink = openLink
+        if context.coordinator.lastText != text {
+            context.coordinator.lastText = text
+            view.textStorage?.setAttributedString(WorkspaceMarkdown.render(text, compact: true))
+            view.invalidateIntrinsicContentSize()
+        }
+    }
+}
+
+private struct DiscussionTurnCard: View {
+    let line: DiscussionLine
+    let onOpenLink: (String) -> Void
+    let onVisitDesk: (String) -> Void
+
+    var body: some View {
+        if line.mine {
+            userTurn
+        } else if line.isError || line.badge == "已停止" {
+            statusTurn
+        } else {
+            assistantTurn
+        }
+    }
+
+    private var userTurn: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("你")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                if let deskTitle = line.deskTitle, let deskID = line.deskID {
+                    Button { onVisitDesk(deskID) } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "rectangle.stack")
+                                .font(.system(size: 9))
+                            Text(deskTitle)
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(WorkspaceTheme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(WorkspaceTheme.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换到「\(deskTitle)」书桌")
+                }
+
+                Spacer(minLength: 4)
+
+                if let badge = line.badge {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(badge == "已接收" ? WorkspaceTheme.accent : WorkspaceTheme.approval)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            (badge == "已接收" ? WorkspaceTheme.accentSoft : WorkspaceTheme.approval.opacity(0.14)),
+                            in: Capsule()
+                        )
+                }
+            }
+
+            MarkdownTextBlock(text: line.text, openLink: onOpenLink)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            WorkspaceTheme.userTurn,
+            in: RoundedRectangle(cornerRadius: WorkspaceTheme.cardCornerRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: WorkspaceTheme.cardCornerRadius, style: .continuous)
+                .stroke(WorkspaceTheme.borderSubtle, lineWidth: 0.75)
+        )
+    }
+
+    private var assistantTurn: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "sun.horizon.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(WorkspaceTheme.accent)
+                Text("Lumio")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(WorkspaceTheme.accent)
+                if line.isStreaming {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                }
+                Spacer()
+            }
+
+            MarkdownTextBlock(text: line.text, openLink: onOpenLink)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var statusTurn: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: line.isError ? "exclamationmark.triangle.fill" : "stop.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(line.isError ? WorkspaceTheme.approval : .secondary)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                if let badge = line.badge {
+                    Text(badge)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(line.isError ? WorkspaceTheme.approval : .secondary)
+                }
+                Text(line.text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            (line.isError ? WorkspaceTheme.approval.opacity(0.08) : Color.primary.opacity(0.04)),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(line.isError ? WorkspaceTheme.approval.opacity(0.28) : WorkspaceTheme.borderSubtle, lineWidth: 0.75)
+        )
+    }
+}
+
 struct DiscussionColumn: View {
     @ObservedObject var model: WorkspaceModel
     @FocusState private var editing: Bool
+    @State private var pinBottom = true
+
+    private var canSubmit: Bool {
+        model.conversation != nil && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("讨论").font(.headline)
+            // Compact unified top bar
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(WorkspaceTheme.accent)
+                    Text("主讨论")
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
                 Spacer()
                 if model.before != nil {
-                    Button("更早的消息") { Task { await model.history(older: true) } }
-                        .font(.caption).disabled(model.loadingHistory)
-                }
-                Button { model.session.discussion = false } label: { Image(systemName: "sidebar.right") }
-                    .help("收起讨论")
-            }.padding(.horizontal, 20).frame(height: 54)
-            Divider()
-            DiscussionLog(lines: model.lines, link: model.openLink)
-                .overlay {
-                    if model.lines.isEmpty {
-                        Text("从这里开始讨论").foregroundStyle(.secondary)
+                    Button {
+                        pinBottom = false
+                        Task { await model.history(older: true) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if model.loadingHistory { ProgressView().controlSize(.mini) }
+                            Text("更早")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(model.loadingHistory)
                 }
-            VStack(alignment: .leading, spacing: 10) {
-                if let title = model.draftTitle {
-                    Text(title).lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                }
-                TextField("写下你的想法…", text: $model.draft, axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 15)).lineLimit(2...7)
-                    .focused($editing)
-                    .onSubmit { model.submit() }
-                HStack {
-                    Text(model.desk?.title ?? "讨论").lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button { model.submit() } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 24)).foregroundStyle(Color.accentColor)
-                    }.keyboardShortcut(.return, modifiers: .command)
-                        .help("发送 ⌘↩").disabled(model.conversation == nil || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ToolbarIconButton(systemImage: "sidebar.right", help: "收起讨论 ⌘⇧L") {
+                    withAnimation(.easeOut(duration: 0.18)) { model.session.discussion = false }
                 }
             }
-            .padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 15))
-            .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.secondary.opacity(0.16)))
-            .padding(14)
+            .padding(.horizontal, 14)
+            .frame(height: WorkspaceTheme.topBarHeight)
+
+            Rectangle()
+                .fill(WorkspaceTheme.borderSubtle)
+                .frame(height: 1)
+
+            // Message Stream
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottom) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            if model.lines.isEmpty {
+                                emptyDiscussionState
+                            } else {
+                                ForEach(model.lines) { line in
+                                    DiscussionTurnCard(
+                                        line: line,
+                                        onOpenLink: model.openLink,
+                                        onVisitDesk: { model.visit($0, showHUD: true) }
+                                    )
+                                    .id(line.id)
+                                }
+                            }
+                            Color.clear
+                                .frame(height: 4)
+                                .id("discussion-bottom")
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 14)
+                        .padding(.bottom, 10)
+                    }
+                    .onAppear {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("discussion-bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: model.lines.last?.id) { _, _ in
+                        guard pinBottom else { return }
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("discussion-bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: model.partial) { _, _ in
+                        guard pinBottom else { return }
+                        proxy.scrollTo("discussion-bottom", anchor: .bottom)
+                    }
+
+                    if !pinBottom && !model.lines.isEmpty {
+                        Button {
+                            pinBottom = true
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("discussion-bottom", anchor: .bottom)
+                            }
+                        } label: {
+                            Label("回到最新", systemImage: "arrow.down")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().stroke(WorkspaceTheme.borderSubtle, lineWidth: 0.75))
+                                .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 8)
+                    }
+                }
+            }
+
+            // Modern Floating Composer Dock
+            composerDock
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+                .padding(.top, 4)
         }
-        .buttonStyle(.plain)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(WorkspaceTheme.discussion)
+    }
+
+    private var emptyDiscussionState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "sun.horizon.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(WorkspaceTheme.accent.opacity(0.8))
+            Text("跨桌共享主讨论")
+                .font(.system(size: 14, weight: .semibold))
+            Text("每次发言都会自动附带当前书桌与正在阅读的纸张上下文。")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 240)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 64)
+    }
+
+    private var composerDock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Context Chip Bar (Current Desk + Focused/Pinned Paper)
+            if let deskTitle = model.desk?.title {
+                HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(WorkspaceTheme.accent)
+                        Text(deskTitle)
+                            .lineLimit(1)
+                        if let noteTitle = model.activeContextTitle {
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                            Text(noteTitle)
+                                .lineLimit(1)
+                        }
+                        if model.draftTitle != nil {
+                            Button { model.clearDraftFocus() } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("取消固定引用")
+                        }
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.82))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(WorkspaceTheme.accentSoft, in: Capsule())
+                    Spacer(minLength: 0)
+                }
+            }
+
+            TextField("写下你的想法，基于当前书桌提问…", text: $model.draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .lineLimit(2...7)
+                .focused($editing)
+                .onSubmit {
+                    pinBottom = true
+                    model.submit()
+                }
+
+            HStack(spacing: 8) {
+                Text("⌘↩ 发送")
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button {
+                    pinBottom = true
+                    model.submit()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(canSubmit ? Color.white : Color.secondary.opacity(0.5))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            Circle().fill(canSubmit ? WorkspaceTheme.accent : Color.primary.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("发送 ⌘↩")
+                .disabled(!canSubmit)
+            }
+        }
+        .padding(12)
+        .background(
+            WorkspaceTheme.composer,
+            in: RoundedRectangle(cornerRadius: WorkspaceTheme.composerCornerRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: WorkspaceTheme.composerCornerRadius, style: .continuous)
+                .stroke(editing ? WorkspaceTheme.borderFocused : WorkspaceTheme.borderSubtle, lineWidth: editing ? 1.2 : 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 12, y: 4)
     }
 }

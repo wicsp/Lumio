@@ -3,19 +3,18 @@ import Markdown
 
 /// A display projection only. Keep the editable Markdown and its original resource IDs in the store.
 enum WorkspaceMarkdown {
-    static let accent = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.43, green: 0.83, blue: 0.75, alpha: 1)
-            : NSColor(srgbRed: 0.015, green: 0.39, blue: 0.34, alpha: 1)
-    }
+    static let accent = WorkspaceTheme.accentNS
 
     static func render(_ source: String, title: String? = nil, compact: Bool = false) -> NSAttributedString {
         let result = NSMutableAttributedString()
-        let bodySize: CGFloat = compact ? 14 : 16
+        let bodySize: CGFloat = compact ? 13.5 : 15
         // Protect TeX underscores and backslashes from CommonMark. Keep unsupported math readable and copyable.
         let input = ProtectedMath(source)
         let doc = Document(parsing: input.text, options: [.disableSmartOpts])
-        let body: Attributes = [.font: NSFont.systemFont(ofSize: bodySize), .foregroundColor: NSColor.labelColor]
+        let body: Attributes = [
+            .font: NSFont.systemFont(ofSize: bodySize, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+        ]
 
         func append(_ text: String, _ style: Attributes) {
             result.append(NSAttributedString(string: input.restore(text), attributes: style))
@@ -44,14 +43,18 @@ enum WorkspaceMarkdown {
                 append(raw.substring(from: offset), style)
             case let link as Markdown.Link:
                 if let target = link.destination, safeTarget(target) { style = linked(style, to: target) }
-            case let code as InlineCode: append(code.code, codeStyle(style, size: bodySize))
-            case let html as InlineHTML: append(html.rawHTML, style)
-            case is SoftBreak, is LineBreak: append("\n", style)
+            case let code as InlineCode:
+                append(code.code, codeStyle(style, size: bodySize))
+            case let html as InlineHTML:
+                append(html.rawHTML, style)
+            case is SoftBreak, is LineBreak:
+                append("\n", style)
             case is Strong, is Emphasis:
                 if let font = attributes[.font] as? NSFont {
                     style[.font] = NSFontManager.shared.convert(font, toHaveTrait: node is Strong ? .boldFontMask : .italicFontMask)
                 }
-            case is Strikethrough: style[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            case is Strikethrough:
+                style[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             case let image as Markdown.Image:
                 if let target = image.source, target.hasPrefix("lumio:art_"), safeTarget(target) {
                     style = linked(style, to: target)
@@ -75,7 +78,7 @@ enum WorkspaceMarkdown {
                 return
             }
             if node is BlockQuote {
-                for item in node.children { block(item, depth: depth + 1, prefix: "▏", quote: true) }
+                for item in node.children { block(item, depth: depth + 1, prefix: "▏ ", quote: true) }
                 return
             }
             if let table = node as? Markdown.Table {
@@ -84,38 +87,61 @@ enum WorkspaceMarkdown {
                 return
             }
             let para = NSMutableParagraphStyle()
-            para.lineSpacing = compact ? 4 : 7
-            para.paragraphSpacing = depth > 0 || compact ? 6 : 13
-            para.firstLineHeadIndent = CGFloat(max(0, min(6, depth - 1))) * 20
-            para.headIndent = para.firstLineHeadIndent + (depth > 0 ? 20 : 0)
+            para.lineHeightMultiple = compact ? 1.46 : 1.62
+            para.paragraphSpacing = compact ? 7 : 12
+            let indent = CGFloat(depth) * 18
+            para.firstLineHeadIndent = indent
+            para.headIndent = indent + (prefix.isEmpty ? 0 : 18)
+
             var style = body
             style[.paragraphStyle] = para
-            if quote { style[.foregroundColor] = NSColor.secondaryLabelColor }
-            if !prefix.isEmpty { append(prefix, style) }
+            if quote {
+                style[.foregroundColor] = NSColor.secondaryLabelColor
+                style[.backgroundColor] = WorkspaceTheme.quoteTintNS
+            }
+            if !prefix.isEmpty {
+                var prefixStyle = style
+                if quote { prefixStyle[.foregroundColor] = accent }
+                append(prefix, prefixStyle)
+            }
             switch node {
             case let heading as Heading:
-                let scale: CGFloat = heading.level == 1 ? 1.4 : (heading.level == 2 ? 1.2 : 1.06)
-                para.paragraphSpacingBefore = result.length > 0 ? (compact ? 4 : 10) : 0
+                let scale: CGFloat = heading.level == 1 ? 1.42 : (heading.level == 2 ? 1.18 : 1.06)
+                para.lineHeightMultiple = 1.32
+                para.paragraphSpacingBefore = result.length > 0 ? (compact ? 8 : (heading.level == 1 ? 18 : 16)) : 0
+                para.paragraphSpacing = compact ? 5 : 8
                 style[.font] = NSFont.systemFont(ofSize: bodySize * scale, weight: .semibold)
-                if heading.level > 1 { style[.foregroundColor] = accent }
+                if heading.level == 1 { style[.kern] = -0.3 }
+                if heading.level == 2 { style[.foregroundColor] = accent }
                 inline(heading, style)
             case let code as CodeBlock:
-                append(code.code.dropLast(code.code.last == "\n" ? 1 : 0).description, codeStyle(style, size: bodySize))
-            case let html as HTMLBlock: append(html.rawHTML, style)
+                para.lineHeightMultiple = 1.38
+                para.firstLineHeadIndent = indent + 10
+                para.headIndent = indent + 10
+                para.paragraphSpacingBefore = compact ? 4 : 6
+                para.paragraphSpacing = compact ? 8 : 12
+                append(code.code.dropLast(code.code.last == "\n" ? 1 : 0).description, codeBlockStyle(style, size: bodySize))
+            case let html as HTMLBlock:
+                append(html.rawHTML, style)
             case is ThematicBreak:
-                style[.foregroundColor] = NSColor.separatorColor
-                append("──────────", style)
+                style[.foregroundColor] = WorkspaceTheme.borderSubtleNS
+                append("──────────────────", style)
             case is Markdown.Table.Head, is Markdown.Table.Row:
-                para.paragraphSpacing = 5
+                para.lineHeightMultiple = 1.4
+                para.paragraphSpacing = 6
                 para.tabStops = []
-                para.defaultTabInterval = compact ? 76 : 106
+                para.defaultTabInterval = compact ? 82 : 118
                 style[.font] = NSFont.systemFont(ofSize: bodySize - 1, weight: node is Markdown.Table.Head ? .semibold : .regular)
-                if node is Markdown.Table.Head { style[.foregroundColor] = accent }
+                if node is Markdown.Table.Head {
+                    style[.foregroundColor] = accent
+                    style[.backgroundColor] = WorkspaceTheme.codeBlockNS
+                }
                 for (i, cell) in node.children.enumerated() {
                     if i > 0 { append("\t", style) }
                     inline(cell, style)
                 }
-            default: inline(node, style)
+            default:
+                inline(node, style)
             }
             append("\n", style)
         }
@@ -150,14 +176,22 @@ enum WorkspaceMarkdown {
         var attributes = style
         attributes[.link] = target
         attributes[.foregroundColor] = accent
-        attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        attributes[.backgroundColor] = WorkspaceTheme.accentSoftNS
         return attributes
     }
 
     private static func codeStyle(_ style: Attributes, size: CGFloat) -> Attributes {
         var attributes = style
-        attributes[.font] = NSFont.monospacedSystemFont(ofSize: size - 1, weight: .regular)
-        attributes[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.09)
+        attributes[.font] = NSFont.monospacedSystemFont(ofSize: size - 1.5, weight: .regular)
+        attributes[.backgroundColor] = WorkspaceTheme.codeBlockNS
+        return attributes
+    }
+
+    private static func codeBlockStyle(_ style: Attributes, size: CGFloat) -> Attributes {
+        var attributes = style
+        attributes[.font] = NSFont.monospacedSystemFont(ofSize: size - 1.5, weight: .regular)
+        attributes[.backgroundColor] = WorkspaceTheme.codeBlockNS
+        attributes[.foregroundColor] = NSColor.labelColor.withAlphaComponent(0.92)
         return attributes
     }
 }

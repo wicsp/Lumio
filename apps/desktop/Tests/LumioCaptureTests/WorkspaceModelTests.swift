@@ -94,10 +94,15 @@ final class WorkspaceModelTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         func collect(_ item: NSView) -> [NSView] { [item] + item.subviews.flatMap(collect) }
         let strip = try XCTUnwrap(collect(host).compactMap { $0 as? ReaderStrip }.first)
-        XCTAssertGreaterThan(strip.bounds.width, 800)
+        XCTAssertGreaterThan(strip.bounds.width, 650)
         let texts = collect(host).compactMap { ($0 as? NSTextView)?.string }.joined()
         XCTAssertTrue(texts.contains("第二轮观察"))
         XCTAssertTrue(texts.contains("练习前的分数"))
+        model.session.sidebar = false
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(strip.bounds.width, 800)
         window.setContentSize(NSSize(width: 800, height: 550))
         host.layoutSubtreeIfNeeded()
         XCTAssertLessThan(strip.bounds.width, 600)
@@ -141,5 +146,55 @@ final class WorkspaceModelTests: XCTestCase {
         host.rootView = DiscussionLog(lines: rows, link: { _ in })
         try await settle()
         XCTAssertTrue(text.visibleRect.contains(NSPoint(x: 10, y: text.bounds.maxY - 1)), "The end of the discussion must be visible, including during initial reflow")
+    }
+
+    @MainActor func testRedesignedNavigationFocusModeAndPinning() async throws {
+        seed()
+        let model = WorkspaceModel(hub: hub, root: root)
+        XCTAssertTrue(model.session.sidebar)
+        XCTAssertTrue(model.session.discussion)
+        XCTAssertEqual(model.focus, a.id)
+
+        // Step papers horizontally with bounds clamping
+        model.stepPaper(1)
+        XCTAssertEqual(model.focus, b.id)
+        model.stepPaper(1)
+        XCTAssertEqual(model.focus, b.id)
+        model.stepPaper(-1)
+        XCTAssertEqual(model.focus, a.id)
+
+        // Toggle focus mode collapses both sidebars and restores previous state
+        model.toggleFocusMode()
+        XCTAssertTrue(model.isFocusMode)
+        XCTAssertFalse(model.session.sidebar)
+        XCTAssertFalse(model.session.discussion)
+        model.toggleFocusMode()
+        XCTAssertFalse(model.isFocusMode)
+        XCTAssertTrue(model.session.sidebar)
+        XCTAssertTrue(model.session.discussion)
+
+        // Pinning a paper opens discussion and attaches context chip
+        model.session.discussion = false
+        model.pinToDiscussion(b.id)
+        XCTAssertTrue(model.session.discussion)
+        XCTAssertEqual(model.draftTitle, b.title)
+        model.clearDraftFocus()
+        XCTAssertNil(model.draftTitle)
+
+        // Visiting a paper from sidebar switches desk and focuses it
+        model.step(1)
+        XCTAssertEqual(model.session.selected, "free")
+        model.visitPaper(deskID: "desk_00000000000000000000000001", paperID: b.id)
+        XCTAssertEqual(model.session.selected, "desk_00000000000000000000000001")
+        XCTAssertEqual(model.focus, b.id)
+
+        // Legacy DeskSession JSON without `sidebar` decodes cleanly
+        let legacyJSON = Data(#"{"selected":"free","discussion":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(DeskSession.self, from: legacyJSON)
+        XCTAssertEqual(decoded.selected, "free")
+        XCTAssertFalse(decoded.discussion)
+        XCTAssertTrue(decoded.sidebar)
+
+        model.invalidate()
     }
 }

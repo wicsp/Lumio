@@ -18,6 +18,7 @@ struct WorkspaceReader: NSViewRepresentable {
     let openLink: (String) -> Void
     let close: (String) -> Void
     let switchDesk: (Int) -> Void
+    var pinToDiscussion: ((String) -> Void)? = nil
 
     func makeNSView(context: Context) -> ReaderStrip { ReaderStrip(frame: .zero) }
     func updateNSView(_ view: ReaderStrip, context: Context) { view.apply(self) }
@@ -65,7 +66,7 @@ final class ReaderStrip: NSScrollView {
     private var strideWidth: CGFloat = 1
     private var lastSize = NSSize.zero
     private var needsReveal = false
-    private var gap: CGFloat { 14 }
+    private var gap: CGFloat { 16 }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -128,6 +129,7 @@ final class ReaderStrip: NSScrollView {
                 let card = Paper(page: page, initial: next.positions[key] ?? 0)
                 card.close = { [weak self] in self?.input?.close(page.id) }
                 card.link = { [weak self] value in self?.input?.openLink(value) }
+                card.pin = { [weak self] in self?.input?.pinToDiscussion?(page.id) }
                 card.record = { [weak self] y in self?.record(y, key: key) }
                 row.addSubview(card)
                 return card
@@ -153,7 +155,7 @@ final class ReaderStrip: NSScrollView {
         guard size.width > 0, size.height > 0, let input else { return }
         if size != lastSize {
             lastSize = size
-            let width = cards.count == 1 ? min(size.width, 865)
+            let width = cards.count == 1 ? min(size.width, 820)
                 : (size.width >= 900 ? (size.width - gap) / 2 : size.width)
             strideWidth = width + gap
             let left = cards.count == 1 ? (size.width - width) / 2 : 0
@@ -223,7 +225,7 @@ final class ReaderStrip: NSScrollView {
             if window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 pageIndex = destination
                 NSAnimationContext.runAnimationGroup { animation in
-                    animation.duration = 0.14
+                    animation.duration = 0.16
                     animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     self.contentView.animator().setBoundsOrigin(NSPoint(x: destination * self.strideWidth, y: 0))
                 }
@@ -242,9 +244,12 @@ final class ReaderStrip: NSScrollView {
 }
 
 private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
-    static let headerHeight: CGFloat = 52
+    static let headerHeight: CGFloat = 44
     let page: ReaderPage
+    private let focusBar = NSView()
+    private let headerDivider = NSView()
     private let title = NSTextField(labelWithString: "")
+    private let pinButton = NSButton(image: NSImage(systemSymbolName: "quote.bubble", accessibilityDescription: "引用到讨论")!, target: nil, action: nil)
     private let dismiss = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭笔记")!, target: nil, action: nil)
     private let indicator = NSImageView()
     private var textScroll: NSScrollView?
@@ -253,6 +258,7 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     private var restore: Double?
     private var pendingPosition: DispatchWorkItem?
     var close: (() -> Void)?
+    var pin: (() -> Void)?
     var link: ((String) -> Void)?
     var record: ((Double) -> Void)?
     var focused = false { didSet { if focused != oldValue { updateFocus() } } }
@@ -262,30 +268,48 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         restore = initial
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 13
+        layer?.cornerRadius = WorkspaceTheme.paperCornerRadius
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 1
+
+        focusBar.wantsLayer = true
+        addSubview(focusBar)
+
+        headerDivider.wantsLayer = true
+        addSubview(headerDivider)
+
         indicator.image = NSImage(systemSymbolName: page.pdf == nil ? "doc.text" : "doc.richtext", accessibilityDescription: nil)
         indicator.imageScaling = .scaleProportionallyDown
         addSubview(indicator)
+
         title.stringValue = page.title
         title.toolTip = page.title
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        title.font = .systemFont(ofSize: 14.5, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
         addSubview(title)
+
+        pinButton.target = self
+        pinButton.action = #selector(pinPage)
+        pinButton.isBordered = false
+        pinButton.contentTintColor = .secondaryLabelColor
+        pinButton.toolTip = "引用到右侧讨论"
+        addSubview(pinButton)
+
         dismiss.target = self
         dismiss.action = #selector(closePage)
         dismiss.isBordered = false
         dismiss.contentTintColor = .secondaryLabelColor
         dismiss.toolTip = "从书桌移除"
         addSubview(dismiss)
+
         if let data = page.pdf, let document = PDFDocument(data: data), document.pageCount > 0 {
             let pdf = PDFView(frame: .zero)
             pdf.displayMode = .singlePageContinuous
             pdf.displayDirection = .vertical
             pdf.displaysPageBreaks = true
             pdf.pageShadowsEnabled = false
-            pdf.backgroundColor = .textBackgroundColor
+            pdf.backgroundColor = WorkspaceTheme.paperNS
             pdf.delegate = self
             pdf.document = document
             pdf.autoScales = true
@@ -304,10 +328,13 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
             text.isVerticallyResizable = true
             text.textContainer?.widthTracksTextView = true
             text.textContainer?.lineFragmentPadding = 0
-            text.textContainerInset = NSSize(width: 27, height: 8)
+            text.textContainerInset = NSSize(width: 34, height: 18)
             text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
             text.delegate = self
-            text.linkTextAttributes = [.foregroundColor: WorkspaceMarkdown.accent, .underlineStyle: NSUnderlineStyle.single.rawValue]
+            text.linkTextAttributes = [
+                .foregroundColor: WorkspaceTheme.accentNS,
+                .backgroundColor: WorkspaceTheme.accentSoftNS,
+            ]
             text.textStorage?.setAttributedString(WorkspaceMarkdown.render(markdown, title: page.title))
             scroller.documentView = text
             textScroll = scroller
@@ -327,30 +354,44 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     @objc private func closePage() { close?() }
+    @objc private func pinPage() { pin?() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateFocus() }
+
     private func updateFocus() {
-        indicator.contentTintColor = focused ? WorkspaceMarkdown.accent : .secondaryLabelColor
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
-        layer?.borderColor = focused ? WorkspaceMarkdown.accent.withAlphaComponent(0.42).cgColor : NSColor.separatorColor.cgColor
+        indicator.contentTintColor = focused ? WorkspaceTheme.accentNS : .tertiaryLabelColor
+        title.textColor = focused ? .labelColor : .secondaryLabelColor
+        focusBar.layer?.backgroundColor = focused ? WorkspaceTheme.accentNS.cgColor : NSColor.clear.cgColor
+        headerDivider.layer?.backgroundColor = WorkspaceTheme.borderSubtleNS.cgColor
+        layer?.backgroundColor = (focused ? WorkspaceTheme.paperNS : WorkspaceTheme.paperDimNS).cgColor
+        layer?.borderColor = (focused ? WorkspaceTheme.borderFocusedNS : WorkspaceTheme.borderSubtleNS).cgColor
+        pinButton.alphaValue = focused ? 0.85 : 0.45
+        dismiss.alphaValue = focused ? 0.85 : 0.45
     }
 
     override func layout() {
         super.layout()
         let w = bounds.width
         guard w > 0, bounds.height > Self.headerHeight else { return }
-        indicator.frame = NSRect(x: 21, y: 17, width: 17, height: 18)
-        title.frame = NSRect(x: 47, y: 14, width: max(0, w - 91), height: 24)
-        dismiss.frame = NSRect(x: w - 40, y: 13, width: 27, height: 27)
+        focusBar.frame = NSRect(x: 0, y: 0, width: w, height: 2.5)
+        headerDivider.frame = NSRect(x: 0, y: Self.headerHeight - 1, width: w, height: 1)
+        indicator.frame = NSRect(x: 18, y: 14, width: 15, height: 16)
+        title.frame = NSRect(x: 40, y: 12, width: max(0, w - 112), height: 20)
+        pinButton.frame = NSRect(x: w - 66, y: 10, width: 24, height: 24)
+        dismiss.frame = NSRect(x: w - 36, y: 10, width: 24, height: 24)
         let body = NSRect(x: 0, y: Self.headerHeight, width: w, height: bounds.height - Self.headerHeight)
         spinner?.frame = NSRect(x: w / 2 - 8, y: body.midY - 8, width: 16, height: 16)
         if let scroll = textScroll, let text = scroll.documentView as? NSTextView,
            let manager = text.layoutManager, let container = text.textContainer {
             let y = restore ?? scroll.contentView.bounds.minY
             scroll.frame = body
+            let insetX: CGFloat = w >= 660 ? 40 : 28
+            if text.textContainerInset.width != insetX {
+                text.textContainerInset = NSSize(width: insetX, height: 18)
+            }
             let width = scroll.contentSize.width
             text.frame.size.width = width
             manager.ensureLayout(for: container)
-            let height = max(scroll.contentSize.height, ceil(manager.usedRect(for: container).height) + 40)
+            let height = max(scroll.contentSize.height, ceil(manager.usedRect(for: container).height) + 48)
             text.frame.size = NSSize(width: width, height: height)
             scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(y, 0), max(0, height - scroll.contentSize.height))))
             scroll.reflectScrolledClipView(scroll.contentView)

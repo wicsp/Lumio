@@ -21,6 +21,12 @@ final class WorkspaceModel: ObservableObject {
     @Published var searching = false
     private var resolvingLink = false
     @Published var loadingHistory = false
+    @Published var deskHUD: String?
+    @Published var deskTransitionToken = 0
+    @Published var deskTransitionDirection = 0
+    @Published var overview = false
+    private var hudJob: Task<Void, Never>?
+    private var savedChrome: (sidebar: Bool, discussion: Bool)?
     @Published private var notes: [String: WorkNote] = [:]
     @Published private var pdfs: [String: Data] = [:]
     @Published private var failures: [String: String] = [:]
@@ -65,6 +71,7 @@ final class WorkspaceModel: ObservableObject {
         saveJob?.cancel()
         sendJob?.cancel()
         acceptJob?.cancel()
+        hudJob?.cancel()
         storage.erase()
     }
     var desks: [WorkDesk] { layout?.desks ?? [] }
@@ -98,6 +105,74 @@ final class WorkspaceModel: ObservableObject {
         guard let id = session.draftFocus[session.selected] else { return nil }
         return notes[id]?.title ?? refs.first(where: { $0.id == id })?.title
     }
+    var focusedTitle: String? {
+        guard let id = focus else { return nil }
+        return notes[id]?.title ?? refs.first(where: { $0.id == id })?.title
+    }
+    var activeContextTitle: String? {
+        draftTitle ?? focusedTitle
+    }
+    var hubHostLabel: String {
+        hub.origin.host ?? hub.origin.absoluteString
+    }
+    var isFocusMode: Bool {
+        !session.sidebar && !session.discussion
+    }
+    func toggleFocusMode() {
+        if isFocusMode {
+            let restore = savedChrome ?? (true, true)
+            session.sidebar = restore.sidebar
+            session.discussion = restore.discussion
+            savedChrome = nil
+        } else {
+            savedChrome = (session.sidebar, session.discussion)
+            session.sidebar = false
+            session.discussion = false
+        }
+    }
+    func pinToDiscussion(_ id: String) {
+        session.draftFocus[session.selected] = id
+        if !session.discussion { session.discussion = true }
+    }
+    func clearDraftFocus() {
+        session.draftFocus[session.selected] = nil
+    }
+    func visibleRefs(for deskID: String) -> [WorkRef] {
+        if let list = session.visible[deskID] { return list }
+        guard let desk = desks.first(where: { $0.id == deskID }) else { return [] }
+        var list = desk.papers
+        if let home = desk.home, !list.contains(where: { $0.id == home }) {
+            list.insert(WorkRef(id: home, title: desk.title), at: 0)
+        }
+        var seen = Set<String>()
+        return list.filter { seen.insert($0.id).inserted }
+    }
+    func stepPaper(_ direction: Int) {
+        guard !refs.isEmpty else { return }
+        let current = refs.firstIndex(where: { $0.id == focus }) ?? 0
+        let target = current + direction
+        guard refs.indices.contains(target) else { return }
+        select(refs[target].id)
+    }
+    func visitPaper(deskID: String, paperID: String) {
+        overview = false
+        if session.selected != deskID { visit(deskID) }
+        if refs.contains(where: { $0.id == paperID }) {
+            select(paperID)
+        } else if let ref = visibleRefs(for: deskID).first(where: { $0.id == paperID }) {
+            open(ref)
+        }
+    }
+
+    private func showDeskHUD() {
+        guard let desk, let index = desks.firstIndex(where: { $0.id == desk.id }) else { return }
+        deskHUD = "\(index + 1) / \(desks.count)  ·  \(desk.title)"
+        hudJob?.cancel()
+        hudJob = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
+            self?.deskHUD = nil
+        }
+    }
 
     private func selectInitial(_ layout: WorkLayout) {
         let valid = Set(layout.desks.map(\.id))
@@ -105,16 +180,24 @@ final class WorkspaceModel: ObservableObject {
             (valid.contains(layout.active) ? layout.active : layout.desks.first?.id ?? "free")
         session.visit(chosen, in: layout)
     }
-    func visit(_ id: String) {
+    func visit(_ id: String, showHUD: Bool = false) {
         guard let layout, session.selected != id else { return }
+        let oldIndex = desks.firstIndex(where: { $0.id == session.selected })
+        let newIndex = desks.firstIndex(where: { $0.id == id })
+        if let oldIndex, let newIndex {
+            deskTransitionDirection = newIndex > oldIndex ? 1 : -1
+            deskTransitionToken += 1
+        }
+        overview = false
         session.visit(id, in: layout)
         restore()
         loadPages()
+        if showHUD { showDeskHUD() }
     }
     func step(_ direction: Int) {
         guard let i = desks.firstIndex(where: { $0.id == session.selected }),
               desks.indices.contains(i + direction) else { return }
-        visit(desks[i + direction].id)
+        visit(desks[i + direction].id, showHUD: true)
     }
     func select(_ id: String) {
         guard refs.contains(where: { $0.id == id }), focus != id else { return }
