@@ -23,6 +23,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var showTasks = false
     @Published var showPersonal = false
     @Published var showNewDeskSheet = false
+    @Published var composerFocusToken = 0
     // Inline live-editing save status per note ID (no separate read/edit mode)
     @Published private(set) var noteSaveStatus: [String: String] = [:]
     @Published private(set) var backlinks: [String: WorkNoteLinks] = [:]
@@ -537,6 +538,7 @@ final class WorkspaceModel: ObservableObject {
         } else {
             draft += "\n\n" + quoted + "\n\n"
         }
+        composerFocusToken += 1
     }
     func searchWikiTitles(_ query: String) async -> [String] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

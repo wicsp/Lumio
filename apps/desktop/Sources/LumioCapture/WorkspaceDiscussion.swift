@@ -733,6 +733,9 @@ struct DiscussionColumn: View {
                 .font(.system(size: 14))
                 .lineLimit(2...7)
                 .focused($editing)
+                .onChange(of: model.composerFocusToken) { _, _ in
+                    DispatchQueue.main.async { editing = true }
+                }
                 .onSubmit {
                     pinBottom = true
                     scrollTrigger += 1
