@@ -208,10 +208,10 @@ struct WorkspaceView: View {
                             )
                             .padding(.horizontal, 16)
                             .padding(.top, 4)
-                            .padding(.bottom, model.pages.count > 1 ? 46 : 16)
+                            .padding(.bottom, 14)
                         }
 
-                        // Floating Paper Rail at bottom center (fixed position, never pushed by backlinks)
+                        // Floating Paper Rail overlaid on top of the bottom of the papers
                         if model.isCenterShowingDesk && !model.pages.isEmpty {
                             VStack {
                                 Spacer()
@@ -221,7 +221,7 @@ struct WorkspaceView: View {
                                     onSelect: model.select,
                                     onAdd: { model.query = ""; model.search = true }
                                 )
-                                .padding(.bottom, 10)
+                                .padding(.bottom, 22)
                             }
                         }
 

@@ -19,34 +19,18 @@ final class TightPillLayoutManager: NSLayoutManager {
             ?? NSFont.systemFont(ofSize: 15)
         let glyphRange = self.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         let firstGlyph = min(glyphRange.location, max(0, numberOfGlyphs - 1))
-        let lineRect = lineFragmentRect(forGlyphAt: firstGlyph, effectiveRange: nil)
         let glyphLoc = location(forGlyphAt: firstGlyph)
-        let baselineY = lineRect.origin.y + glyphLoc.y
         let padY: CGFloat = 1.5
-        let pillTop = baselineY - sampleFont.ascender - padY
         let pillHeight = ceil(sampleFont.ascender - sampleFont.descender) + padY * 2
 
         color.setFill()
         for i in 0..<rectCount {
             var rect = rectArray[i]
-            // Only tighten single-line rects that belong to this line fragment
-            if abs(rect.origin.y - lineRect.origin.y) < 4 {
-                rect.origin.y = pillTop
-                rect.size.height = pillHeight
-            } else {
-                // Multi-line highlight: compute baseline for this rect's own line
-                let midPoint = NSPoint(x: rect.minX + 1, y: rect.midY)
-                if let container = textContainer(forGlyphAt: firstGlyph, effectiveRange: nil) {
-                    let g = glyphIndex(for: midPoint, in: container)
-                    if g < numberOfGlyphs {
-                        let lr = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
-                        let gl = location(forGlyphAt: g)
-                        let by = lr.origin.y + gl.y
-                        rect.origin.y = by - sampleFont.ascender - padY
-                        rect.size.height = pillHeight
-                    }
-                }
-            }
+            // rect.origin.y is already in view coordinates (includes textContainerOrigin.y);
+            // glyphLoc.y is the exact baseline offset from the line fragment's top.
+            let baselineY = rect.origin.y + glyphLoc.y
+            rect.origin.y = baselineY - sampleFont.ascender - padY
+            rect.size.height = pillHeight
             let insetRect = rect.insetBy(dx: -2, dy: 0)
             NSBezierPath(roundedRect: insetRect, xRadius: 4, yRadius: 4).fill()
         }
@@ -336,9 +320,98 @@ enum WorkspaceMarkdown {
             styleMarker(closeTick, matchRange: match.range)
         }
 
-        // Markdown tables (monospace aligned columns)
-        for match in liveTableRow.matches(in: fullText, range: fullRange) {
-            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: bodySize - 1.5, weight: .regular), range: match.range)
+        // Fenced code blocks (``` ... ```)
+        for match in liveFencedCode.matches(in: fullText, range: fullRange) {
+            let para = NSMutableParagraphStyle()
+            para.lineHeightMultiple = 1.38
+            para.firstLineHeadIndent = 12
+            para.headIndent = 12
+            para.paragraphSpacing = 4
+            storage.addAttributes([
+                .font: NSFont.monospacedSystemFont(ofSize: bodySize - 1.5, weight: .regular),
+                .foregroundColor: NSColor.labelColor.withAlphaComponent(0.92),
+                .paragraphStyle: para,
+            ], range: match.range)
+            styleMarker(match.range(at: 1), matchRange: match.range(at: 1))
+            styleMarker(match.range(at: 3), matchRange: match.range(at: 3))
+        }
+
+        // Unordered & Ordered Lists (- item, * item, 1. item, - [ ] task)
+        for match in liveListItem.matches(in: fullText, range: fullRange) {
+            let indentSpaces = match.range(at: 1).length
+            let depth = CGFloat(indentSpaces / 2)
+            let para = NSMutableParagraphStyle()
+            para.lineHeightMultiple = 1.58
+            para.firstLineHeadIndent = 10 + depth * 16
+            para.headIndent = 26 + depth * 16
+            para.paragraphSpacing = 5
+            storage.addAttribute(.paragraphStyle, value: para, range: match.range)
+            storage.addAttributes([
+                .foregroundColor: accent,
+                .font: NSFont.systemFont(ofSize: bodySize, weight: .semibold),
+            ], range: match.range(at: 2))
+        }
+
+        // Block Math ($$ ... $$) — serif italic centered display, hiding $$ on inactive lines
+        let mathBlockFont = NSFont(name: "Georgia-Italic", size: bodySize + 0.5)
+            ?? NSFontManager.shared.convert(NSFont.systemFont(ofSize: bodySize + 0.5), toHaveTrait: .italicFontMask)
+        let mathInlineFont = NSFont(name: "Georgia-Italic", size: bodySize)
+            ?? NSFontManager.shared.convert(NSFont.systemFont(ofSize: bodySize), toHaveTrait: .italicFontMask)
+        for match in liveBlockMath.matches(in: fullText, range: fullRange) {
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            para.lineHeightMultiple = 1.45
+            para.paragraphSpacingBefore = 8
+            para.paragraphSpacing = 10
+            storage.addAttributes([
+                .font: mathBlockFont,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: para,
+            ], range: match.range)
+            styleMarker(match.range(at: 1), matchRange: match.range)
+            styleMarker(match.range(at: 3), matchRange: match.range)
+        }
+
+        // Inline Math ($ ... $) — serif italic, hiding $ on inactive lines
+        for match in liveInlineMath.matches(in: fullText, range: fullRange) {
+            storage.addAttributes([
+                .font: mathInlineFont,
+                .foregroundColor: NSColor.labelColor,
+            ], range: match.range(at: 2))
+            styleMarker(match.range(at: 1), matchRange: match.range)
+            styleMarker(match.range(at: 3), matchRange: match.range)
+        }
+
+        // Markdown tables (monospace aligned columns + accented header + subtle separator rule)
+        let tableRows = liveTableRow.matches(in: fullText, range: fullRange)
+        for (idx, match) in tableRows.enumerated() {
+            let rowText = ns.substring(with: match.range)
+            let isSeparator = liveTableSep.firstMatch(in: rowText, range: NSRange(location: 0, length: (rowText as NSString).length)) != nil
+            let nextIsSep: Bool = (idx + 1 < tableRows.count) && {
+                let nextText = ns.substring(with: tableRows[idx + 1].range)
+                return liveTableSep.firstMatch(in: nextText, range: NSRange(location: 0, length: (nextText as NSString).length)) != nil
+            }()
+            let para = NSMutableParagraphStyle()
+            para.lineHeightMultiple = isSeparator ? 0.9 : 1.42
+            para.paragraphSpacing = isSeparator ? 4 : 5
+            if isSeparator {
+                storage.addAttributes([
+                    .font: NSFont.monospacedSystemFont(ofSize: bodySize - 3, weight: .regular),
+                    .foregroundColor: WorkspaceTheme.borderSubtleNS,
+                    .paragraphStyle: para,
+                ], range: match.range)
+            } else if nextIsSep {
+                storage.addAttributes([
+                    .font: NSFont.monospacedSystemFont(ofSize: bodySize - 1.5, weight: .semibold),
+                    .foregroundColor: accent,
+                    .paragraphStyle: para,
+                ], range: match.range)
+            } else {
+                storage.addAttributes([
+                    .font: NSFont.monospacedSystemFont(ofSize: bodySize - 1.5, weight: .regular),
+                    .paragraphStyle: para,
+                ], range: match.range)
+            }
         }
 
         // Wiki links ([[target]] or [[target|alias]]) -> hide brackets & target| on inactive lines
@@ -388,7 +461,12 @@ enum WorkspaceMarkdown {
     private static let liveBold = try! NSRegularExpression(pattern: #"(\*\*)([^\*\n]+)(\*\*)"#)
     private static let liveItalic = try! NSRegularExpression(pattern: #"(?<!\*)(\*)([^\*\n]+)(\*)(?!\*)"#)
     private static let liveInlineCode = try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
+    private static let liveFencedCode = try! NSRegularExpression(pattern: #"(?m)(^```[^\n]*\n)([\s\S]*?)(\n```[ \t]*$)"#)
+    private static let liveListItem = try! NSRegularExpression(pattern: #"(?m)^([ \t]*)([-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?"#)
+    private static let liveBlockMath = try! NSRegularExpression(pattern: #"(\$\$)([\s\S]+?)(\$\$)"#)
+    private static let liveInlineMath = try! NSRegularExpression(pattern: #"(?<!\$|\\)(\$)([^\$\n]+?)(\$)(?!\$)"#)
     private static let liveTableRow = try! NSRegularExpression(pattern: #"(?m)^\|.+\|$"#)
+    private static let liveTableSep = try! NSRegularExpression(pattern: #"^\|[\s:\-\|]+\|$"#)
     private static let liveLink = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\(([^\)\n]+)\)"#)
 
     static func safeTarget(_ target: String) -> Bool {
