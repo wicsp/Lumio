@@ -1,0 +1,6 @@
+.build/
+.home/
+.config/
+.sec/
+.cache/
+out/

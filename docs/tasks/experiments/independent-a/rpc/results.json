@@ -1,0 +1,195 @@
+{
+  "bun": "1.4.4",
+  "codex": "codex-cli 0.177.1",
+  "base": {
+    "normal": {
+      "counts": {
+        "ok": 12
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "delayed": {
+      "counts": {
+        "native.disconnected": 6
+      },
+      "oversized": 0,
+      "exitBeforeData": 6
+    },
+    "fragment": {
+      "counts": {
+        "ok": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "ascii": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "cjk": {
+      "counts": {
+        "ok": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "unterminated": {
+      "counts": {
+        "native.timeout": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "tail": {
+      "counts": {
+        "ok": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "disconnect": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0,
+      "actions": 1
+    },
+    "batch32": {
+      "counts": {
+        "ok": 32
+      },
+      "writes": 32,
+      "seenFalse": 29,
+      "blockedWrites": 28,
+      "peakWritableLength": 0,
+      "ascending": true
+    },
+    "batch4": {
+      "counts": {
+        "ok": 32
+      },
+      "writes": 32,
+      "seenFalse": 1,
+      "blockedWrites": 0,
+      "peakWritableLength": 0,
+      "ascending": true
+    },
+    "noAbort": {
+      "succeeded": 6,
+      "tail": "native.timeout",
+      "barrier": 8,
+      "actions": 1
+    },
+    "first": "native.timeout",
+    "secondId": 2,
+    "protocol": {
+      "init_ms": 115,
+      "count": 11
+    },
+    "stopped": true
+  },
+  "candidate": {
+    "normal": {
+      "counts": {
+        "ok": 12
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "delayed": {
+      "counts": {
+        "ok": 6
+      },
+      "oversized": 0,
+      "exitBeforeData": 6
+    },
+    "fragment": {
+      "counts": {
+        "ok": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "ascii": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 1,
+      "exitBeforeData": 0
+    },
+    "cjk": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 1,
+      "exitBeforeData": 0
+    },
+    "unterminated": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 1,
+      "exitBeforeData": 0
+    },
+    "tail": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0
+    },
+    "disconnect": {
+      "counts": {
+        "native.disconnected": 1
+      },
+      "oversized": 0,
+      "exitBeforeData": 0,
+      "actions": 1
+    },
+    "batch32": {
+      "counts": {
+        "capacity": 22,
+        "ok": 10
+      },
+      "writes": 10,
+      "seenFalse": 6,
+      "blockedWrites": 0,
+      "peakWritableLength": 0,
+      "ascending": true
+    },
+    "batch4": {
+      "counts": {
+        "ok": 32
+      },
+      "writes": 32,
+      "seenFalse": 1,
+      "blockedWrites": 0,
+      "peakWritableLength": 0,
+      "ascending": true
+    },
+    "noAbort": {
+      "succeeded": 6,
+      "tail": "native.timeout",
+      "barrier": 8,
+      "actions": 1
+    },
+    "abortQueued": {
+      "succeeded": 6,
+      "tail": "native.timeout",
+      "barrier": 8,
+      "actions": 0
+    },
+    "first": "native.timeout",
+    "secondId": 2,
+    "protocol": {
+      "init_ms": 79,
+      "count": 11
+    },
+    "stopped": true
+  }
+}

@@ -1,0 +1,127 @@
+--- rpc.ts
++++ candidate.ts
+@@ -3 +3,4 @@
+-import { createInterface } from "node:readline";
++
++import { ProviderStdioWriteQueue } from "./vendor/src/main/provider-process/provider-stdio-write-queue.ts";
++import { afterProviderOutputDrains } from "./vendor/src/main/provider-process/provider-exit-output-drain.ts";
++import { createIncrementalNdjsonFramer } from "./vendor/src/shared/json-stream/main-process-ndjson-framer.ts";
+@@ -10,0 +14,2 @@
++  private queue: ProviderStdioWriteQueue;
++  oversized = false;
+@@ -32,21 +37,8 @@
+-    createInterface({ input: this.child.stdout }).on("line", (line) => {
+-      if (line.length > 4 * 1024 * 1024) {
+-        this.child.kill();
+-        return;
+-      }
+-      let m: Wire;
+-      try {
+-        m = JSON.parse(line);
+-      } catch {
+-        return;
+-      }
+-      if (typeof m.method === "string") {
+-        if (m.id !== undefined) this.onRequest?.(m.method, m.id, m.params ?? {});
+-        else this.onEvent?.(m.method, m.params ?? {});
+-        return;
+-      }
+-      const p = this.pending.get(m.id);
+-      if (!p) return;
+-      clearTimeout(p.timer);
+-      this.pending.delete(m.id);
+-      m.error ? p.reject(new NativeError("native.rpc_failed")) : p.resolve(m.result ?? {});
++
++    const failed = (e: Error) => {
++      this.queue.close(e);
++      this.child.kill();
++    };
++    this.queue = new ProviderStdioWriteQueue(this.child.stdin, 1024 * 1024, failed, {
++      capacity: () => new Error("capacity"),
++      closed: () => new Error("closed"),
+@@ -54,2 +46,12 @@
+-    const exit = () => {
+-      for (const p of this.pending.values()) {
++    this.child.stdin.on("error", failed);
++    const framer = createIncrementalNdjsonFramer(
++      (record) => {
++        if (!record || typeof record !== "object" || this.oversized) return;
++        const m = record as Wire;
++        if (typeof m.method === "string") {
++          if (m.id !== undefined) this.onRequest?.(m.method, m.id, m.params ?? {});
++          else this.onEvent?.(m.method, m.params ?? {});
++          return;
++        }
++        const p = this.pending.get(m.id);
++        if (!p) return;
+@@ -57,4 +59,29 @@
+-        p.reject(new NativeError("native.disconnected"));
+-      }
+-      this.pending.clear();
+-      this.onExit?.();
++        this.pending.delete(m.id);
++        m.error ? p.reject(new NativeError("native.rpc_failed")) : p.resolve(m.result ?? {});
++      },
++      (err) => {
++        if (err.kind === "line-too-long") {
++          this.oversized = true;
++          this.child.kill();
++        }
++      },
++      { maxLineBytes: 4 * 1024 * 1024 },
++    );
++    this.child.stdout.setEncoding("utf8").on("data", (chunk) => framer.feed(chunk));
++    let exiting = false;
++    const exit = () => {
++      if (exiting) return;
++      exiting = true;
++      afterProviderOutputDrains(
++        this.child.stdout,
++        () => {
++          this.queue.close(new NativeError("native.disconnected"));
++          for (const p of this.pending.values()) {
++            clearTimeout(p.timer);
++            p.reject(new NativeError("native.disconnected"));
++          }
++          this.pending.clear();
++          this.onExit?.();
++        },
++        this.child,
++      );
+@@ -65 +92,2 @@
+-  send(m: Wire) {
++  abortQueued = false;
++  send(m: Wire, signal?: AbortSignal) {
+@@ -67 +95,11 @@
+-    this.child.stdin.write(JSON.stringify(m) + "\n");
++
++    this.queue.write(JSON.stringify(m) + "\n", signal).catch((e) => {
++      const p = m.method !== undefined && this.pending.get(m.id);
++      if (!p) {
++        if (!signal?.aborted) this.child.kill();
++        return;
++      }
++      clearTimeout(p.timer);
++      this.pending.delete(m.id);
++      p.reject(e);
++    });
+@@ -70,0 +109 @@
++    const ctl = this.abortQueued ? new AbortController() : undefined;
+@@ -74,0 +114 @@
++        ctl?.abort();
+@@ -78 +118 @@
+-        this.send({ id, method, params });
++        this.send({ id, method, params }, ctl?.signal);
+@@ -90 +130,2 @@
+-    if (!this.child.stdin.destroyed) this.send({ id, error: { code: -32000, message: "Connection authorization required" } });
++    if (!this.child.stdin.destroyed)
++      this.send({ id, error: { code: -32000, message: "Connection authorization required" } });
+@@ -102 +143 @@
+-    const exited = new Promise<boolean>(resolve => this.child.once("close", () => resolve(true)));
++    const exited = new Promise<boolean>((resolve) => this.child.once("close", () => resolve(true)));
+@@ -105 +146,4 @@
+-    return Promise.race([exited, new Promise<boolean>(resolve => timer.addEventListener("abort", () => resolve(false), { once: true }))]);
++    return Promise.race([
++      exited,
++      new Promise<boolean>((resolve) => timer.addEventListener("abort", () => resolve(false), { once: true })),
++    ]);

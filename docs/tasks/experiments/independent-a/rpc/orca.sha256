@@ -1,0 +1,9 @@
+ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3  vendor/LICENSE
+bff392f0d5be5a5251f1ae7167a5a16d7ae9176c37d981ed62728d2e1ab895f4  vendor/src/main/provider-process/provider-exit-output-drain.ts
+906ece1d57f08a5fbc85396e2b31c1939bebe351676b64f516ae7699aa814be8  vendor/src/main/provider-process/provider-stdio-write-queue.ts
+a719f8eea3844f35bd32d79ee5fc5b8d80bf7f49081b3f3bd683cc8b8f45e8d4  vendor/src/shared/json-stream/main-process-ndjson-framer.ts
+e21af23cd51708f0448b1c52808b08930f6a4f1dcbc2f0447911094b7a59027d  vendor/src/shared/json-stream/terminal-escape-prefix.ts
+16c4749a4501c1d8af260b7a43efb63d4e4a8ed97936f99fc1f50b1b20716951  vendor/src/shared/terminal/protocol/escape/terminal-escape-introducer.ts
+3da407c12c49847ee83783129e9c1a0dadc3c6ed7e8e9f4546c3d4152af5f752  vendor/src/shared/text/own-retained-string.ts
+1ca0bb35dfff2d9f3c02caee3d05b0e0c97378df71c878622acf703524d2c475  vendor/src/shared/text/owned-utf16-suffix.ts
+146d60f05eaba985511a5636b7a0258a6053661d882250cd154623bcf5a2f5ea  vendor/src/shared/text/utf8-byte-limits.ts

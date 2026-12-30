@@ -1,0 +1,9 @@
+{
+  "chinese": true,
+  "external": true,
+  "wiki": true,
+  "lumio": true,
+  "mathML": 3,
+  "beforeLoad": 3,
+  "codeMirrorState": true
+}
