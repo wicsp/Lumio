@@ -285,6 +285,7 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     private var restore: Double?
     private var lastBodySize: NSSize = .zero
     private var isStylingLive = false
+    private var lastActiveLine: NSRange?
     private var hoverTracking: NSTrackingArea?
     private var hoverTarget: String?
     private var hoverTask: Task<Void, Never>?
@@ -395,7 +396,7 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
             ]
             if page.editable {
                 storage.setAttributedString(NSAttributedString(string: markdown))
-                WorkspaceMarkdown.applyLiveStyling(to: storage)
+                WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: nil)
             } else {
                 storage.setAttributedString(WorkspaceMarkdown.render(markdown, title: page.title))
             }
@@ -435,6 +436,8 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
     }
 
     func updateMeta(saveStatus: String?, backlinkCount: Int) {
+        let wasStatusHidden = statusLabel.isHidden
+        let wasBacklinksHidden = backlinksButton.isHidden
         if let saveStatus, !saveStatus.isEmpty {
             statusLabel.stringValue = saveStatus
             statusLabel.isHidden = false
@@ -446,6 +449,9 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
             backlinksButton.isHidden = false
         } else {
             backlinksButton.isHidden = true
+        }
+        if wasStatusHidden != statusLabel.isHidden || wasBacklinksHidden != backlinksButton.isHidden {
+            needsLayout = true
         }
     }
 
@@ -594,10 +600,27 @@ private final class Paper: TopDown, NSTextViewDelegate, PDFViewDelegate {
         guard page.editable, !isStylingLive, let text = textView, let storage = text.textStorage else { return }
         isStylingLive = true
         let selected = text.selectedRange()
-        WorkspaceMarkdown.applyLiveStyling(to: storage)
+        let ns = storage.string as NSString
+        lastActiveLine = ns.length > 0 ? ns.lineRange(for: NSRange(location: min(selected.location, ns.length), length: 0)) : nil
+        WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: selected)
         text.setSelectedRange(selected)
         isStylingLive = false
         onEditBody?(text.string)
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard page.editable, !isStylingLive, let text = textView, let storage = text.textStorage else { return }
+        let selected = text.selectedRange()
+        let ns = storage.string as NSString
+        let currentLine: NSRange? = (window?.firstResponder === text && ns.length > 0)
+            ? ns.lineRange(for: NSRange(location: min(selected.location, ns.length), length: 0))
+            : nil
+        guard currentLine != lastActiveLine else { return }
+        lastActiveLine = currentLine
+        isStylingLive = true
+        WorkspaceMarkdown.applyLiveStyling(to: storage, activeRange: currentLine)
+        text.setSelectedRange(selected)
+        isStylingLive = false
     }
 
     func textView(_ textView: NSTextView, clickedOnLink value: Any, at index: Int) -> Bool {

@@ -70,12 +70,12 @@ struct WorkspaceSidebar: View {
 
             Divider().opacity(0.45)
 
-            // Footer utility bar: Lumio mark + single green/amber connection light
+            // Footer utility bar: Lumio sunrise icon (brand color when connected, red when offline)
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(model.offline ? WorkspaceTheme.approval : WorkspaceTheme.success)
-                        .frame(width: 7, height: 7)
+                    Image(systemName: "sun.horizon.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(model.offline ? WorkspaceTheme.danger : WorkspaceTheme.accent)
                         .help(model.offline ? "离线阅读" : "已连接 \(model.hubHostLabel)")
                     Text("Lumio")
                         .font(.system(size: 12, weight: .semibold))
