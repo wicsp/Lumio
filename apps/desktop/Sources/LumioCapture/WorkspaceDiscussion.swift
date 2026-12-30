@@ -99,7 +99,14 @@ struct DiscussionLog: NSViewRepresentable {
         if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
         let y = prepended ? offset.minY + text.frame.height - oldHeight :
             (following ? text.frame.height - offset.height : offset.minY)
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
+        // Asking NSTextView to scroll to an existing offset can snap it to a different
+        // line. Appending below a reader must not cause a second user scroll.
+        if following || prepended {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
+        } else if scroll.contentView.bounds.origin != offset.origin {
+            let last = max(0, text.frame.height - scroll.contentView.bounds.height)
+            scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: min(last, max(0, offset.minY))))
+        }
         scroll.reflectScrolledClipView(scroll.contentView)
         // SwiftUI assigns the actual width after makeNSView. TextKit reflows once more.
         // Only correct the inaugural scroll if nobody has scrolled in the meantime.

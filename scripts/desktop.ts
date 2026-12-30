@@ -84,22 +84,47 @@ function verify(app: string) {
   command(["codesign", "--verify", "--strict", "--deep", app]);
 }
 
-async function stopInstalled(target: string) {
+function installedPids(target: string) {
   const search = Bun.spawnSync(["pgrep", "-U", String(process.getuid!()), "-x", "LumioCapture"]);
   if (search.exitCode !== 0 && search.exitCode !== 1) throw new Error("Could not check whether Lumio Capture is running.");
   const binary = join(target, "Contents/MacOS/LumioCapture");
   const matches = search.stdout.toString().trim().split("\n").filter(value => /^\d+$/.test(value));
-  for (const pid of matches) {
-    const running = () => {
-      const current = Bun.spawnSync(["ps", "-ww", "-p", pid, "-o", "comm="]);
-      return current.success && current.stdout.toString().trim() === binary;
-    };
-    if (!running()) continue;
+  return matches.filter(pid => {
+    const current = Bun.spawnSync(["ps", "-ww", "-p", pid, "-o", "comm="]);
+    return current.success && current.stdout.toString().trim() === binary;
+  });
+}
+
+async function stopInstalled(target: string) {
+  for (const pid of installedPids(target)) {
+    const running = () => installedPids(target).includes(pid);
     try { process.kill(Number(pid), "SIGTERM"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
     for (let attempt = 0; attempt < 30 && running(); attempt++) await Bun.sleep(100);
     if (running()) throw new Error("Could not stop the installed Lumio Capture.");
   }
+}
+
+// LaunchServices can route an ordinary reopen to the exiting process (-609).
+// Only open the freshly verified bundle and confirm it stayed alive before discarding the backup.
+export async function startInstalled(target: string, running = () => installedPids(target).length > 0,
+  launch = () => command(["/usr/bin/open", "-g", "-n", target]), wait: (ms: number) => Promise<unknown> = Bun.sleep) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!running()) {
+      try { launch(); }
+      catch (error) {
+        if (!(error instanceof Error && error.message.includes("-609"))) throw error;
+        lastError = error;
+      }
+    }
+    for (let check = 0; check < 15 && !running(); check++) await wait(100);
+    if (running()) {
+      await wait(600);
+      if (running()) return;
+    }
+  }
+  throw lastError ?? new Error("Installed Lumio Capture did not stay running.");
 }
 
 async function install(app: string) {
@@ -120,14 +145,18 @@ async function install(app: string) {
     try {
       renameSync(next, target);
       activated = true;
-      command(["open", "-g", target]);
+      await startInstalled(target);
     } catch (error) {
-      if (activated) rmSync(target, { recursive: true });
+      if (activated) {
+        preservePrevious = current;
+        await stopInstalled(target);
+        rmSync(target, { recursive: true });
+      }
       if (current) {
         preservePrevious = true;
         renameSync(previous, target);
         preservePrevious = false;
-        command(["open", "-g", target]);
+        await startInstalled(target);
       }
       throw error;
     }
@@ -170,6 +199,8 @@ async function main() {
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
-process.umask(0o077);
-try { await main(); }
-catch (error) { console.error(error instanceof Error ? error.message : "Desktop build failed"); process.exitCode = 1; }
+if (import.meta.main) {
+  process.umask(0o077);
+  try { await main(); }
+  catch (error) { console.error(error instanceof Error ? error.message : "Desktop build failed"); process.exitCode = 1; }
+}
