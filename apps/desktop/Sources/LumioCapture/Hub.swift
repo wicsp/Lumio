@@ -56,14 +56,14 @@ struct Hub {
     struct Glance: Decodable { let id: String }
     private struct Join: Decodable { let token: String }
     private struct JoinRequest: Encodable { let code: String }
-    private struct ErrorResponse: Decodable {
+    struct ErrorResponse: Decodable {
         struct Detail: Decodable {
             let message: String
             let code: String?
         }
         let error: Detail
     }
-    private struct RequestFailure: LocalizedError {
+    struct RequestFailure: LocalizedError {
         let status: Int
         let detail: ErrorResponse.Detail?
         var errorDescription: String? { detail?.message ?? "Hub 请求失败（\(status)）" }
@@ -125,7 +125,7 @@ struct Hub {
         return request
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
+    func send(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await load(request)
         guard let response = response as? HTTPURLResponse else { throw CaptureFailure("Hub 响应无效") }
         if (200..<300).contains(response.statusCode) { return data }
