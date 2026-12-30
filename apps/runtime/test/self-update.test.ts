@@ -39,7 +39,10 @@ async function fixture(install: RuntimeInstall = "managed") {
       const p = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
       const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]); return { code, stdout, stderr };
     }
-    if (args[1] === "--version") return { code: 0, stdout: diskVersion, stderr: "" };
+    if (args.at(-1) === "--version") {
+      expect(args.slice(1)).toEqual(install === "hub-shared" ? ["runtime", "--version"] : ["--version"]);
+      return { code: 0, stdout: diskVersion, stderr: "" };
+    }
     expect(args.slice(1)).toEqual(["runtime", "update-check", "--state-dir", stateDir]);
     return { code: preflight ? 0 : 1, stdout: "", stderr: "" };
   };

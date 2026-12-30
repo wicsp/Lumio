@@ -8,7 +8,7 @@ import { AgentInfo, AgentTokenIssued, JobAccess, type JobSpec, Actor, Proposal, 
 import { HubError } from "./errors.ts";
 import { ExecutionRuntimes, RuntimeUpdates } from "@lumio/execution";
 import { workSystemActor, SqliteRuntimeRegistry, SqliteExecutionStore, SqliteRuntimeUpdates, SqliteJobActivity, SqliteAIStore } from "@lumio/storage";
-import { version } from "./version.ts";
+import { runtimeVersion } from "./version.ts";
 
 export interface Identity { actor: Actor; label: string; job?: string }
 export class HubStore {
@@ -25,7 +25,7 @@ export class HubStore {
   readingAccount?: (id: string) => string | undefined;
   requiresHelperAccess?: (job: string) => boolean;
   projectConcurrency: (project: string) => number = () => 1;
-  runtimeVersion = version;
+  runtimeVersion = runtimeVersion;
   private readonly runtimeRegistry: ExecutionRuntimes;
   private constructor(public readonly db: Database) {
     this.runtimeRegistry = new ExecutionRuntimes(new SqliteRuntimeRegistry(db));

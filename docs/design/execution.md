@@ -52,7 +52,7 @@
 
 ## Runtime 版本与自动更新（ADR 0063，U1-0）
 
-- **期望版本对账**：Hub 为每台 Runtime 声明期望版本，默认等于 Hub 自己的版本（策略 `follow`；`manual` 时只显示落后）。期望版本只通过同步回复发给声明了 `self_update` 的 Runtime，由 Runtime 自己收敛；更新不是 Task 或 Job，Job 协议仍为 2。
+- **期望版本对账**：`follow` 跟随统一版本，单升 Hub 保留 Runtime 目标（ADR 0154）。`manual` 只显示落后。Hub 只在同步回复中向声明 `self_update` 的设备发目标，由设备自行收敛。更新不建 Task 或 Job，Job 协议仍为 2。
 - Runtime 登记版本、平台、安装方式与 `self_update`，在心跳中报告更新状态（`current / downloading / staged / waiting_idle / draining / restarting / failed / blocked`）。
 - **安装方式**：`hub-shared`（与本机 Hub 共用 `~/.local/bin/lumio`）不替换程序，磁盘程序版本变化后空闲时重启；`managed`（`install.sh`/`upgrade` 管理且本机无 Hub）下载、验签、替换并重启；`external`（Nix、brew、容器、源码运行或 `LUMIO_RUNTIME_AUTO_UPDATE=off`）只报告落后。
 - **来源与验签**：优先从 Hub 产物库 `/v2/execution/updates/` 取清单与压缩包（只授予 runtime），正式版本可退回 GitHub；Runtime 只接受内置正式公钥或本机人工信任的构建公钥签过的清单，并核对大小与 SHA-256。Hub 只下发版本号。

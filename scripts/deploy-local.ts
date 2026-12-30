@@ -1,3 +1,5 @@
+import { assertRuntimeUnchanged, committedPaths, impact, type Server } from "./impact.ts";
+import { deployMio, exportCommit, fetchMioMain } from "./deploy-mio.ts";
 import { Database } from "bun:sqlite";
 import { buildSigningKey, managedPlatforms, publishBuildUpdates } from "./build-updates.ts";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync } from "node:fs";
@@ -181,10 +183,8 @@ function reportRuntimeUpdates(hubDb: string) {
   }
 }
 
-async function deploy(desktop: boolean) {
+async function deploy(hubOnly: boolean, commit: string) {
   if (process.platform !== "darwin" || process.getuid?.() === 0) throw new Error("Run this on macsp as the Lumio LaunchAgent owner.");
-  const repo = output(["git", "rev-parse", "--show-toplevel"], { cwd: import.meta.dir });
-  const git = (args: string[]) => output(["git", ...args], { cwd: repo });
   const home = homedir();
   const installed = join(home, ".local/bin/lumio");
   const agents = join(home, "Library/LaunchAgents");
@@ -223,13 +223,11 @@ async function deploy(desktop: boolean) {
     const originalIdentity = fileIdentity(installed);
     const previousVersion = output([installed, "--version"]);
     assertHubIdle(hubDb);
-    git(["fetch", "--no-write-fetch-head", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
-    const commit = git(["rev-parse", "refs/remotes/origin/main"]);
-
+    const oldRuntime = output([installed, "runtime", "--version"]);
+    if (hubOnly) assertRuntimeUnchanged(oldRuntime, commit);
+    const targetRuntime = hubOnly ? oldRuntime : undefined;
     build = mkdtempSync(join(tmpdir(), "lumio-7420."));
-    const archive = Bun.spawnSync(["git", "archive", commit], { cwd: repo });
-    if (!archive.success) throw new Error("Could not export main.");
-    output(["tar", "-xf", "-", "-C", build], { stdin: archive.stdout });
+    exportCommit(import.meta.dir, commit, build);
     const { packageManager } = JSON.parse(readFileSync(join(build, "package.json"), "utf8")) as { packageManager: string };
     if (packageManager !== `bun@${Bun.version}`) throw new Error(`Use ${packageManager} to deploy this commit.`);
     const versionBase = previousVersion.match(/^\d+\.\d+\.\d+/)?.[0] ?? "0.0.0";
@@ -237,22 +235,26 @@ async function deploy(desktop: boolean) {
     const candidate = join(build, "lumio");
     console.log(`Building ${version} from origin/main.`);
     output([process.execPath, "install", "--frozen-lockfile"], { cwd: build });
-    output([process.execPath, "run", "apps/cli/src/build-binary.ts", "--version", version, "--outfile", candidate], { cwd: build });
+    output([process.execPath, "run", "apps/cli/src/build-binary.ts", "--version", version, "--outfile", candidate, ...(targetRuntime ? ["--runtime-version", targetRuntime] : [])], { cwd: build });
     const verify = (path: string) => {
       output(["codesign", "--verify", "--strict", path]);
+      if (output([path, "runtime", "--version"]) !== (targetRuntime ?? version)) throw new Error("Unexpected Runtime version.");
       if (output([path, "--version"]) !== version) throw new Error("Staged version does not match origin/main.");
     };
     verify(candidate);
-    const registrations = readOnly(hubDb, db => db.query<{ registration: string }, []>("SELECT registration FROM runtimes").all().map(row => JSON.parse(row.registration)));
-    const platforms = managedPlatforms(registrations);
-    const signing = await buildSigningKey(join(home, ".config/lumio/build-signing"));
-    console.log(`Build signing public key: ${join(home, ".config/lumio/build-signing/public.pem")}`);
-    console.log(`Build signing SHA-256 fingerprint: ${signing.fingerprint}`);
-    await publishBuildUpdates({ root: join(hubState, "updates"), build, version, commit, previous: previousVersion, key: signing.privateKey, platforms,
-      compile: async (platform, outfile) => {
-        if (platform === "darwin-arm64") copyFileSync(candidate, outfile);
-        else output([process.execPath, "run", "apps/cli/src/build-binary.ts", "--target", `bun-${platform}`, "--version", version, "--outfile", outfile], { cwd: build });
-      }, run: async argv => { output(argv); } });
+    fetchMioMain(import.meta.dir, commit);
+    if (!hubOnly) {
+      const registrations = readOnly(hubDb, db => db.query<{ registration: string }, []>("SELECT registration FROM runtimes").all().map(row => JSON.parse(row.registration)));
+      const platforms = managedPlatforms(registrations);
+      const signing = await buildSigningKey(join(home, ".config/lumio/build-signing"));
+      console.log(`Build signing public key: ${join(home, ".config/lumio/build-signing/public.pem")}`);
+      console.log(`Build signing SHA-256 fingerprint: ${signing.fingerprint}`);
+      await publishBuildUpdates({ root: join(hubState, "updates"), build, version, commit, previous: oldRuntime, key: signing.privateKey, platforms,
+        compile: async (platform, outfile) => {
+          if (platform === "darwin-arm64") copyFileSync(candidate, outfile);
+          else output([process.execPath, "run", "apps/cli/src/build-binary.ts", "--target", `bun-${platform}`, "--version", version, "--outfile", outfile], { cwd: build });
+        }, run: async argv => { output(argv); } });
+    }
     assertHubIdle(hubDb);
 
     const backup = mkdtempSync(join(backups, `main-${commit.slice(0, 7)}-`));
@@ -275,54 +277,92 @@ async function deploy(desktop: boolean) {
       copyFileSync(source, target);
       chmodSync(target, 0o600);
     }
-    backupRuntime(runtimeState, join(backup, "runtime"));
+    if (!hubOnly) backupRuntime(runtimeState, join(backup, "runtime"));
     assertHubIdle(hubDb);
-    const activate = async (expected: string) => {
+    const activate = async (expected: string, runtimeVersion: string) => {
       const oldHubPid = servicePid(hubService);
       restartService(domain, "hub", hubPlist);
       await verifyWeb(expected, hubService, oldHubPid);
-      await verifyRuntime(hubDb, runtimeName, runtimeService, Date.now(), expected);
+      await verifyRuntime(hubDb, runtimeName, runtimeService, Date.now(), runtimeVersion);
     };
     await replaceBinary({ installed, candidate, previous, originalIdentity, verify,
-      activate: () => activate(version), rollback: () => activate(previousVersion) });
+      activate: () => activate(version, targetRuntime ?? version), rollback: () => activate(previousVersion, oldRuntime) });
     for (const role of ["hub", "runtime"]) {
       const path = join(dirname(installed), `lumio-${role}`);
       if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(path) === "lumio") rmSync(path);
     }
-    console.log(`Verified ${version} on ${hubUrl}; Runtime updates continue in the background.`);
+    console.log(`Verified ${version} on ${hubUrl}. Runtime target: ${targetRuntime ?? version}.`);
     reportRuntimeUpdates(hubDb);
-    if (desktop) {
-      const result = Bun.spawnSync([process.execPath, "run", "desktop:build", "--install"], { cwd: build, stdout: "inherit", stderr: "inherit" });
-      if (!result.success) throw new Error("Hub was deployed and verified. Lumio installation failed.");
-    }
   } finally {
     if (build) rmSync(build, { recursive: true, force: true });
     rmdirSync(lock);
   }
 }
 
-if (import.meta.main) {
-  const args = Bun.argv.slice(2);
-  const usage = "Usage: bun run scripts/deploy-local.ts [--mio [--expected-main=<commit>]] [--desktop] [--allow-active]";
-  const pinned = args.filter(arg => arg.startsWith("--expected-main="));
-  const expectedMain = pinned[0]?.slice("--expected-main=".length);
-  const flags = args.filter(arg => !arg.startsWith("--expected-main="));
-  if (args.length === 1 && args[0] === "--help") {
-    console.log(usage);
-  } else if (new Set(flags).size !== flags.length || flags.some(arg => !["--mio", "--desktop", "--allow-active"].includes(arg))
-    || pinned.length > 1 || (expectedMain !== undefined && !flags.includes("--mio"))) {
-    console.error(usage);
-    process.exitCode = 2;
-  } else {
-    process.umask(0o077);
-    try {
-      if (args.includes("--allow-active")) console.log("--allow-active is no longer needed: deployment always leaves Runtime running.");
-      if (args.includes("--mio")) {
-        const { deployMio } = await import("./deploy-mio.ts");
-        await deployMio(args.includes("--desktop"), expectedMain);
-      } else {
-        await deploy(args.includes("--desktop"));
-      }
-    } catch (error) { console.error(error); process.exitCode = 1; }
+const usage = "Usage: bun run scripts/deploy-local.ts [--mio] [--changed | --desktop-only | --hub-only | --desktop] [--expected-main=<commit>] [--dry-run]";
+
+export function parseDeployment(args: string[]) {
+  const allowed = ["--mio", "--desktop-only", "--hub-only", "--desktop", "--changed", "--dry-run", "--allow-active"];
+  const pinned = args.filter(a => a.startsWith("--expected-main="));
+  const expected = pinned[0]?.slice("--expected-main=".length);
+  const modes = args.filter(a => ["--changed", "--desktop-only", "--hub-only", "--desktop"].includes(a));
+  if (new Set(args).size !== args.length || modes.length > 1 || pinned.length > 1 ||
+      args.some(a => !allowed.includes(a) && !a.startsWith("--expected-main=")) ||
+      (expected !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(expected)) ||
+      (args.includes("--changed") && !expected) ||
+      (args.includes("--desktop-only") && args.includes("--mio"))) throw new Error(usage);
+  return { expected, mio: args.includes("--mio"), dryRun: args.includes("--dry-run"), mode: modes[0] };
+}
+
+export function targets(mode: string | undefined, commit: string, cwd = import.meta.dir): { server: Server; desktop: boolean } {
+  if (mode === "--changed") {
+    const base = output(["git", "rev-parse", commit + "^1"], { cwd });
+    const { server, desktop } = impact(committedPaths(base, commit, cwd));
+    return { server, desktop };
   }
+  return { server: mode === "--desktop-only" ? "none" : mode === "--hub-only" ? "hub" : "joint",
+    desktop: mode === "--desktop" || mode === "--desktop-only" };
+}
+
+async function deployDesktop(commit: string) {
+  const applications = join(homedir(), "Applications");
+  mkdirSync(applications, { recursive: true });
+  const lock = join(applications, ".lumio-install.lock");
+  mkdirSync(lock);
+  try {
+    const build = mkdtempSync(join(tmpdir(), "lumio-desktop-main."));
+    try {
+      exportCommit(import.meta.dir, commit, build);
+      const { packageManager } = JSON.parse(readFileSync(join(build, "package.json"), "utf8"));
+      if (packageManager !== `bun@${Bun.version}`) throw new Error(`Use ${packageManager} to deploy this commit.`);
+      output([process.execPath, "install", "--frozen-lockfile"], { cwd: build });
+      const result = Bun.spawnSync([process.execPath, "run", "desktop:build"], { cwd: build, stdout: "inherit", stderr: "inherit" });
+      if (!result.success) throw new Error("Lumio desktop build failed.");
+      fetchMioMain(import.meta.dir, commit);
+      const { install } = await import("./desktop.ts");
+      await install(join(build, "apps/desktop/.build/Lumio.app"));
+    } finally { rmSync(build, { recursive: true, force: true }); }
+  } finally { rmdirSync(lock); }
+}
+
+async function main(args: string[]) {
+  if (args.length === 1 && args[0] === "--help") { console.log(usage); return; }
+  const { expected, mio, dryRun, mode } = parseDeployment(args);
+  const commit = dryRun ? expected ?? output(["git", "rev-parse", "origin/main"], { cwd: import.meta.dir })
+    : fetchMioMain(import.meta.dir, expected);
+  const plan = targets(mode, commit);
+  console.log(JSON.stringify({ commit, ...plan, destination: plan.server === "none" ? null : mio ? "Mio" : "7420" }));
+  if (dryRun) return;
+  if (plan.desktop && process.platform !== "darwin") throw new Error("Building the desktop app requires macOS.");
+  if (plan.server !== "none") {
+    if (mio) await deployMio(plan.server === "hub", commit);
+    else await deploy(plan.server === "hub", commit);
+  }
+  if (plan.desktop) await deployDesktop(commit);
+}
+
+if (import.meta.main) {
+  process.umask(0o077);
+  try { await main(Bun.argv.slice(2)); }
+  catch (error) { console.error(error); process.exitCode = 1; }
 }

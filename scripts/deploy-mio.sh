@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-version=$1 digest=$2 peak_kib=$3
+version=$1 digest=$2 peak_kib=$3 retained_runtime=${4:-}
 staging=/var/lib/lumio-mio-trial-staging
 config=/etc/lumio-mio-trial
 hub=lumio-mio-trial.service
@@ -43,10 +43,20 @@ test "$flag" = --library-path
 
 old=$(readlink -f "$config/current-lumio")
 old_version=$("$loader" --library-path "$libs" "$old" --version)
+old_runtime=$("$loader" --library-path "$libs" "$old" runtime --version)
+updates=$db/updates
+if [[ -n "$retained_runtime" ]]; then
+  # Fail closed if another deployment changed either side while we were building.
+  test "$old_runtime" = "$retained_runtime"
+  test "$(jq -er .current "$updates/versions.json")" = "$old_runtime"
+  test -f "$updates/$old_runtime/manifest.json"
+  test -f "$updates/$old_runtime/manifest.sig"
+fi
 printf '%s  %s/deploy.tar.gz\n' "$digest" "$stage" | sha256sum -c
 tar -xzf "$stage/deploy.tar.gz" -C "$stage"
 rm -f -- "$stage/deploy.tar.gz"
 test "$("$loader" --library-path "$libs" "$stage/lumio" --version)" = "$version"
+test "$("$loader" --library-path "$libs" "$stage/lumio" runtime --version)" = "${retained_runtime:-$version}"
 binary=$(nix-store --add-fixed sha256 "$stage/lumio")
 test -x "$binary"
 rm -f -- "$stage/lumio"
@@ -55,20 +65,22 @@ check_idle() {
   BUN_BE_BUN=1 "$loader" --library-path "$libs" "$binary" -e '
     import { Database } from "bun:sqlite";
     using hub = new Database(process.argv[1], { readonly: true });
-    using runtime = new Database(process.argv[2], { readonly: true });
     hub.exec("PRAGMA busy_timeout=5000");
-    runtime.exec("PRAGMA busy_timeout=5000");
-    const busy = hub.query("SELECT 1 FROM assistant_turns WHERE status = '\''running'\'' LIMIT 1").get()
-      || runtime.query("SELECT 1 FROM queue WHERE state = '\''running'\'' LIMIT 1").get();
+    let busy = hub.query("SELECT 1 FROM assistant_turns WHERE status = '\''running'\'' LIMIT 1").get();
+    if (!busy && !process.argv[3]) {
+      using runtime = new Database(process.argv[2], { readonly: true });
+      runtime.exec("PRAGMA busy_timeout=5000");
+      busy = runtime.query("SELECT 1 FROM queue WHERE state = '\''running'\'' LIMIT 1").get();
+    }
     if (busy) process.exitCode = 75;
-  ' "$db/hub.sqlite" "$runtime_state/runtime.sqlite"
+  ' "$db/hub.sqlite" "$runtime_state/runtime.sqlite" "$retained_runtime"
 }
 
 # Only the explicit busy signal is retryable. Require two consecutive
 # idle samples so the last NDJSON frame has time to reach the proxy.
 wait_idle() {
-  local idle=0 status attempt
-  for attempt in {1..61}; do
+  local idle=0 status
+  for _ in {1..61}; do
     if check_idle; then
       idle=$((idle + 1))
       if (( idle >= 2 )); then return 0; fi
@@ -105,13 +117,17 @@ verify_runtime() {
 }
 
 restart_and_verify() {
-  local expected=$1 started
+  local expected=$1 runtime_version=$2 started
   started=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
   # Keep the existing HTTPS connections alive while the old Hub drains.
   systemctl start "$proxy" || return
-  systemctl restart "$hub" "$runtime" || return
-  for attempt in {1..30}; do
-    if verify_web "$base" "$expected" && verify_web "$public_url" "$expected" && verify_runtime "$started" "$expected"; then
+  if [[ -n "$retained_runtime" ]]; then
+    systemctl restart "$hub" || return
+  else
+    systemctl restart "$hub" "$runtime" || return
+  fi
+  for _ in {1..30}; do
+    if verify_web "$base" "$expected" && verify_web "$public_url" "$expected" && verify_runtime "$started" "$runtime_version"; then
       return
     fi
     sleep 1
@@ -125,7 +141,7 @@ switch_link() {
   mv -Tf "$link.new" "$link"
 }
 
-if [ "$old_version" = "$version" ]; then
+if [[ "$old_version" = "$version" && "$old_runtime" = "${retained_runtime:-$version}" ]]; then
   verify_web "$public_url" "$version"
   echo "Mio is already serving $version."
   exit
@@ -135,50 +151,57 @@ wait_idle
 LUMIO_STATE_DIR="$db" "$loader" --library-path "$libs" "$old" hub backup business "$stage/business" >/dev/null
 "$loader" --library-path "$libs" "$old" hub backup verify "$stage/business" >/dev/null
 
-updates=$db/updates
-mkdir -p "$updates"
-chown --reference="$db" "$updates"
-if [ -e "$updates/versions.json" ]; then
-  cp -p "$updates/versions.json" "$stage/previous-updates.json"
-fi
-if [ ! -d "$updates/$version" ]; then
-  incoming=$(mktemp -d "$updates/.mio-deploy.XXXXXXXX")
-  cp -a "$stage/updates/$version/." "$incoming"
-  chown -R --reference="$db" "$incoming"
-  mv -T "$incoming" "$updates/$version"
+if [[ -z "$retained_runtime" ]]; then
+  mkdir -p "$updates"
+  chown --reference="$db" "$updates"
+  if [ -e "$updates/versions.json" ]; then
+    cp -p "$updates/versions.json" "$stage/previous-updates.json"
+  fi
+  if [ ! -d "$updates/$version" ]; then
+    incoming=$(mktemp -d "$updates/.mio-deploy.XXXXXXXX")
+    cp -a "$stage/updates/$version/." "$incoming"
+    chown -R --reference="$db" "$incoming"
+    mv -T "$incoming" "$updates/$version"
+  fi
 fi
 check_space "$reserve"
 wait_idle
-jq -n --arg current "$version" --arg previous "$old_version" '{current:$current,previous:$previous}' > "$updates/.versions.new"
-chown --reference="$db" "$updates/.versions.new"
-mv -Tf "$updates/.versions.new" "$updates/versions.json"
+if [[ -z "$retained_runtime" ]]; then
+  jq -n --arg current "$version" --arg previous "$old_runtime" '{current:$current,previous:$previous}' > "$updates/.versions.new"
+  chown --reference="$db" "$updates/.versions.new"
+  mv -Tf "$updates/.versions.new" "$updates/versions.json"
+fi
 
 switch_link "$old" /nix/var/nix/gcroots/lumio-mio-previous
 switch_link "$binary" /nix/var/nix/gcroots/lumio-mio-current
 switch_link "$old" "$config/previous-lumio"
 switch_link "$binary" "$config/current-lumio"
-if ! restart_and_verify "$version"; then
+if ! restart_and_verify "$version" "${retained_runtime:-$version}"; then
   switch_link "$old" "$config/current-lumio"
   switch_link "$old" /nix/var/nix/gcroots/lumio-mio-current
-  if [ -f "$stage/previous-updates.json" ]; then
-    cp -p "$stage/previous-updates.json" "$updates/.versions.new"
-    mv -Tf "$updates/.versions.new" "$updates/versions.json"
-  else
-    rm -f "$updates/versions.json"
+  if [[ -z "$retained_runtime" ]]; then
+    if [ -f "$stage/previous-updates.json" ]; then
+      cp -p "$stage/previous-updates.json" "$updates/.versions.new"
+      mv -Tf "$updates/.versions.new" "$updates/versions.json"
+    else
+      rm -f "$updates/versions.json"
+    fi
   fi
-  if restart_and_verify "$old_version"; then
+  if restart_and_verify "$old_version" "$old_runtime"; then
     echo "Mio activation failed. Verified rollback to $old_version." >&2
   else
     echo "Mio activation and rollback checks failed. See $stage." >&2
   fi
   exit 1
 fi
-for folder in "$updates"/*; do
-  name=$(basename "$folder")
-  if [[ -d "$folder" && "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ && "$name" != "$version" && "$name" != "$old_version" ]]; then
-    rm -rf -- "$folder"
-  fi
-done
+if [[ -z "$retained_runtime" ]]; then
+  for folder in "$updates"/*; do
+    name=$(basename "$folder")
+    if [[ -d "$folder" && "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ && "$name" != "$version" && "$name" != "$old_runtime" ]]; then
+      rm -rf -- "$folder"
+    fi
+  done
+fi
 # Rotate only complete deployment snapshots. Caller holds deployment.lock.
 rotate_business_backups() (
   set -euo pipefail

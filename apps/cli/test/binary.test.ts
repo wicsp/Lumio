@@ -58,14 +58,16 @@ test("compiled program serves embedded Web/PWA from an empty directory through b
   expect(await readdir(root)).not.toContain("src");
 }, 50_000);
 
+async function manage(args: string[]) {
+  const env = { LUMIO_LANG: "zh", HOME: root, PATH: "", LUMIO_STATE_DIR: join(root, "state") };
+  const child = Bun.spawn([binary, "hub", ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+  const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  if (code) throw new Error(error);
+  return output.trim();
+}
+
 test("compiled runtime uses the same program for its worker and delivers a synthetic command result", async () => {
   const { createClient } = await import("@lumio/api-client");
-  const env = { LUMIO_LANG: "zh", HOME: root, PATH: "", LUMIO_STATE_DIR: join(root, "state") };
-  async function manage(args: string[]) {
-    const child = Bun.spawn([binary, "hub", ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    if (code) throw new Error(error); return output.trim();
-  }
   await manage(["actor", "create", "binary-owner", "--role", "human"]);
   await manage(["actor", "create", "binary-runtime", "--role", "runtime"]);
   const token = await manage(["token", "create", "binary-owner", "--actor", "binary-owner"]);
@@ -118,3 +120,42 @@ test("compiled runtime upgrade uses the terminal flow and skips current releases
     expect(code).toBe(1); expect(out).toContain("\x1b[31m✗\x1b[0m"); expect(out).toMatch(/\d+ 项通过，\d+ 项提醒，\d+ 项失败/);
   } finally { await server.stop(true); }
 });
+
+test("a Hub-only daily build keeps the installed Runtime version, including on a cold start", async () => {
+  const path = join(root, "scoped");
+  const version = "0.2.2-dev.mio.1234567", runtimeVersion = "0.2.2-dev.mio.9876543";
+  await expect(buildBinary({ outfile: path, version: "1.0.0", runtimeVersion })).rejects.toThrow("daily");
+  await buildBinary({ outfile: path, version, runtimeVersion });
+  for (const role of ["hub", "runtime"]) {
+    const result = Bun.spawnSync([path, role, "--version"], { cwd: root, env: { HOME: root, PATH: "" } });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim()).toBe(role === "hub" ? version : runtimeVersion);
+  }
+  await manage(["actor", "create", "scope-owner", "--role", "human"]);
+  await manage(["actor", "create", "scope-runtime", "--role", "runtime"]);
+  const token = await manage(["token", "create", "scope-owner", "--actor", "scope-owner"]);
+  const runtimeToken = await manage(["token", "create", "scope-runtime", "--actor", "scope-runtime"]);
+  const { createClient } = await import("@lumio/api-client");
+  const { child: hub, url } = await start("scoped", ["hub", "serve"]);
+  const runtime = Bun.spawn([path, "runtime", "serve"], { cwd: root, env: { HOME: root, PATH: "", LUMIO_HUB_URL: url,
+    LUMIO_TOKEN: runtimeToken, LUMIO_RUNTIME_NAME: "scope-runtime", LUMIO_RUNTIME_STATE_DIR: join(root, "scope-runtime"),
+    LUMIO_RUNTIME_POLL_SECONDS: "0.05" }, stdout: "ignore", stderr: "pipe" });
+  try {
+    expect(await (await fetch(url + "/health")).json()).toMatchObject({ ok: true, version });
+    const client = createClient({ url, token });
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const device = (await client.runtimes()).find(item => item.registration.name === "scope-runtime");
+      if (device) {
+        expect(device.registration.version).toBe(runtimeVersion);
+        expect(device.update?.desired).toBe(runtimeVersion);
+        break;
+      }
+      if (Date.now() > deadline) throw new Error("Runtime did not register");
+      await Bun.sleep(50);
+    }
+  } finally {
+    runtime.kill("SIGTERM"); await runtime.exited;
+    hub.kill("SIGTERM"); await hub.exited;
+  }
+}, 120_000);

@@ -1,3 +1,4 @@
+import { assertRuntimeUnchanged } from "./impact.ts";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,22 +65,23 @@ export function mioPeakKiB(upload: number, binary: number, updates: number) {
 }
 
 // Pass trusted script text as one shell argument, leaving stdin for the bundle.
-export function mioActivation(version: string, digest: string, peakKiB: number) {
+export function mioActivation(version: string, digest: string, peakKiB: number, retainedRuntime?: string) {
   const script = readFileSync(join(import.meta.dir, "deploy-mio.sh"), "utf8");
-  return ["bash", "-c", script, "deploy-mio", version, digest, String(peakKiB)]
+  return ["bash", "-c", script, "deploy-mio", version, digest, String(peakKiB), retainedRuntime ?? ""]
     .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(" ");
 }
 
-export async function deployMio(desktop: boolean, expectedMain?: string) {
-  if (desktop && process.platform !== "darwin") throw new Error("Building the desktop app requires macOS.");
-  const approved = expectedMain === undefined ? undefined : fetchMioMain(import.meta.dir, expectedMain);
+export async function deployMio(hubOnly: boolean, expectedMain?: string) {
+  const commit = fetchMioMain(import.meta.dir, expectedMain);
   const ssh = mioSsh(process.env.LUMIO_MIO_SSH_HOSTNAME);
   const onlineVersion = run([...ssh, "curl -fsS --max-time 5 http://127.0.0.1:17420/health"]).trim();
   const base = /^\d+\.\d+\.\d+/.exec(JSON.parse(onlineVersion).version)?.[0];
   if (!base) throw new Error("Mio did not report a valid installed version.");
-  const platforms = mioUpdatePlatforms(JSON.parse(run([...ssh, readManagedRegistrations])));
+  const retained: string | undefined = hubOnly
+    ? run([...ssh, "jq -er .current /var/lib/lumio-mio-trial/db/updates/versions.json"])
+    : undefined;
 
-  const commit = approved ?? fetchMioMain(import.meta.dir);
+  if (retained !== undefined) assertRuntimeUnchanged(retained, commit);
   const version = `${base}-dev.mio.${commit.slice(0, 7)}`;
   const work = mkdtempSync(join(tmpdir(), "lumio-mio-deploy."));
   const build = join(work, "source");
@@ -92,33 +94,33 @@ export async function deployMio(desktop: boolean, expectedMain?: string) {
     run([process.execPath, "install", "--frozen-lockfile"], { cwd: build });
     const candidate = join(work, "lumio");
     const compile = (platform: string, outfile: string) =>
-      run([process.execPath, "run", "apps/cli/src/build-binary.ts", "--target", `bun-${platform}`, "--version", version, "--outfile", outfile], { cwd: build });
+      run([process.execPath, "run", "apps/cli/src/build-binary.ts", "--target", `bun-${platform}`, "--version", version, "--outfile", outfile, ...(retained ? ["--runtime-version", retained] : [])], { cwd: build });
     compile("linux-x64", candidate);
-    if (approved) fetchMioMain(import.meta.dir, approved);
-    const signing = await buildSigningKey(join(homedir(), ".config/lumio/build-signing"));
-    console.log(`Runtime build signing fingerprint: ${signing.fingerprint}`);
-    await publishBuildUpdates({
-      root: join(work, "updates"), build, version, commit, key: signing.privateKey, platforms,
-      compile: async (platform, outfile) => {
-        if (platform === "linux-x64") copyFileSync(candidate, outfile);
-        else compile(platform, outfile);
-      },
-      run: async (argv) => { run(argv); },
-    });
+    fetchMioMain(import.meta.dir, commit);
+    if (!hubOnly) {
+      const platforms = mioUpdatePlatforms(JSON.parse(run([...ssh, readManagedRegistrations])));
+      const signing = await buildSigningKey(join(homedir(), ".config/lumio/build-signing"));
+      console.log(`Runtime build signing fingerprint: ${signing.fingerprint}`);
+      await publishBuildUpdates({
+        root: join(work, "updates"), build, version, commit, key: signing.privateKey, platforms,
+        compile: async (platform, outfile) => {
+          if (platform === "linux-x64") copyFileSync(candidate, outfile);
+          else compile(platform, outfile);
+        },
+        run: async (argv) => { run(argv); },
+      });
+    }
 
     const bundle = join(work, "deploy.tar.gz");
-    run(["tar", "-czf", bundle, "-C", work, "lumio", "updates"]);
+    run(["tar", "-czf", bundle, "-C", work, "lumio", ...(hubOnly ? [] : ["updates"])]);
     const digest = run(["shasum", "-a", "256", bundle]).split(/\s+/, 1)[0]!;
     const kib = (path: string) => 4 * Math.max(1, Math.ceil(statSync(path).size / 4096));
     const updates = join(work, "updates");
-    const updateKiB = readdirSync(updates, { recursive: true })
+    const updateKiB = hubOnly ? 0 : readdirSync(updates, { recursive: true })
       .reduce((total, path) => total + kib(join(updates, path.toString())), kib(updates));
     const peakKiB = mioPeakKiB(kib(bundle), kib(candidate), updateKiB);
-    console.log(run([...ssh, mioActivation(version, digest, peakKiB)], { stdin: Bun.file(bundle) }));
-    if (desktop) {
-      const result = Bun.spawnSync([process.execPath, "run", "desktop:build", "--install"], { cwd: build, stdout: "inherit", stderr: "inherit" });
-      if (!result.success) throw new Error("Mio was deployed and verified. Lumio installation failed.");
-    }
+    fetchMioMain(import.meta.dir, commit);
+    console.log(run([...ssh, mioActivation(version, digest, peakKiB, retained)], { stdin: Bun.file(bundle) }));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

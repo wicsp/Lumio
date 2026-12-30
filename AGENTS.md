@@ -25,19 +25,15 @@
 5. **不引入新依赖**，除非在 PR 描述里写明理由和替代方案。
 6. **不碰 vault 数据**：测试一律用 `fixtures/` 里的合成数据，不读写真实 vault。
 7. **不在代码/配置里写真实密钥**，只用占位符（如 `${secret:openai}`），由运行时注入。
-8. **提交前必须通过 `bun run check`**。功能分支从最新的 `origin/main` 开，按功能提 PR。
-   合入 `main` 的关卡：本地 `bun run check` 通过；Lumio 交接计划或人安排了 review 时，还要 review 通过（review 者不是作者）。
-   CI 不挡合并：合并后在 `main` 上运行，失败时由合并者修复或撤回（revert）该 PR（PR #188）。
-   人类验收在合并后的 `main` 上进行；正式发布从 `main` 上已验收的提交打 `v*` 标签。本机部署方法见 [主线开发与本机部署](docs/local-deployment.md)。
-9. **按交代做；没交代后续时走默认流程。**（ADR 0049）由谁 review、何时合并与部署，以 Lumio 交接计划或人的安排为准。
-   - 任务说明或 Lumio 阶段说明交代了什么就做什么。
-   - 人直接交代改动、没有交代后续时，默认：推 PR → 立即合并 → 从 `main` 部署日常实例 → 汇报 → 留意 `main` 上这次合并的 CI。
-     日常 Hub 迁到 Mio 的环境从开发机用 `bun run scripts/deploy-local.ts --mio`。仍使用 Mac 7420 的环境在 macsp 上运行同一脚本。缺少部署访问权限时汇报待部署。**不自行找其他 agent review。**
-   - **Claude Code、Codex 和其他 agent 部署、重部署或回退日常实例 7420，一律使用仓库的 `bun run scripts/deploy-local.ts`。** 回退代码时先把修复或 revert 合入 `main`，再运行同一脚本。
-     不得用单个 app 的构建产物替换安装，也不得把任何构建直接输出或复制到 `~/.local/bin/lumio`、`lumio-hub` 或 `lumio-runtime`。脚本负责完整构建、备份、原子替换、Hub 重启和验收；只要求 Hub 空闲，Runtime 通过 `self_update` 自行等空闲更新，脚本不重启 Runtime（U1-5）。
-   - `main` 上的 CI 失败时：能很快修好就直接修；修不好就 revert 该 PR、重新部署，并在汇报里说明。会话结束前 CI 还没出结果时，在汇报里说明。
-   - 以下情况停下交回人，不合并：改动含数据迁移（撤回代码救不回已迁移的数据）、交代了先别合并。
-   - 缺权限时按需申请，说明要什么、为什么，等人批准（申请方式见 Lumio skill 与每一轮的说明）；不绕过执行环境的限制。
+8. **按改动范围检查**（ADR 0154）。从最新的 `origin/main` 开功能分支。提交前在独立工作树运行 `bun run check:changed`，按需用 `--plan` 检查范围。新增功能仍需相应测试。
+   - 资源只做相应检查。桌面改动只测桌面，Hub 和 Web 改动测受影响端。契约、共享依赖、未知构建输入等由脚本升级到 `bun run check`。多处改动取并集，不能确定时扩大检查。文档改动检查差异和链接。
+   - 本地相应检查和已安排的独立 review 通过后即可合并。GitHub Actions 在后台跑完整 CI，不轮询、不等 CI 才合并、部署或汇报。正式发布仍从主线已验收提交打 `v*` 标签并通过发布检查。
+9. **按交代做，没交代后续时走默认流程**（ADR 0049、0154）。由谁 review、何时合并与部署，以交接计划或人的安排为准。**不自行找其他 agent review。**
+   - 默认推 PR、立即合并，从合并后的主线按范围部署，验收本次目标后直接汇报。带上 PR 或后台 CI 链接。已知失败由合并者及时修复，修不好就 revert 该 PR，再按相同范围部署并说明。
+   - 日常部署、重部署和回退统一用 `bun run scripts/deploy-local.ts`。Mio 环境默认加 `--mio --changed --expected-main=<本次合并的完整提交 ID>`，本机 7420 省略 `--mio`。脚本按合并提交相对第一父提交的变化选目标。主线已移动时先核对新增提交，不能直接把新 SHA 当作原 PR 的范围。详见[部署说明](docs/local-deployment.md)。
+   - 仅桌面用 `--desktop-only`，不接触 Hub 和 Runtime。仅 Hub 或 Web 用 `--mio --hub-only`，保留已有 Runtime 版本。涉及 Runtime 或共享版本时才联合发布。不把旧的 `--mio --desktop` 当成单独安装桌面的命令。只有文档或测试变化时不发布。
+   - 不直接输出或复制程序到 `~/.local/bin/lumio`、`lumio-hub` 或 `lumio-runtime`，不手工覆盖已安装的应用包。保留脚本的主线核对、签名、备份、原子替换与回滚。回退先把修复或 revert 合入主线。
+   - 不可逆数据迁移、交代了先别合并时，停下交回人。缺权限时说明需要什么和原因，按 Lumio skill 与本轮说明申请，不绕过环境限制。
 10. **同一个工作树同一时间只允许一个会话写入；独立 worktree 和独立分支允许并行开发与测试。**（V0-0）
    - 开始前检查工作树、分支、`git status` 与已有 worktree；用 `git fetch` 更新远端引用，从明确的已提交版本开始。
      只检查并要求自己要使用的工作树干净，不要求其他 worktree 干净。主工作树有人工作时，使用独立 worktree。

@@ -1,6 +1,37 @@
 # 主线开发与本机部署
 
-从最新的 `origin/main` 建立功能分支。每个 PR 在本地 `bun run check` 通过（以及安排了的 review 通过）后合入 `main`，CI 在合并后于 `main` 上运行，失败时修复或 revert 对应 PR（PR #188）；由谁 review、何时合并由 Lumio 交接计划或人类安排，没有安排时按 `AGENTS.md` 第 9 条的默认流程（ADR 0049）。日常实例从 `main` 的已提交版本构建。PR 合并后部署，由人类在日常实例上验收；发现问题时继续修复或 revert 对应 PR。含数据迁移的 PR 合并和部署前先停下交回人确认。隔离测试使用临时目录、临时端口和合成数据。
+从最新的 `origin/main` 建立功能分支。按 AGENTS.md 第 8、9 条完成本地检查和已安排的独立 review 后合并。GitHub Actions 在后台完整检查 PR 和主线。默认合并后直接部署并验收，无需等待、轮询 CI。若发现失败，合并者修复或撤回对应 PR。含不可逆数据迁移时先交回人确认。测试只用合成数据与独立目录、端口。
+
+## 日常默认入口（ADR 0154）
+
+在功能分支执行 `bun run check:changed --plan` 预览，执行 `bun run check:changed` 检查。范围包括从分叉点到当前工作树的变化和未跟踪文件，改名同时考虑原路径。通过后合并，使用本次合并的完整提交 ID，例如在新建的干净主线工作树里核对 `git rev-parse HEAD` 与 PR 合并结果一致后运行以下命令。只需预览时加 `--dry-run`，不连服务器、不安装。
+
+```sh
+bun run scripts/deploy-local.ts --mio --changed --expected-main="$(git rev-parse HEAD)"
+```
+
+部署取该提交与第一父提交的差异，适用于 merge commit 或单次 squash。只使用本次合并的 SHA，不能把它替换成其他人的新提交。主线移动、快进多个提交、补发多个 PR 时，核实累计变更后用显式目标并固定新的主线 SHA。不确定时扩大检查与发布范围。
+
+| 改动 | 本地检查 | 日常部署 |
+|---|---|---|
+| 文档、规则、测试 | 差异或对应测试 | 无 |
+| 桌面图标打包、Info.plist | 原生图标往返验证与安装测试 | 只签名安装 Lumio |
+| 桌面客户端 | Swift、请求样例与安装测试 | 只安装 Lumio |
+| Web 样式和文案 | 页面及翻译用例 | 只部署包含 Web 的 Hub |
+| Hub 或 Web 代码 | 对应类型检查与测试 | 只部署 Hub |
+| Runtime | 类型、依赖和 Runtime 测试 | 联合发布 Hub 和 Runtime |
+| 契约、共享构建、未知输入 | 全仓检查 | 联合发布，契约和桌面改动同时覆盖桌面 |
+| 扩展、移动端 | 对应端测试，另按设备说明验证 | 不自动推送到个人设备 |
+
+多类变更取并集。网页和桌面共用的 `apps/web/src/icons.ts` 会同时触发 Web 与桌面，单改桌面图标打包不会触发服务器。修改 Swift 中的文案仍需编译验证。已知额外依赖应补充测试。带 `--mio` 时若计划只有桌面，脚本不会访问 Mio。早期仍在 macsp 托管 Hub 的环境省略 `--mio`。
+
+## 指定发布目标
+
+- `--desktop-only` 从主线导出、构建并签名，核对主线未移动后在安装锁内替换 `~/Applications/Lumio.app`，启动失败恢复旧包。无需本机 Hub 或 SSH。
+- `--mio --hub-only` 只构建服务器程序。脚本核对已发布的 Runtime 提交至目标主线的全部改动，不能确认兼容时停止。若有遗漏的 Runtime 改动，先完成全量检查，再联合发布。Hub 保留业务快照、可用空间检查、空闲检查与回滚。Mio 不要求 Runtime 队列空闲，不重启 Runtime，不替换更新索引和签名包。验收检查新 Hub 与原 Runtime 的新心跳。
+- `--mio` 单独使用保留原有 Hub 与 Runtime 联合发布语义。加 `--desktop` 才额外安装桌面。联合发布后只保留最近两个 Runtime 目标对应的包。以下原有部署细节适用于联合发布。
+
+所有模式均可使用 `--expected-main=<完整 SHA>`，自动选择目标时必填。Hub 与 CLI 版本可用 `lumio --version` 查看，独立的执行器版本用 `lumio runtime --version` 查看。正式发布仍统一版本。
 
 ## macsp 的本机 7420 部署
 

@@ -199,8 +199,8 @@ export async function install(app: string, applications = join(homedir(), "Appli
 
 async function main() {
   const [action, option, ...rest] = Bun.argv.slice(2);
-  if (rest.length || !["check", "build", "create-identity"].includes(action ?? "") || (option && (action !== "build" || option !== "--install"))) {
-    throw new Error("Usage: bun run scripts/desktop.ts check | build [--install] | create-identity");
+  if (rest.length || !["check", "check-assets", "build", "create-identity"].includes(action ?? "") || (option && (action !== "build" || option !== "--install"))) {
+    throw new Error("Usage: bun run scripts/desktop.ts check | check-assets | build [--install] | create-identity");
   }
   if (process.platform !== "darwin") {
     if (action === "check") { console.log("Desktop checks run on macOS."); return; }
@@ -208,13 +208,14 @@ async function main() {
   }
   const work = mkdtempSync(join(tmpdir(), "lumio-desktop-"));
   try {
-    if (action === "check") {
+    if (action === "check" || action === "check-assets") {
       const icon = assembleIcon(work, join(work, "Contents"));
       const decoded = join(work, "decoded.iconset");
       command(["iconutil", "-c", "iconset", icon, "-o", decoded]);
       for (const file of ["icon_16x16.png", "icon_512x512@2x.png"]) {
         if (!existsSync(join(decoded, file))) throw new Error(`Missing desktop icon size: ${file}`);
       }
+      if (action === "check-assets") return;
       swift("build", join(work, "swift"));
       swift("test", join(work, "swift"));
     } else if (action === "create-identity") {

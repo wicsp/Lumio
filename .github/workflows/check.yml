@@ -1,5 +1,5 @@
 name: Check
-# PR 与 main 都跑完整检查。默认流程先合并后在 main 上跑 CI，失败时修复或撤回（PR #188）。
+# PR 与 main 在后台跑完整检查，不阻塞日常合并、部署或汇报（ADR 0154）。
 on:
   pull_request:
     branches: [main]
@@ -17,7 +17,7 @@ jobs:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun run check
-      - run: shellcheck install.sh
+      - run: shellcheck install.sh scripts/deploy-mio.sh
   desktop:
     runs-on: macos-latest
     steps:

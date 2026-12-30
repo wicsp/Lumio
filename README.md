@@ -64,6 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/wicsp/Lumio/main/install.sh | sh -s
 
 ```sh
 bun install
+bun run check:changed  # 日常提交前按影响范围检查，加 --plan 可预览
 bun run check          # 类型检查 + 依赖边界检查 + 测试
 bun run schema:export  # 把契约导出为 JSON Schema（packages/schema/json/）
 ```
