@@ -12,7 +12,7 @@ async function desktopSettings() {
   const id = h("input", { readonly: true, value: chrome.runtime.id, id: "desktop-extension-id" });
   const section = h("section", {}, h("h2", {}, t("Desktop capture")),
     h("label", { for: id.id }, t("Extension ID")), id,
-    h("p", { class: "hint" }, t("Copy this ID into Lumio Capture, then paste the local pairing code here.")));
+    h("p", { class: "hint" }, t("Copy this ID into Lumio, then paste the local pairing code here.")));
   if (!desktop) {
     const secret = h("input", { type: "password", autocomplete: "off", required: true, id: "desktop-secret" });
     const form = h("form", {}, h("label", { for: secret.id }, t("Desktop pairing code")), secret,
