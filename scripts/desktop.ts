@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, r
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { iconPng } from "../apps/web/src/icons.ts";
 
 const root = fileURLToPath(new URL("../apps/desktop/", import.meta.url));
 const appName = "Lumio.app";
@@ -65,12 +66,27 @@ function swift(action: "build" | "test", scratch: string, extra: string[] = [], 
   return command(["swift", action, "--package-path", root, "--scratch-path", scratch, ...extra], { quiet });
 }
 
+function assembleIcon(work: string, contents: string) {
+  const source = join(work, "Lumio.png"), iconset = join(work, "Lumio.iconset");
+  const resources = join(contents, "Resources");
+  mkdirSync(resources, { recursive: true });
+  mkdirSync(iconset);
+  writeFileSync(source, iconPng(824));
+  command(["swift", join(import.meta.dir, "desktop-icon.swift"), source, iconset]);
+  const name = command(["plutil", "-extract", "CFBundleIconFile", "raw", "-o", "-", join(root, "Info.plist")], { quiet: true });
+  if (name !== "Lumio.icns") throw new Error("Expected Lumio.icns in Info.plist.");
+  const path = join(resources, name);
+  command(["iconutil", "-c", "icns", iconset, "-o", path]);
+  return path;
+}
+
 function assemble(work: string, signing: string): string {
   const release = ["-c", "release"];
   swift("build", join(work, "swift"), release);
   const binaryDir = swift("build", join(work, "swift"), [...release, "--show-bin-path"], true);
   const app = join(work, appName), contents = join(app, "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
+  assembleIcon(work, contents);
   command(["cp", join(root, "Info.plist"), join(contents, "Info.plist")]);
   command(["cp", join(binaryDir, "LumioCapture"), join(contents, "MacOS", "Lumio")]);
   const helper = join(contents, "MacOS", "lumio-register-github");
@@ -193,6 +209,12 @@ async function main() {
   const work = mkdtempSync(join(tmpdir(), "lumio-desktop-"));
   try {
     if (action === "check") {
+      const icon = assembleIcon(work, join(work, "Contents"));
+      const decoded = join(work, "decoded.iconset");
+      command(["iconutil", "-c", "iconset", icon, "-o", decoded]);
+      for (const file of ["icon_16x16.png", "icon_512x512@2x.png"]) {
+        if (!existsSync(join(decoded, file))) throw new Error(`Missing desktop icon size: ${file}`);
+      }
       swift("build", join(work, "swift"));
       swift("test", join(work, "swift"));
     } else if (action === "create-identity") {
