@@ -1,5 +1,6 @@
 # 任务说明
 
+- [独立 Lumio 技术选型与目标架构](independent-lumio.md) · [阶段 A 六项实验](independent-lumio-a.md)（候选方案）
 - [扁平上下文与 iPhone Runtime 架构 v2](flat-context-v2.md)（设计提案，阶段 A 对照实验）
 
 [持续跟进研究的个人助手](continuous-assistant.md) · [阶段 A 对照实验](continuous-assistant-a.md) · 设计讨论稿与合成回放协议。

@@ -1,0 +1,98 @@
+{
+  "adaptedLinks" : [
+    "fixture:间隔练习",
+    "lumio:pap_01J00000000000000000000000",
+    "https:\/\/example.org\/"
+  ],
+  "checks" : {
+    "body scroll stays on desk" : true,
+    "chat first follows" : true,
+    "equation remains literal" : true,
+    "fresh view restores both desks and chat" : true,
+    "global reading unaffected by switch" : true,
+    "horizontal preserves reading Y" : true,
+    "horizontal via hit test" : true,
+    "long stream follows" : true,
+    "manual hold" : true,
+    "native Chinese" : true,
+    "native Markdown targets" : true,
+    "PDF Chinese and page count" : true,
+    "PDF continuous" : true,
+    "PDF go to page two and back" : true,
+    "PDF page retained switching desks" : true,
+    "rail switches to another desk" : true,
+    "rail via hit test" : true,
+    "return restores x and y" : true,
+    "return to bottom resumes" : true,
+    "small wheel ignored" : true,
+    "stress still follows" : true,
+    "SwiftMath attachments" : true,
+    "TextKit 2 marked composition API" : true,
+    "UTF-8 exact save and rendered update" : true,
+    "wheel reaches paper via hit test" : true,
+    "wiki focuses local page" : true,
+    "wiki literal before adaptation" : true,
+    "wiki resolved with adapter" : true
+  },
+  "deskHandler" : {
+    "ms_max" : 5.8637499999999996,
+    "ms_p50" : 0.385625,
+    "ms_p95" : 1.12975,
+    "n" : 80
+  },
+  "horizontalHandler" : {
+    "ms_max" : 0.040834000000000002,
+    "ms_p50" : 0.0092090000000000002,
+    "ms_p95" : 0.012167000000000001,
+    "n" : 240
+  },
+  "initial" : {
+    "chatHeight" : 327,
+    "chatOffset" : 327,
+    "dx" : -40,
+    "dy" : -40,
+    "paperHeight" : 140
+  },
+  "longChatUTF16" : 8310,
+  "longStreamLayout" : {
+    "ms_max" : 0.58779199999999998,
+    "ms_p50" : 0.10079200000000001,
+    "ms_p95" : 0.16450000000000001,
+    "n" : 150
+  },
+  "markdownRender" : {
+    "ms_max" : 1.580125,
+    "ms_p50" : 0.47558299999999998,
+    "ms_p95" : 0.66412499999999997,
+    "n" : 100
+  },
+  "offscreenCapture" : {
+    "ms_max" : 72.499458000000004,
+    "ms_p50" : 48.034374999999997,
+    "ms_p95" : 61.754874999999998,
+    "n" : 20
+  },
+  "pdfPages" : [
+    0,
+    1,
+    0
+  ],
+  "positions" : {
+    "end" : 821,
+    "held" : 359,
+    "x0" : 220,
+    "x1" : 52,
+    "y0" : 118,
+    "y1" : 64
+  },
+  "rawLinks" : [
+    "lumio:pap_01J00000000000000000000000",
+    "https:\/\/example.org\/"
+  ],
+  "streamLayout" : {
+    "ms_max" : 0.408584,
+    "ms_p50" : 0.095625000000000002,
+    "ms_p95" : 0.19362499999999999,
+    "n" : 200
+  }
+}

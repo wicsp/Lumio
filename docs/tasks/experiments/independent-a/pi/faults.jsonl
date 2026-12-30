@@ -1,0 +1,12 @@
+{"mode":"normal","path":"lumio","accepted":true,"cited":false,"leaked":false}
+{"mode":"normal","path":"pi","accepted":true,"cited":false,"leaked":false}
+{"mode":"missing-done","path":"lumio","accepted":false,"cited":false,"leaked":false}
+{"mode":"missing-done","path":"pi","accepted":true,"cited":false,"leaked":false}
+{"mode":"truncated","path":"lumio","accepted":false,"cited":false,"leaked":false}
+{"mode":"truncated","path":"pi","accepted":false,"cited":false,"leaked":false}
+{"mode":"server-failed","path":"lumio","accepted":false,"cited":false,"leaked":false}
+{"mode":"server-failed","path":"pi","accepted":true,"cited":false,"leaked":false}
+{"mode":"annotation","path":"lumio","accepted":true,"cited":true,"leaked":false}
+{"mode":"annotation","path":"pi","accepted":true,"cited":false,"leaked":false}
+{"mode":"dsml","path":"lumio","accepted":false,"cited":false,"leaked":false}
+{"mode":"dsml","path":"pi","accepted":true,"cited":false,"leaked":true}
