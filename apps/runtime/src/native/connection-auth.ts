@@ -64,6 +64,7 @@ export class ConnectionAuth {
     rpc.onExit = () => {
       if (account.rpc !== rpc) return;
       account.rpc = undefined;
+      void rpc.stop();
       account.pending = undefined;
     };
     rpc.onEvent = (method, params) => {

@@ -5,8 +5,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import { query, type PermissionResult } from "@anthropic-ai/claude-agent-sdk/core";
 import { JobHumanRequest, SessionId, type AgentRun, type JobControlTarget } from "@lumio/schema";
 import { acquireStateLease } from "@lumio/storage";
-import { isolatedEnvironment, seatbelt } from "./native/isolation.ts";
+import { isolatedEnvironment, NativeError, seatbelt } from "./native/isolation.ts";
 import type { CodexJobCredential } from "./native/connection-auth.ts";
+import { CodexAnswer, matchesTurn, openThread, startTurn, steerNative, interruptTurn } from "./native/codex.ts";
 import { NativeRpc, type Wire } from "./native/rpc.ts";
 import { WorkerJobControl } from "./job-control.ts";
 import { contains, interactiveWorkspace, type JobEngineConfig } from "./job-engine-config.ts";
@@ -129,7 +130,8 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
   const rpc = new NativeRpc([...sandboxArgv, provider.executable, "app-server", "--listen", "stdio://",
     "--enable", "default_mode_request_user_input", "-c", 'cli_auth_credentials_store="ephemeral"'], cwd, env, false);
   const instance = ipcUUID();
-  let thread = "", turn = "", report = "", done = false, interrupted = false;
+  let thread = "", turn = "", done = false, interrupted = false;
+  const answer = new CodexAnswer();
   const applied = new Map<string | number, string>();
   const waiting = new Map<string | number, AbortController>();
   const changes = new Map<string, string[]>();
@@ -151,14 +153,14 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
     }
   }
   rpc.onEvent = (method, params) => {
-    if (params.threadId && params.threadId !== thread) return;
+    if (!matchesTurn(params, thread, turn)) return;
     if (method === "serverRequest/resolved") {
       waiting.get(params.requestId)?.abort();
       const requestId = applied.get(params.requestId);
       if (requestId) { applied.delete(params.requestId); control.receipt(requestId, "applied"); }
       return;
     }
-    if (params.turnId && turn && params.turnId !== turn) return;
+    answer.accept(method, params);
     if (method === "turn/started") {
       bind(params.turn?.id);
       emit({ type: "turn.started" });
@@ -166,7 +168,6 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
     if (method === "item/started" || method === "item/completed") {
       const item = params.item;
       if (!item) return;
-      if (item.type === "agentMessage" && method === "item/completed" && typeof item.text === "string") report = item.text;
       if (item.type === "fileChange" && Array.isArray(item.changes)) {
         const files: string[] = item.changes.map((file: Wire) => file?.path);
         if (typeof item.id === "string" && changes.size < 256) changes.set(item.id, files);
@@ -181,7 +182,7 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
     if (method === "turn/completed" && params.turn?.id === turn) {
       done = true;
       finish({ exit_code: !authFailed && (params.turn.status === "completed" || (interrupted && params.turn.status === "interrupted")) ? 0 : 1,
-        ...(authFailed ? { error: msg("executor.account_unavailable") } : {}), session: sessionResult(), report, interrupted });
+        ...(authFailed ? { error: msg("executor.account_unavailable") } : {}), session: sessionResult(), report: answer.text, interrupted: interrupted && params.turn.status === "interrupted" });
     }
   };
   const deny = (method: string, id: string | number) => {
@@ -236,12 +237,13 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
   };
   control.onSteer = async text => {
     if (!turn || done) return false;
-    const result = await rpc.request("turn/steer", { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text }] }, 5000);
-    return result.turnId === turn;
+    const status = await steerNative(rpc, thread, turn, text);
+    if (status === "unknown") throw new NativeError("native.unknown");
+    return status === "delivered";
   };
   control.onStop(async () => {
     interrupted = true;
-    if (turn && !done) await rpc.request("turn/interrupt", { threadId: thread, turnId: turn }, 5000);
+    if (turn && !done) await interruptTurn(rpc, thread, turn, 5000);
     else finish({ exit_code: 1 });
   });
   try {
@@ -264,9 +266,7 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
         "sandbox_workspace_write.exclude_slash_tmp": true, "sandbox_workspace_write.exclude_tmpdir_env_var": true,
       },
     };
-    const opened = await rpc.request(run.session?.resume ? "thread/resume" : "thread/start", {
-      ...policy, ...(run.session?.resume ? { threadId: run.session.id, excludeTurns: true } : {}),
-    });
+    const opened = await openThread(rpc, policy, run.session?.resume ? run.session.id : undefined);
     const parsed = SessionId.safeParse(opened.thread?.id);
     if (!parsed.success || opened.approvalPolicy !== "on-request" || opened.approvalsReviewer !== "user") return { exit_code: 1 };
     thread = parsed.data;
@@ -275,13 +275,14 @@ async function runCodex({ start, root, profile, control, git }: Context): Promis
     active = true;
     // Commands inherit Lumio's Seatbelt profile. Applying another Seatbelt profile
     // inside it fails even for a command that only reads the workspace.
-    const reply = await rpc.request("turn/start", {
-      threadId: thread, input: [{ type: "text", text: run.prompt }], sandboxPolicy,
-    });
-    bind(reply.turn?.id);
+    const started = await startTurn(rpc, thread, run.prompt, { sandboxPolicy });
+    if (turn && turn !== started) return { unknown: true };
+    bind(started);
     return await completion;
-  } catch { return active ? { unknown: true } : { exit_code: 1 }; }
-  finally {
+  } catch (cause) {
+    if (cause instanceof NativeError && cause.reason === "native.not_sent") return { exit_code: 1 };
+    return active ? { unknown: true } : { exit_code: 1 };
+  } finally {
     for (const request of applied.values()) control.receipt(request, "unknown");
     if (!await rpc.stop()) await control.stop();
   }

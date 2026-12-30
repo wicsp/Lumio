@@ -39,6 +39,9 @@ export class NativeLocalStore {
       .query("INSERT INTO sessions VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record")
       .run(v.session.id, JSON.stringify(v));
   }
+  hasCommand(id: string) {
+    return !!this.db.query("SELECT 1 FROM commands WHERE id=?").get(id);
+  }
   command(id: string, session: string, kind: string) {
     return this.db.query("INSERT OR IGNORE INTO commands VALUES(?,?,?)").run(id, session, kind).changes > 0;
   }

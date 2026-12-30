@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ReadingWork, type NativeRuntimeCommand } from "@lumio/schema";
 import type { ConnectionAuth } from "./native/connection-auth.ts";
 import { codexExecutable, isolatedEnvironment, sandboxCommand, NativeError } from "./native/isolation.ts";
+import { CodexAnswer, matchesTurn, openThread, startTurn } from "./native/codex.ts";
 import { NativeRpc } from "./native/rpc.ts";
 
 export function readingAPI(env: NodeJS.ProcessEnv) {
@@ -100,32 +101,30 @@ async function codexAnswer(work: ReadingWork | Pick<ReadingWork,"system"|"input"
     const client = (rpc = new NativeRpc([...cmd, "app-server", "--listen", "stdio://"], cwd, isolated));
     const result = Promise.withResolvers<string>();
     void result.promise.catch(() => {});
-    let answer = "";
+    const answer = new CodexAnswer();
+    let threadId: string | undefined, turnId: string | undefined;
     const abort = () => result.reject(fail());
     signal.addEventListener("abort", abort, { once: true });
     client.onExit = abort;
     if(interactive&&link)channel=new ResearchChannel(client,link,signal);
     client.onRequest = (method,id,p) => {
-      if(channel&&interactive?.tools&&method==="item/tool/call")void channel.tool(id,p);
+      if(channel&&interactive?.tools&&method==="item/tool/call")void channel.tool(id,p).catch(abort);
       else client.reject(id);
     };
     client.onEvent = (method, p) => {
+      if (!threadId || !matchesTurn(p, threadId, turnId)) return;
+      if (method === "turn/started" && typeof p.turn?.id === "string") turnId = p.turn.id;
+      answer.accept(method, p);
       if (method === "item/started" && !["agentMessage", "reasoning", "userMessage"].includes(p.item?.type) && !(channel&&interactive?.tools&&p.item?.type==="dynamicToolCall")) abort();
-      if (
-        method === "item/completed" &&
-        p.item?.type === "agentMessage" &&
-        (p.item.phase === "final_answer" || p.item.phase == null)
-      )
-        answer = p.item.text;
-      if (method === "turn/completed") {
-        if (p.turn?.status === "completed" && answer) result.resolve(answer);
+      if (method === "turn/completed" && turnId && p.turn?.id === turnId) {
+        if (p.turn.status === "completed" && answer.text) result.resolve(answer.text);
         else abort();
       }
     };
     await client.initialize();
     const auth = await accounts.access(route.connection, route.owner, route.binding, undefined, true);
     await client.request("account/login/start", { type: "chatgptAuthTokens", ...auth });
-    const thread = await client.request("thread/start", {
+    const thread = await openThread(client, {
       cwd,
       model: work.model,
       ephemeral: true,
@@ -157,8 +156,8 @@ async function codexAnswer(work: ReadingWork | Pick<ReadingWork,"system"|"input"
     )
       throw fail();
     signal.throwIfAborted();
-    const started=await client.request("turn/start", {
-      threadId: thread.thread.id,
+    threadId = thread.thread.id;
+    const started = await startTurn(client, threadId, work.input, {
       model: work.model,
       approvalPolicy: "never",
       outputSchema: !("job" in work) ? {
@@ -176,9 +175,10 @@ async function codexAnswer(work: ReadingWork | Pick<ReadingWork,"system"|"input"
       },
       cwd,
       sandboxPolicy: { type: "readOnly", networkAccess: false },
-      input: [{ type: "text", text: work.input }],
     });
-    if(started.turn?.id)channel?.start(thread.thread.id,started.turn.id);
+    if (turnId && turnId !== started) throw fail();
+    turnId = started;
+    channel?.start(thread.thread.id, started);
     return await result.promise;
   } finally {
     channel?.stop();

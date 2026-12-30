@@ -25,23 +25,8 @@ export interface ResearchLink {
   lease: string;
 }
 
-export async function steerNative(
-  client: Pick<NativeRpc, "request">,
-  thread: string,
-  turn: string,
-  text: string,
-) {
-  try {
-    const response = await client.request(
-      "turn/steer",
-      { threadId: thread, expectedTurnId: turn, input: [{ type: "text", text }] },
-      5000,
-    );
-    return response.turnId === turn ? "delivered" : "unknown";
-  } catch (e) {
-    return e instanceof NativeError && e.reason === "native.rpc_failed" ? "rejected" : "unknown";
-  }
-}
+import { steerNative } from "./native/codex.ts";
+export { steerNative };
 
 export class ResearchChannel {
   private cancelled = new AbortController();
